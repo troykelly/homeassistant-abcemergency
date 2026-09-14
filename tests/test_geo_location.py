@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
+from homeassistant.components.geo_location import DOMAIN as GEO_LOCATION_DOMAIN
+from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, CONF_RADIUS, UnitOfLength
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency.const import (
+    CONF_INSTANCE_TYPE,
+    CONF_STATE,
     CONF_USE_HOME_LOCATION,
     DOMAIN,
+    INSTANCE_TYPE_STATE,
     AlertLevel,
 )
 from custom_components.abcemergency.geo_location import (
@@ -884,3 +890,244 @@ class TestAsyncSetupEntry:
         # Should have registered listener
         mock_coordinator.async_add_listener.assert_called_once()
         entry.async_on_unload.assert_called_once()
+
+
+def _make_emergency(emergency_id: str, headline: str) -> dict[str, Any]:
+    """Build a minimal ABC Emergency API emergency object."""
+    return {
+        "id": emergency_id,
+        "headline": headline,
+        "to": f"/emergency/warning/{emergency_id}",
+        "alertLevelInfoPrepared": {
+            "text": "Advice",
+            "level": "moderate",
+            "style": "moderate",
+        },
+        "emergencyTimestampPrepared": {
+            "date": "2025-12-06T05:34:00+00:00",
+            "formattedTime": "4:34:00 pm AEDT",
+            "prefix": "Effective from",
+            "updatedTime": "2025-12-06T05:53:02+00:00",
+        },
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {
+            "type": "Bush Fire",
+            "size": "10 ha",
+            "status": "Under control",
+            "source": "NSW Rural Fire Service",
+        },
+        "geometry": {
+            "crs": {"type": "name", "properties": {"name": "EPSG:4326"}},
+            "type": "GeometryCollection",
+            "geometries": [{"type": "Point", "coordinates": [151.0, -33.87]}],
+        },
+    }
+
+
+def _make_response(*ids: str) -> dict[str, Any]:
+    """Build an ABC Emergency API state response containing the given incident IDs."""
+    emergencies = [_make_emergency(i, f"Incident {i}") for i in ids]
+    features = [
+        {
+            "type": "Feature",
+            "id": i,
+            "geometry": {"type": "Point", "coordinates": [151.0, -33.87]},
+            "properties": {"id": i, "state": "nsw", "headline": f"Incident {i}"},
+        }
+        for i in ids
+    ]
+    return {
+        "emergencies": emergencies,
+        "features": features,
+        "mapBound": [[150.0, -34.0], [152.0, -33.0]],
+        "stateName": "nsw",
+        "incidentsNumber": len(ids),
+        "stateCount": len(ids),
+    }
+
+
+class TestEntityRegistryCleanup:
+    """Test that cleared incidents do not leave stale entity registry entries (#124).
+
+    These tests load the real integration (only the HTTP client is mocked) so
+    the real entity platform and entity registry are exercised.
+    """
+
+    TITLE = "ABC Emergency (NSW)"
+
+    @staticmethod
+    def _entry() -> MockConfigEntry:
+        return MockConfigEntry(
+            domain=DOMAIN,
+            title="ABC Emergency (NSW)",
+            data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "nsw"},
+            unique_id="abc_emergency_state_nsw",
+        )
+
+    @staticmethod
+    def _unique_id(incident_id: str) -> str:
+        return f"ABC Emergency (NSW)_{incident_id}"
+
+    async def _setup(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        response: dict[str, Any],
+    ) -> AsyncMock:
+        """Set up the integration for real with a mocked API client."""
+        if hass.config_entries.async_get_entry(entry.entry_id) is None:
+            entry.add_to_hass(hass)
+        fetch = AsyncMock(return_value=response)
+        with patch("custom_components.abcemergency.ABCEmergencyClient") as client_cls:
+            client_cls.return_value.async_get_emergencies_by_state = fetch
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+        return fetch
+
+    async def test_cleared_incident_is_removed_from_entity_registry(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """An incident that disappears from the feed must not linger in the registry."""
+        entry = self._entry()
+        fetch = await self._setup(hass, entry, _make_response("AUREMER-1", "AUREMER-2"))
+        registry = er.async_get(hass)
+
+        stale_id = registry.async_get_entity_id(
+            GEO_LOCATION_DOMAIN, DOMAIN, self._unique_id("AUREMER-1")
+        )
+        kept_id = registry.async_get_entity_id(
+            GEO_LOCATION_DOMAIN, DOMAIN, self._unique_id("AUREMER-2")
+        )
+        assert stale_id is not None
+        assert kept_id is not None
+        assert hass.states.get(stale_id) is not None
+
+        # Incident AUREMER-1 clears on the next poll
+        fetch.return_value = _make_response("AUREMER-2")
+        coordinator = hass.data[DOMAIN][entry.entry_id]
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert hass.states.get(stale_id) is None
+        assert registry.async_get(stale_id) is None
+        # The surviving incident is untouched
+        assert registry.async_get(kept_id) is not None
+        assert hass.states.get(kept_id) is not None
+
+    async def test_startup_sweeps_orphaned_registry_entries(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """Registry entries left behind by earlier versions are removed on setup."""
+        entry = self._entry()
+        entry.add_to_hass(hass)
+        registry = er.async_get(hass)
+
+        # Orphan from an incident that cleared while this bug was live
+        orphan = registry.async_get_or_create(
+            GEO_LOCATION_DOMAIN,
+            DOMAIN,
+            self._unique_id("AUREMER-OLD"),
+            config_entry=entry,
+        )
+        # Orphan whose unique_id uses a previous config entry title
+        renamed_orphan = registry.async_get_or_create(
+            GEO_LOCATION_DOMAIN,
+            DOMAIN,
+            "ABC Emergency (Old Title)_AUREMER-OLDER",
+            config_entry=entry,
+        )
+        # Registry entry for an incident that is still live must be kept
+        live = registry.async_get_or_create(
+            GEO_LOCATION_DOMAIN,
+            DOMAIN,
+            self._unique_id("AUREMER-LIVE"),
+            config_entry=entry,
+        )
+        # A non-geo_location entity for this entry must never be touched
+        sensor = registry.async_get_or_create(
+            "sensor",
+            DOMAIN,
+            "some_unrelated_sensor",
+            config_entry=entry,
+        )
+
+        await self._setup(hass, entry, _make_response("AUREMER-LIVE"))
+
+        assert registry.async_get(orphan.entity_id) is None
+        assert hass.states.get(orphan.entity_id) is None
+        assert registry.async_get(renamed_orphan.entity_id) is None
+        assert registry.async_get(live.entity_id) is not None
+        assert hass.states.get(live.entity_id) is not None
+        assert registry.async_get(sensor.entity_id) is not None
+
+    async def test_startup_sweep_ignores_other_config_entries(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """The sweep is scoped to its own config entry."""
+        # Disabled so it is not loaded (and swept) alongside the NSW entry
+        other_entry = MockConfigEntry(
+            domain=DOMAIN,
+            title="ABC Emergency (VIC)",
+            data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "vic"},
+            unique_id="abc_emergency_state_vic",
+            disabled_by=ConfigEntryDisabler.USER,
+        )
+        other_entry.add_to_hass(hass)
+        registry = er.async_get(hass)
+        other_orphan = registry.async_get_or_create(
+            GEO_LOCATION_DOMAIN,
+            DOMAIN,
+            "ABC Emergency (VIC)_AUREMER-VIC-OLD",
+            config_entry=other_entry,
+        )
+
+        await self._setup(hass, self._entry(), _make_response("AUREMER-1"))
+
+        assert registry.async_get(other_orphan.entity_id) is not None
+
+    async def test_startup_sweep_skipped_when_no_coordinator_data(
+        self,
+        hass: HomeAssistant,
+        mock_coordinator: MagicMock,
+    ) -> None:
+        """Without incident data we cannot tell what is stale, so nothing is removed."""
+        entry = self._entry()
+        entry.add_to_hass(hass)
+        registry = er.async_get(hass)
+        existing = registry.async_get_or_create(
+            GEO_LOCATION_DOMAIN,
+            DOMAIN,
+            self._unique_id("AUREMER-UNKNOWN"),
+            config_entry=entry,
+        )
+
+        mock_coordinator.data = None
+        hass.data.setdefault(DOMAIN, {})
+        hass.data[DOMAIN][entry.entry_id] = mock_coordinator
+        entry.async_on_unload = MagicMock()
+
+        await async_setup_entry(hass, entry, MagicMock())
+
+        assert registry.async_get(existing.entity_id) is not None
+
+    async def test_manual_registry_removal_does_not_error(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """Removing a live entity from the registry (e.g. via the UI) is handled cleanly."""
+        entry = self._entry()
+        await self._setup(hass, entry, _make_response("AUREMER-1"))
+        registry = er.async_get(hass)
+        entity_id = registry.async_get_entity_id(
+            GEO_LOCATION_DOMAIN, DOMAIN, self._unique_id("AUREMER-1")
+        )
+        assert entity_id is not None
+
+        registry.async_remove(entity_id)
+        await hass.async_block_till_done()
+
+        assert registry.async_get(entity_id) is None
+        assert hass.states.get(entity_id) is None

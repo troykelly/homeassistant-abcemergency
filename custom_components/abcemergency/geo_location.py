@@ -9,9 +9,11 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.components.geo_location import DOMAIN as GEO_LOCATION_DOMAIN
 from homeassistant.components.geo_location import GeolocationEvent
 from homeassistant.const import UnitOfLength
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import slugify
@@ -41,6 +43,19 @@ def _get_instance_source(entry: ConfigEntry) -> str:
     return entry.title or "ABC Emergency"
 
 
+def _build_unique_id(instance_source: str, incident_id: str) -> str:
+    """Build the entity registry unique_id for an incident in this instance.
+
+    Args:
+        instance_source: The source identifier for this integration instance.
+        incident_id: The ABC Emergency incident ID.
+
+    Returns:
+        The unique_id used for the geo_location entity.
+    """
+    return f"{instance_source}_{incident_id}"
+
+
 class ABCEmergencyGeolocationEvent(
     CoordinatorEntity[ABCEmergencyCoordinator],
     GeolocationEvent,
@@ -66,7 +81,7 @@ class ABCEmergencyGeolocationEvent(
         super().__init__(coordinator)
         self._incident = incident
         self._instance_source = instance_source
-        self._attr_unique_id = f"{instance_source}_{incident.id}"
+        self._attr_unique_id = _build_unique_id(instance_source, incident.id)
         self._attr_name = incident.headline
         # Force predictable entity_id from unique incident ID to match sensor entity_ids
         # attribute format and avoid collisions from duplicate headlines (#103)
@@ -150,6 +165,17 @@ class ABCEmergencyGeolocationEvent(
                 multi_coords.append(coords)
             return GeoJSONMultiPolygon(type="MultiPolygon", coordinates=multi_coords)
 
+    async def async_will_remove_from_hass(self) -> None:
+        """Run when entity will be removed from hass.
+
+        Incidents are transient, so drop the entity registry entry as well.
+        Otherwise the entry lingers and is restored as ``unavailable`` on the
+        next restart, accumulating indefinitely (#124).
+        """
+        entity_registry = er.async_get(self.hass)
+        if self.entity_id in entity_registry.entities:
+            entity_registry.async_remove(self.entity_id)
+
     @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
@@ -222,6 +248,41 @@ class ABCEmergencyGeoLocationManager:
                 self._hass.async_create_task(entity.async_remove(force_remove=True))
 
 
+@callback
+def _async_remove_stale_registry_entries(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    coordinator: ABCEmergencyCoordinator,
+    instance_source: str,
+) -> None:
+    """Remove geo_location registry entries for incidents that no longer exist.
+
+    Entries left behind by earlier versions (or by incidents that cleared while
+    Home Assistant was not running) would otherwise be restored as
+    ``unavailable`` entities on every startup (#124).
+
+    Args:
+        hass: Home Assistant instance.
+        entry: Config entry being set up.
+        coordinator: The data update coordinator holding current incidents.
+        instance_source: The source identifier for this integration instance.
+    """
+    if coordinator.data is None:
+        return
+
+    live_unique_ids = {
+        _build_unique_id(instance_source, incident.id) for incident in coordinator.data.incidents
+    }
+    entity_registry = er.async_get(hass)
+    for registry_entry in er.async_entries_for_config_entry(entity_registry, entry.entry_id):
+        if registry_entry.domain != GEO_LOCATION_DOMAIN:
+            continue
+        if registry_entry.unique_id in live_unique_ids:
+            continue
+        _LOGGER.debug("Removing stale geo_location registry entry %s", registry_entry.entity_id)
+        entity_registry.async_remove(registry_entry.entity_id)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -238,6 +299,9 @@ async def async_setup_entry(
 
     # Generate instance-specific source for map filtering
     instance_source = _get_instance_source(entry)
+
+    # Purge registry entries for incidents that cleared while we were not running
+    _async_remove_stale_registry_entries(hass, entry, coordinator, instance_source)
 
     manager = ABCEmergencyGeoLocationManager(
         hass, coordinator, async_add_entities, instance_source=instance_source

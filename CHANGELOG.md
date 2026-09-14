@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **Stale geo_location entities accumulating** - Fixed cleared incidents lingering in the entity registry and coming back as `unavailable` (`restored: true`) on every restart (#124)
+  - Geo-location entities now remove their entity registry entry when their incident clears, matching the pattern used by Home Assistant core's `gdacs` and `geonetnz_quakes` integrations
+  - On startup, registry entries for incidents that no longer exist are swept, so orphans left by earlier versions (or by incidents that cleared while Home Assistant was not running) are cleaned up automatically
+  - The sweep is scoped to each config entry's own `geo_location` entities; sensors and binary sensors are untouched
+
 ## [0.4.6] - 2026-01-10
 
 ### Fixed

@@ -106,6 +106,11 @@ class ABCEmergencyGeolocationEvent(
             "event_icon": self._incident.event_icon,
             "status": self._incident.status,
             "agency": self._incident.source,  # Renamed from 'source' to avoid conflict with geo_location source property
+            "source_updated": self._incident.updated.isoformat(),
+            "warning_age": self._warning_age_label(self._incident.warning_age_seconds),
+            "source_status": self._source_status_label(
+                self._incident.warning_freshness, self._incident.official_warning_tier
+            ),
             "direction": self._incident.direction,
             "updated": self._incident.updated.isoformat(),
         }
@@ -123,7 +128,38 @@ class ABCEmergencyGeolocationEvent(
             if geojson:
                 attrs["geojson"] = geojson
 
+        if self._incident.warning_url:
+            attrs["warning_url"] = self._incident.warning_url
+
         return attrs
+
+    @staticmethod
+    def _warning_age_label(age_seconds: int | None) -> str:
+        """Format source age in human units rather than raw seconds."""
+        if age_seconds is None:
+            return "Unknown"
+        if age_seconds < 60:
+            return "Less than a minute ago"
+        minutes = age_seconds // 60
+        if minutes < 60:
+            return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
+        hours = minutes // 60
+        if hours < 24:
+            return f"{hours} hour{'s' if hours != 1 else ''} ago"
+        days = hours // 24
+        return f"{days} day{'s' if days != 1 else ''} ago"
+
+    @staticmethod
+    def _source_status_label(freshness: str, tier: str | None) -> str:
+        """Avoid suggesting stale source data means the warning ended."""
+        if freshness == "stale":
+            if tier:
+                return (
+                    f"Current tier unknown; last known {tier}. "
+                    "Verify the current source; the warning may remain active."
+                )
+            return "Current tier unknown; check the issuing authority. Never assume an all-clear."
+        return "Source update current"
 
     def _build_geojson(self) -> GeoJSONPolygon | GeoJSONMultiPolygon | None:
         """Convert stored polygons to GeoJSON format.

@@ -285,6 +285,27 @@ class TestABCEmergencyGeolocationEvent:
 
         assert event.should_poll is False
 
+    def test_extra_state_attributes_include_source_age_and_action_link(
+        self, mock_coordinator: MagicMock, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """Map entity exposes source identity, authoritative link, and freshness."""
+        from dataclasses import replace
+
+        incident = replace(
+            mock_incident_bushfire,
+            source="NSW RFS",
+            warning_url="https://www.abc.net.au/emergency/warning/AUREMER-12345",
+            warning_freshness="current",
+            warning_age_seconds=1234,
+        )
+        attrs = ABCEmergencyGeolocationEvent(mock_coordinator, incident).extra_state_attributes
+
+        assert attrs["agency"] == "NSW RFS"
+        assert attrs["warning_url"] == "https://www.abc.net.au/emergency/warning/AUREMER-12345"
+        assert attrs["warning_freshness"] == "current"
+        assert attrs["source_status"] == "Source update current"
+        assert attrs["source_updated"] == incident.updated.isoformat()
+
     def test_extra_state_attributes(
         self,
         mock_coordinator: MagicMock,
@@ -304,6 +325,50 @@ class TestABCEmergencyGeolocationEvent:
         assert attrs["direction"] == "S"
         assert attrs["size"] == "500 ha"
         assert "updated" in attrs
+
+    def test_stale_source_status_preserves_last_known_warning(
+        self, mock_coordinator: MagicMock, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """Stale warning remains last-known and current validity requires verification."""
+        from dataclasses import replace
+
+        incident = replace(
+            mock_incident_bushfire,
+            official_warning_tier="Emergency Warning",
+            warning_freshness="stale",
+            warning_age_seconds=10800,
+            warning_url="https://www.abc.net.au/emergency/warning/AUREMER-12345",
+        )
+        attrs = ABCEmergencyGeolocationEvent(mock_coordinator, incident).extra_state_attributes
+
+        assert attrs["warning_age"] == "3 hours ago"
+        assert ABCEmergencyGeolocationEvent._warning_age_label(None) == "Unknown"
+        assert ABCEmergencyGeolocationEvent._warning_age_label(30) == "Less than a minute ago"
+        assert ABCEmergencyGeolocationEvent._warning_age_label(60) == "1 minute ago"
+        assert ABCEmergencyGeolocationEvent._warning_age_label(3 * 86400) == "3 days ago"
+        assert "Current tier unknown; last known Emergency Warning" in attrs["source_status"]
+        assert "Verify the current source; the warning may remain active." in attrs["source_status"]
+        assert attrs["warning_url"] == incident.warning_url
+
+    def test_unknown_tier_status_directs_user_to_authority(
+        self, mock_coordinator: MagicMock, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """Missing official tier has explicit source-check semantics."""
+        from dataclasses import replace
+
+        incident = replace(
+            mock_incident_bushfire,
+            official_warning_tier=None,
+            warning_freshness="stale",
+            warning_age_seconds=36000,
+            warning_url=None,
+        )
+        attrs = ABCEmergencyGeolocationEvent(mock_coordinator, incident).extra_state_attributes
+
+        assert attrs["warning_age"] == "10 hours ago"
+        assert "Current tier unknown; check the issuing authority" in attrs["source_status"]
+        assert "Never assume an all-clear." in attrs["source_status"]
+        assert "warning_url" not in attrs
 
     def test_extra_state_attributes_no_size(
         self,

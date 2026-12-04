@@ -671,15 +671,15 @@ When you're not just *near* an emergency, but actually **inside** the warning zo
 
 ### Critical Alert: Inside Emergency Warning Zone
 
-This automation fires when you are **inside** an Emergency Warning polygon - the most serious situation requiring immediate action.
+This automation fires when the Emergency Warning containment sensor turns on. Check the official warning for protective actions; the automation does not infer evacuation or shelter instructions.
 
 ```yaml
 automation:
   - id: abc_emergency_inside_emergency_warning
-    alias: "INSIDE Emergency Warning - Evacuate Now"
+    alias: "Emergency Warning - Check Official Alert"
     description: >
-      Maximum urgency alert when physically inside an Emergency Warning zone.
-      This is different from being nearby - you are directly affected.
+      Maximum urgency alert for an Emergency Warning containment sensor.
+      Check the official warning for protective actions.
     trigger:
       - platform: state
         entity_id: binary_sensor.abc_emergency_home_inside_emergency_warning
@@ -687,11 +687,19 @@ automation:
     action:
       - service: notify.mobile_app_your_phone
         data:
-          title: "EVACUATE NOW"
+          title: "Emergency Warning"
           message: >
-            You are INSIDE an Emergency Warning zone!
-            {{ state_attr('binary_sensor.abc_emergency_home_inside_emergency_warning', 'incidents')[0].headline }}
+            {% set incidents = state_attr('binary_sensor.abc_emergency_home_inside_emergency_warning', 'incidents') %}
+            {% if incidents %}{{ incidents[0].headline }} ({{ incidents[0].id }}):
+            {{ incidents[0].instructions if incidents[0].instructions else 'Check the official ABC Emergency warning for protective actions.' }}{% else %}
+            Check the official ABC Emergency warning for protective actions.{% endif %}
           data:
+            actions:
+              - action: "URI"
+                title: "Open official ABC warning"
+                uri: >-
+                  {{ incidents[0].warning_url if incidents and incidents[0].warning_url
+                     else ('https://www.abc.net.au/emergency/warning/' ~ incidents[0].id if incidents else 'https://www.abc.net.au/emergency') }}
             priority: critical
             ttl: 0
             channel: alarm_stream

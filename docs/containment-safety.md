@@ -163,15 +163,15 @@ Events are NOT fired on the first data load after startup. This prevents false "
 
 ### Maximum Urgency: Inside Emergency Warning Zone
 
-This is the most critical automation. If you're physically inside an Emergency Warning (red level) zone, you need to act immediately.
+This is the most critical alert automation. It reports an Emergency Warning (red level) containment sensor and directs you to the issuing authority for protective actions. It does not infer evacuation or shelter instructions.
 
 ```yaml
 automation:
   - id: abc_emergency_inside_red_zone
-    alias: "EVACUATE - Inside Emergency Warning"
+    alias: "Emergency Warning - Check Official Alert"
     description: >
-      Maximum urgency alert when physically inside an Emergency Warning zone.
-      This bypasses Do Not Disturb and plays a critical alert sound.
+      Maximum urgency alert for an Emergency Warning containment sensor.
+      Check the official warning for protective actions.
     trigger:
       - platform: state
         entity_id: binary_sensor.abc_emergency_home_inside_emergency_warning
@@ -189,12 +189,19 @@ automation:
       # Send critical notification
       - service: notify.mobile_app_your_phone
         data:
-          title: "EVACUATE NOW"
+          title: "Emergency Warning"
           message: >
-            You are INSIDE an Emergency Warning zone!
             {% set incidents = state_attr('binary_sensor.abc_emergency_home_inside_emergency_warning', 'incidents') %}
-            {{ incidents[0].headline if incidents else 'Unknown emergency' }}
+            {% if incidents %}{{ incidents[0].headline }} ({{ incidents[0].id }}):
+            {{ incidents[0].instructions if incidents[0].instructions else 'Check the official ABC Emergency warning for protective actions.' }}{% else %}
+            Check the official ABC Emergency warning for protective actions.{% endif %}
           data:
+            actions:
+              - action: "URI"
+                title: "Open official ABC warning"
+                uri: >-
+                  {{ incidents[0].warning_url if incidents and incidents[0].warning_url
+                     else ('https://www.abc.net.au/emergency/warning/' ~ incidents[0].id if incidents else 'https://www.abc.net.au/emergency') }}
             priority: critical
             ttl: 0
             channel: alarm_stream
@@ -204,14 +211,13 @@ automation:
                 critical: 1
                 volume: 1.0
 
-      # Announce on all speakers
+      # Announce that an official warning is available; do not invent a protective action.
       - service: tts.google_translate_say
         target:
           entity_id: media_player.all_speakers
         data:
           message: >
-            Attention! Attention! You are inside an Emergency Warning zone.
-            Please evacuate immediately. This is not a drill.
+            An Emergency Warning is active. Check the official ABC Emergency warning for protective actions.
 ```
 
 ### Entered Emergency Zone Alert

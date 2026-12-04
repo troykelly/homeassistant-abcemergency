@@ -1,9 +1,9 @@
 blueprint:
   name: ABC Emergency - Inside Emergency Warning Zone
   description: >
-    Maximum urgency alert when you are physically inside an Emergency Warning
-    (red level) zone. This is the most critical safety automation - it means
-    you may be in immediate danger and need to act NOW.
+    Maximum urgency alert for an Emergency Warning (red level) containment
+    sensor. Check the official warning for protective actions; this blueprint
+    does not infer evacuation or shelter instructions.
   domain: automation
   source_url: https://github.com/troykelly/homeassistant-abcemergency/blob/main/blueprints/automation/abc_emergency_inside_emergency_warning.yaml
   input:
@@ -32,19 +32,29 @@ trigger:
 
 variables:
   sensor_entity: !input inside_emergency_warning_sensor
+  incidents: "{{ state_attr(sensor_entity, 'incidents') or [] }}"
+  warning_headline: "{{ incidents[0].headline if incidents else 'Emergency Warning' }}"
+  warning_id: "{{ incidents[0].id if incidents else 'unknown' }}"
+  warning_url: >-
+    {{ incidents[0].warning_url or ('https://www.abc.net.au/emergency/warning/' ~ incidents[0].id)
+       if incidents else 'https://www.abc.net.au/emergency' }}
+  warning_instructions: "{{ incidents[0].instructions if incidents and incidents[0].instructions else '' }}"
 
 action:
   # Critical notification
   - device_id: !input notify_device
     domain: mobile_app
     type: notify
-    title: "EVACUATE NOW"
+    title: "Emergency Warning"
     message: >
-      You are INSIDE an Emergency Warning zone!
-
-      {% set incidents = state_attr(sensor_entity, 'incidents') %}
-      {{ incidents[0].headline if incidents else 'Check ABC Emergency for details' }}
+      Emergency Warning: {{ warning_headline }} ({{ warning_id }}).
+      {{ warning_instructions if warning_instructions else
+         'Check the official ABC Emergency warning for protective actions.' }}
     data:
+      actions:
+        - action: URI
+          title: Open official ABC warning
+          uri: "{{ warning_url }}"
       priority: critical
       ttl: 0
       channel: alarm_stream

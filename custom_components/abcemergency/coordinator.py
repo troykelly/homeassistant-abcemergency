@@ -767,6 +767,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             status=card_body.get("status"),
             size=card_body.get("size"),
             source=card_body.get("source", "Unknown"),
+            instructions=card_body.get("instructions") or None,
+            warning_url=(
+                f"https://www.abc.net.au{emergency['to']}" if emergency.get("to") else None
+            ),
             location=location,
             updated=updated,
             distance_km=distance,

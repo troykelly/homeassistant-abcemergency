@@ -7,7 +7,7 @@ across all 8 Australian states/territories.
 
 from __future__ import annotations
 
-from typing import Final, Literal, TypedDict
+from typing import Final, Literal, NotRequired, TypedDict
 
 # Integration Domain
 DOMAIN: Final = "abcemergency"
@@ -309,6 +309,7 @@ class CardBody(TypedDict):
     size: str | None  # Fire size, e.g., "100 ha", "706.500"; None for non-fire
     status: str | None  # Incident status
     source: str  # Source organization
+    instructions: NotRequired[str | None]  # Source-authored instructions, when present
 
 
 class Emergency(TypedDict):

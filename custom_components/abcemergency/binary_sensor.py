@@ -161,6 +161,8 @@ def _get_containment_attributes_for_level(
                 "id": inc.id,
                 "headline": inc.headline,
                 "event_type": inc.event_type,
+                "instructions": inc.instructions,
+                "warning_url": inc.warning_url,
             }
             for inc in matching
         ],
@@ -186,6 +188,8 @@ def _get_inside_polygon_attributes(data: CoordinatorData) -> dict[str, Any]:
                 "alert_level": inc.alert_level,
                 "alert_text": inc.alert_text,
                 "event_type": inc.event_type,
+                "instructions": inc.instructions,
+                "warning_url": inc.warning_url,
             }
             for inc in data.containing_incidents
         ],

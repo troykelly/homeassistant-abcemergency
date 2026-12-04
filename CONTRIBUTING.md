@@ -44,23 +44,28 @@ We use GitHub issue templates to help you provide the right information. Choose 
 git clone https://github.com/troykelly/homeassistant-abcemergency.git
 cd homeassistant-abcemergency
 
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # Linux/Mac
-# or: venv\Scripts\activate  # Windows
+# Create a clean virtual environment
+python -m venv .venv
+source .venv/bin/activate  # Linux/Mac
+# or: .venv\Scripts\activate  # Windows
 
-# Install dependencies
-pip install -r requirements_test.txt
+# Install the complete tested dependency lock
+python -m pip install --upgrade pip==26.3
+python -m pip install -r requirements_test.lock
+pre-commit run --all-files
+
+# Update requirements_test.txt deliberately, resolve requirements_test.lock,
+# then run the complete quality gate before merging dependency changes.
 ```
 
 ### Running Tests
 
 ```bash
-# Run all tests
-pytest tests/
-
-# Run with coverage
-pytest tests/ --cov=custom_components.abcemergency --cov-report=term-missing
+# Run the same quality gate as CI
+ruff check custom_components/abcemergency tests
+ruff format --check custom_components/abcemergency tests
+mypy custom_components/abcemergency
+pytest tests/ --cov=custom_components.abcemergency --cov-report=xml --cov-fail-under=100
 
 # Run specific test file
 pytest tests/test_api.py -v
@@ -78,8 +83,8 @@ mypy custom_components/abcemergency/
 ### Linting
 
 ```bash
-ruff check custom_components/abcemergency/
-ruff format custom_components/abcemergency/
+ruff check custom_components/abcemergency tests
+ruff format --check custom_components/abcemergency tests
 ```
 
 ## Development Guidelines

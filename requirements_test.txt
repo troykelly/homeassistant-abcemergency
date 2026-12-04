@@ -1,5 +1,5 @@
 # Pinned direct test tooling; regenerate requirements_test.lock with pip-tools.
-pytest==9.0.0
+pytest==9.0.3
 pytest-asyncio==1.3.0
 pytest-cov==7.0.0
 pytest-homeassistant-custom-component==0.13.316

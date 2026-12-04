@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.13"]
+        python-version: ["3.13", "3.14"]
 
     steps:
       - uses: actions/checkout@v4
@@ -26,7 +26,13 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip==26.3
-          pip install -r requirements_test.lock
+          if [ "${{ matrix.python-version }}" = "3.14" ]; then
+            LOCK_FILE="requirements_test-3.14.lock"
+          else
+            LOCK_FILE="requirements_test.lock"
+          fi
+          test -f "$LOCK_FILE"
+          python -m pip install --require-hashes -r "$LOCK_FILE"
 
       - name: Run ruff check
         run: ruff check custom_components/abcemergency tests
@@ -35,7 +41,7 @@ jobs:
         run: ruff format --check custom_components/abcemergency tests
 
       - name: Run mypy
-        run: mypy custom_components/abcemergency
+        run: mypy --python-version "${{ matrix.python-version }}" custom_components/abcemergency
 
       - name: Run tests
         run: pytest tests/ --cov=custom_components.abcemergency --cov-report=xml --cov-fail-under=100

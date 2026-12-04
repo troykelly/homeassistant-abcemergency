@@ -472,12 +472,28 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         longitude = person_state.attributes.get("longitude")
 
         if latitude is None or longitude is None:
-            # Person location is unknown - return empty data
+            # Unknown location cannot prove that any previously known alert cleared.
+            # Keep last known snapshot; entity availability communicates stale data.
             _LOGGER.debug("Person %s has no location data", self._person_entity_id)
+            if self.data is not None:
+                return CoordinatorData(
+                    incidents=self.data.incidents,
+                    total_count=self.data.total_count,
+                    nearby_count=self.data.nearby_count,
+                    nearest_distance_km=self.data.nearest_distance_km,
+                    nearest_incident=self.data.nearest_incident,
+                    highest_alert_level=self.data.highest_alert_level,
+                    incidents_by_type=self.data.incidents_by_type,
+                    instance_type=INSTANCE_TYPE_PERSON,
+                    location_available=False,
+                    containing_incidents=self.data.containing_incidents,
+                    inside_polygon=self.data.inside_polygon,
+                    inside_emergency_warning=self.data.inside_emergency_warning,
+                    inside_watch_and_act=self.data.inside_watch_and_act,
+                    inside_advice=self.data.inside_advice,
+                    highest_containing_alert_level=self.data.highest_containing_alert_level,
+                )
             return CoordinatorData(
-                incidents=[],
-                total_count=0,
-                nearby_count=0,
                 instance_type=INSTANCE_TYPE_PERSON,
                 location_available=False,
             )
@@ -1045,6 +1061,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Build set of currently containing incident IDs
         current_containing_ids = {inc.id for inc in data.containing_incidents}
 
+        # Unknown person coordinates are not evidence that the person left a zone.
+        # Preserve prior state and sensor/event semantics until coordinates return.
+        if self._instance_type == INSTANCE_TYPE_PERSON and not data.location_available:
+            return
+
         # Handle first containment check - populate state without firing events
         if self._first_containment_check:
             self._previous_containment_state = {
@@ -1059,12 +1080,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 inc.id: inc for inc in data.containing_incidents
             }
             self._first_containment_check = False
-            return
-
-        # Handle person mode with unknown location - clear state without firing events
-        if self._instance_type == INSTANCE_TYPE_PERSON and not data.location_available:
-            self._previous_containment_state = {}
-            self._previously_containing_incidents = {}
             return
 
         # Get monitored coordinates

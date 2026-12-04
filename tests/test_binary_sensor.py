@@ -12,6 +12,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency.binary_sensor import (
     BINARY_SENSOR_DESCRIPTIONS,
+    CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS,
     ABCEmergencyBinarySensor,
     _get_emergency_attrs,
     async_setup_entry,
@@ -21,6 +22,7 @@ from custom_components.abcemergency.const import (
     CONF_STATE,
     CONF_ZONE_NAME,
     DOMAIN,
+    INSTANCE_TYPE_PERSON,
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
     AlertLevel,
@@ -271,6 +273,36 @@ class TestABCEmergencyBinarySensor:
         sensor = ABCEmergencyBinarySensor(mock_coordinator, entry, desc)
 
         assert sensor.is_on is True
+
+    def test_containment_sensor_unavailable_without_location(
+        self,
+        mock_coordinator: MagicMock,
+    ) -> None:
+        """Test containment sensor is unavailable when location data is missing."""
+        mock_coordinator.data.location_available = False
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={
+                CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+                CONF_ZONE_NAME: "Home",
+                CONF_LATITUDE: -33.8688,
+                CONF_LONGITUDE: 151.2093,
+            },
+            unique_id="abc_emergency_person_john",
+        )
+        desc = next(
+            description
+            for description in CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS
+            if description.key == "inside_polygon"
+        )
+
+        sensor = ABCEmergencyBinarySensor(mock_coordinator, entry, desc)
+        alert_desc = next(item for item in BINARY_SENSOR_DESCRIPTIONS if item.key == "active_alert")
+        alert_sensor = ABCEmergencyBinarySensor(mock_coordinator, entry, alert_desc)
+
+        assert sensor.available is False
+        assert alert_sensor.available is False
+        assert alert_sensor.is_on is True
 
     def test_sensor_extra_state_attributes_with_fn(
         self,

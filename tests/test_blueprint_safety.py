@@ -103,7 +103,19 @@ def test_warning_action_uses_specific_url_with_generic_fallback() -> None:
     assert derived_url == "https://www.abc.net.au/emergency/warning/AUREMER-123"
     assert "Emergency Warning" in generic
     assert generic_url == "https://www.abc.net.au/emergency"
-    assert document["action"][0]["data"]["actions"][0]["uri"] == "{{ warning_url }}"
+    uri = document["action"][0]["data"]["actions"][0]["uri"]
+    assert uri == "{{ warning_url }}"
+    assert "https://www.abc.net.au" not in uri
+
+
+def test_documented_containment_examples_do_not_prefix_absolute_warning_urls() -> None:
+    """Do not prepend the ABC host to an already absolute warning URL."""
+    for path in (
+        Path(__file__).parents[1] / "docs/automations.md",
+        Path(__file__).parents[1] / "docs/containment-safety.md",
+    ):
+        text = path.read_text()
+        assert "'https://www.abc.net.au' ~ incidents[0].warning_url" not in text
 
 
 def test_warning_identity_and_critical_delivery_are_preserved() -> None:

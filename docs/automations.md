@@ -698,7 +698,7 @@ automation:
               - action: "URI"
                 title: "Open official ABC warning"
                 uri: >-
-                  {{ 'https://www.abc.net.au' ~ incidents[0].warning_url if incidents and incidents[0].warning_url
+                  {{ incidents[0].warning_url if incidents and incidents[0].warning_url
                      else ('https://www.abc.net.au/emergency/warning/' ~ incidents[0].id if incidents else 'https://www.abc.net.au/emergency') }}
             priority: critical
             ttl: 0

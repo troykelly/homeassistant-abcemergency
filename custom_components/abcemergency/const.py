@@ -238,11 +238,11 @@ class MultiPolygonGeometry(TypedDict):
 
 
 class GeometryCollectionGeometry(TypedDict):
-    """GeoJSON GeometryCollection - can contain Points and Polygons."""
+    """GeoJSON GeometryCollection with Point and supported Polygonal members."""
 
     type: Literal["GeometryCollection"]
     crs: CRS
-    geometries: list[PointGeometry | PolygonGeometry]
+    geometries: list[PointGeometry | PolygonGeometry | MultiPolygonGeometry]
 
 
 class TopLevelPointGeometry(TypedDict, total=False):

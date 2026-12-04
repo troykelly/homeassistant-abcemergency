@@ -37,12 +37,18 @@ from custom_components.abcemergency.const import (
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
     AlertLevel,
+    Emergency,
+    GeometryCollectionGeometry,
+    MultiPolygonGeometry,
+    PointGeometry,
+    PolygonGeometry,
 )
 from custom_components.abcemergency.coordinator import ABCEmergencyCoordinator
 from custom_components.abcemergency.exceptions import (
     ABCEmergencyAPIError,
     ABCEmergencyConnectionError,
 )
+from custom_components.abcemergency.helpers_geo import point_in_incident
 from custom_components.abcemergency.models import CoordinatorData, EmergencyIncident
 
 if TYPE_CHECKING:
@@ -5107,3 +5113,167 @@ async def test_create_incident_preserves_source_instructions_and_warning_url(
     assert incident is not None
     assert incident.instructions == "Leave immediately via the northern route."
     assert incident.warning_url == "https://www.abc.net.au/emergency/warning/AUREMER-source-action"
+
+
+@pytest.mark.asyncio
+async def test_geometry_collection_extracts_all_polygons_independent_of_order(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """Collect each polygon member, preserve holes, and ignore point ordering."""
+    first_polygon: PolygonGeometry = {
+        "type": "Polygon",
+        "coordinates": [
+            [[150.0, -33.0], [151.0, -33.0], [151.0, -34.0], [150.0, -34.0], [150.0, -33.0]]
+        ],
+    }
+    second_polygon: PolygonGeometry = {
+        "type": "Polygon",
+        "coordinates": [
+            [[151.0, -33.0], [152.0, -33.0], [152.0, -34.0], [151.0, -34.0], [151.0, -33.0]],
+            [
+                [151.25, -33.25],
+                [151.75, -33.25],
+                [151.75, -33.75],
+                [151.25, -33.75],
+                [151.25, -33.25],
+            ],
+        ],
+    }
+    point: PointGeometry = {"type": "Point", "coordinates": [150.5, -33.5]}
+    emergency: Emergency = {
+        "id": "AUREMER-collection-order",
+        "headline": "Collection warning",
+        "to": "/emergency/warning/AUREMER-collection-order",
+        "alertLevelInfoPrepared": {"text": "Emergency", "level": "extreme", "style": "extreme"},
+        "emergencyTimestampPrepared": {"updatedTime": "2025-12-06T05:53:02+00:00"},
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {"type": "Bushfire", "size": None, "status": "Active", "source": "RFS"},
+        "geometry": GeometryCollectionGeometry(
+            type="GeometryCollection",
+            crs={"type": "name", "properties": {"name": "EPSG:4326"}},
+            geometries=[first_polygon, point, second_polygon],
+        ),
+    }
+    coordinator = ABCEmergencyCoordinator(
+        hass, MagicMock(), mock_config_entry_state, instance_type=INSTANCE_TYPE_STATE, state="nsw"
+    )
+
+    incident = coordinator._create_incident(emergency, latitude=None, longitude=None)
+
+    assert incident is not None
+    assert incident.location.latitude == pytest.approx(-33.5)
+    assert incident.location.longitude == pytest.approx(150.5)
+    assert incident.polygons is not None
+    assert len(incident.polygons) == 2
+    assert incident.polygons[0]["outer_ring"] == first_polygon["coordinates"][0]
+    assert incident.polygons[0]["inner_rings"] is None
+    assert incident.polygons[1]["outer_ring"] == second_polygon["coordinates"][0]
+    assert incident.polygons[1]["inner_rings"] == [second_polygon["coordinates"][1]]
+
+    emergency["geometry"] = GeometryCollectionGeometry(
+        type="GeometryCollection",
+        crs={"type": "name", "properties": {"name": "EPSG:4326"}},
+        geometries=[second_polygon, first_polygon, point],
+    )
+    reversed_incident = coordinator._create_incident(emergency, latitude=None, longitude=None)
+    assert reversed_incident is not None
+    assert reversed_incident.location.latitude == pytest.approx(-33.5)
+    assert reversed_incident.polygons is not None
+    assert len(reversed_incident.polygons) == 2
+    assert reversed_incident.polygons[0]["inner_rings"] == [second_polygon["coordinates"][1]]
+    assert reversed_incident.polygons[1]["outer_ring"] == first_polygon["coordinates"][0]
+
+    # Verify that the extracted polygons drive containment in the second area,
+    # but the later Polygon's hole remains excluded from coverage.
+    second_area_point = EmergencyIncident(
+        id=incident.id,
+        headline=incident.headline,
+        alert_level=incident.alert_level,
+        alert_text=incident.alert_text,
+        event_type=incident.event_type,
+        event_icon=incident.event_icon,
+        status=incident.status,
+        size=incident.size,
+        source=incident.source,
+        location=incident.location,
+        updated=incident.updated,
+        polygons=incident.polygons,
+        has_polygon=True,
+    )
+    assert point_in_incident(-33.5, 151.1, second_area_point) is True
+    assert point_in_incident(-33.5, 151.5, second_area_point) is False
+
+
+@pytest.mark.asyncio
+async def test_geometry_collection_point_only_has_no_polygons(
+    hass: HomeAssistant,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """Keep Point-only GeometryCollections as point markers without polygons."""
+    emergency: Emergency = {
+        "id": "AUREMER-collection-point",
+        "headline": "Point only",
+        "to": "/emergency/warning/AUREMER-collection-point",
+        "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate", "style": "moderate"},
+        "emergencyTimestampPrepared": {"updatedTime": "2025-12-06T05:53:02+00:00"},
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {"type": "Bushfire", "size": None, "status": "Active", "source": "RFS"},
+        "geometry": GeometryCollectionGeometry(
+            type="GeometryCollection",
+            crs={"type": "name", "properties": {"name": "EPSG:4326"}},
+            geometries=[{"type": "Point", "coordinates": [150.5, -33.5]}],
+        ),
+    }
+    coordinator = ABCEmergencyCoordinator(
+        hass, MagicMock(), mock_config_entry_state, instance_type=INSTANCE_TYPE_STATE, state="nsw"
+    )
+
+    incident = coordinator._create_incident(emergency, latitude=None, longitude=None)
+
+    assert incident is not None
+    assert incident.location.latitude == pytest.approx(-33.5)
+    assert incident.location.longitude == pytest.approx(150.5)
+    assert incident.polygons is None
+    assert incident.has_polygon is False
+
+
+@pytest.mark.asyncio
+async def test_geometry_collection_flattens_multipolygon_members(
+    hass: HomeAssistant,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """Flatten nested MultiPolygon areas into the incident's stored polygons."""
+    multipolygon: MultiPolygonGeometry = {
+        "type": "MultiPolygon",
+        "coordinates": [
+            [[[10.0, 10.0], [11.0, 10.0], [11.0, 11.0], [10.0, 11.0], [10.0, 10.0]]],
+            [[[20.0, 20.0], [21.0, 20.0], [21.0, 21.0], [20.0, 21.0], [20.0, 20.0]]],
+        ],
+    }
+    emergency: Emergency = {
+        "id": "AUREMER-collection-multipolygon",
+        "headline": "Collection MultiPolygon warning",
+        "to": "/emergency/warning/AUREMER-collection-multipolygon",
+        "alertLevelInfoPrepared": {"text": "Emergency", "level": "extreme", "style": "extreme"},
+        "emergencyTimestampPrepared": {"updatedTime": "2025-12-06T05:53:02+00:00"},
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {"type": "Bushfire", "size": None, "status": "Active", "source": "RFS"},
+        "geometry": GeometryCollectionGeometry(
+            type="GeometryCollection",
+            crs={"type": "name", "properties": {"name": "EPSG:4326"}},
+            geometries=[multipolygon],
+        ),
+    }
+    coordinator = ABCEmergencyCoordinator(
+        hass, MagicMock(), mock_config_entry_state, instance_type=INSTANCE_TYPE_STATE, state="nsw"
+    )
+
+    incident = coordinator._create_incident(emergency, latitude=None, longitude=None)
+
+    assert incident is not None
+    assert incident.polygons is not None
+    assert len(incident.polygons) == 2
+    assert incident.polygons[0]["outer_ring"] == multipolygon["coordinates"][0][0]
+    assert incident.polygons[1]["outer_ring"] == multipolygon["coordinates"][1][0]

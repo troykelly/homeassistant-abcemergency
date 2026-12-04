@@ -409,6 +409,79 @@ class TestPointInIncident:
 
         assert point_in_incident(5.0, 5.0, incident) is True
 
+    def test_point_inside_second_polygon_in_geometry_collection(self) -> None:
+        """Containment succeeds when the location is in a later disjoint member."""
+        second_area = {
+            "outer_ring": [
+                [20.0, 0.0],
+                [30.0, 0.0],
+                [30.0, 10.0],
+                [20.0, 10.0],
+                [20.0, 0.0],
+            ],
+            "inner_rings": None,
+        }
+        incident = EmergencyIncident(
+            id="collection-second-area",
+            headline="Disjoint warning areas",
+            alert_level="extreme",
+            alert_text="Emergency",
+            event_type="Bushfire",
+            event_icon="fire",
+            status="Active",
+            size=None,
+            source="Test Service",
+            location=Coordinate(latitude=5.0, longitude=25.0),
+            updated=datetime.now(UTC),
+            polygons=[
+                {
+                    "outer_ring": [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]],
+                    "inner_rings": None,
+                },
+                second_area,
+            ],
+            has_polygon=True,
+        )
+
+        assert point_in_incident(5.0, 25.0, incident) is True
+
+    def test_point_in_hole_of_later_polygon_is_outside(self) -> None:
+        """Holes remain exclusion zones in every collected Polygon member."""
+        incident = EmergencyIncident(
+            id="collection-later-hole",
+            headline="Disjoint warning areas",
+            alert_level="extreme",
+            alert_text="Emergency",
+            event_type="Bushfire",
+            event_icon="fire",
+            status="Active",
+            size=None,
+            source="Test Service",
+            location=Coordinate(latitude=5.0, longitude=25.0),
+            updated=datetime.now(UTC),
+            polygons=[
+                {
+                    "outer_ring": [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]],
+                    "inner_rings": None,
+                },
+                {
+                    "outer_ring": [
+                        [20.0, 0.0],
+                        [30.0, 0.0],
+                        [30.0, 10.0],
+                        [20.0, 10.0],
+                        [20.0, 0.0],
+                    ],
+                    "inner_rings": [
+                        [[24.0, 4.0], [26.0, 4.0], [26.0, 6.0], [24.0, 6.0], [24.0, 4.0]]
+                    ],
+                },
+            ],
+            has_polygon=True,
+        )
+
+        assert point_in_incident(5.0, 25.0, incident) is False
+
     def test_point_outside_incident_polygon(self) -> None:
         """Point outside incident polygon returns False."""
         incident = EmergencyIncident(

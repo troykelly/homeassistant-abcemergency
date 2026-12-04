@@ -818,15 +818,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                         location = Coordinate(latitude=coords[1], longitude=coords[0])
                     break
 
-            # Second pass: extract Polygon for containment
-            for geom in geometries:
-                if geom["type"] == "Polygon":
-                    # mypy narrows type after the check above, no cast needed
-                    polygons = [self._extract_stored_polygon(geom["coordinates"])]
-                    # If no point found, use polygon centroid for location
-                    if location is None:
-                        location = self._calculate_polygon_centroid_from_polygon(geom)
-                    break
+            # Collect every supported polygon, independent of member order.
+            # A GeometryCollection can contain disjoint warning areas and holes.
+            polygon_geometries = [geom for geom in geometries if geom["type"] == "Polygon"]
+            if polygon_geometries:
+                polygons = [
+                    self._extract_stored_polygon(geom["coordinates"]) for geom in polygon_geometries
+                ]
+                # If no point exists, use the first polygon's centroid as the
+                # incident location, while retaining all polygons for coverage.
+                if location is None:
+                    location = self._calculate_polygon_centroid_from_polygon(polygon_geometries[0])
 
         elif geom_type == "Point":
             point = cast(TopLevelPointGeometry, geometry)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -5107,3 +5107,104 @@ async def test_create_incident_preserves_source_instructions_and_warning_url(
     assert incident is not None
     assert incident.instructions == "Leave immediately via the northern route."
     assert incident.warning_url == "https://www.abc.net.au/emergency/warning/AUREMER-source-action"
+
+
+@pytest.mark.asyncio
+async def test_geometry_collection_extracts_all_polygons_independent_of_order(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """Collect each polygon member, preserve holes, and ignore point ordering."""
+    first_polygon: dict[str, Any] = {
+        "type": "Polygon",
+        "coordinates": [
+            [[150.0, -33.0], [151.0, -33.0], [151.0, -34.0], [150.0, -34.0], [150.0, -33.0]]
+        ],
+    }
+    second_polygon: dict[str, Any] = {
+        "type": "Polygon",
+        "coordinates": [
+            [[151.0, -33.0], [152.0, -33.0], [152.0, -34.0], [151.0, -34.0], [151.0, -33.0]],
+            [
+                [151.25, -33.25],
+                [151.75, -33.25],
+                [151.75, -33.75],
+                [151.25, -33.75],
+                [151.25, -33.25],
+            ],
+        ],
+    }
+    point: dict[str, Any] = {"type": "Point", "coordinates": [150.5, -33.5]}
+    emergency: dict[str, Any] = {
+        "id": "AUREMER-collection-order",
+        "headline": "Collection warning",
+        "to": "/emergency/warning/AUREMER-collection-order",
+        "alertLevelInfoPrepared": {"text": "Emergency", "level": "extreme", "style": "extreme"},
+        "emergencyTimestampPrepared": {"updatedTime": "2025-12-06T05:53:02+00:00"},
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {"type": "Bushfire", "size": None, "status": "Active", "source": "RFS"},
+        "geometry": {
+            "type": "GeometryCollection",
+            "geometries": [first_polygon, point, second_polygon],
+        },
+    }
+    coordinator = ABCEmergencyCoordinator(
+        hass, MagicMock(), mock_config_entry_state, instance_type=INSTANCE_TYPE_STATE, state="nsw"
+    )
+
+    incident = coordinator._create_incident(emergency, latitude=None, longitude=None)
+
+    assert incident is not None
+    assert incident.location.latitude == pytest.approx(-33.5)
+    assert incident.location.longitude == pytest.approx(150.5)
+    assert incident.polygons is not None
+    assert len(incident.polygons) == 2
+    assert incident.polygons[0]["outer_ring"] == first_polygon["coordinates"][0]
+    assert incident.polygons[0]["inner_rings"] is None
+    assert incident.polygons[1]["outer_ring"] == second_polygon["coordinates"][0]
+    assert incident.polygons[1]["inner_rings"] == [second_polygon["coordinates"][1]]
+
+    emergency["geometry"] = {
+        "type": "GeometryCollection",
+        "geometries": [second_polygon, first_polygon, point],
+    }
+    reversed_incident = coordinator._create_incident(emergency, latitude=None, longitude=None)
+    assert reversed_incident is not None
+    assert reversed_incident.location.latitude == pytest.approx(-33.5)
+    assert reversed_incident.polygons is not None
+    assert len(reversed_incident.polygons) == 2
+    assert reversed_incident.polygons[0]["inner_rings"] == [second_polygon["coordinates"][1]]
+    assert reversed_incident.polygons[1]["outer_ring"] == first_polygon["coordinates"][0]
+
+
+@pytest.mark.asyncio
+async def test_geometry_collection_point_only_has_no_polygons(
+    hass: HomeAssistant,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """Keep Point-only GeometryCollections as point markers without polygons."""
+    emergency: dict[str, Any] = {
+        "id": "AUREMER-collection-point",
+        "headline": "Point only",
+        "to": "/emergency/warning/AUREMER-collection-point",
+        "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate", "style": "moderate"},
+        "emergencyTimestampPrepared": {"updatedTime": "2025-12-06T05:53:02+00:00"},
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {"type": "Bushfire", "size": None, "status": "Active", "source": "RFS"},
+        "geometry": {
+            "type": "GeometryCollection",
+            "geometries": [{"type": "Point", "coordinates": [150.5, -33.5]}],
+        },
+    }
+    coordinator = ABCEmergencyCoordinator(
+        hass, MagicMock(), mock_config_entry_state, instance_type=INSTANCE_TYPE_STATE, state="nsw"
+    )
+
+    incident = coordinator._create_incident(emergency, latitude=None, longitude=None)
+
+    assert incident is not None
+    assert incident.location.latitude == pytest.approx(-33.5)
+    assert incident.location.longitude == pytest.approx(150.5)
+    assert incident.polygons is None
+    assert incident.has_polygon is False

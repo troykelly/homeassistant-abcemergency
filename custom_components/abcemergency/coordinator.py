@@ -818,8 +818,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                         location = Coordinate(latitude=coords[1], longitude=coords[0])
                     break
 
-            # Collect every supported polygonal member, independent of order.
-            # MultiPolygon members expand to all their constituent polygons.
+            # Collect every supported Polygon and MultiPolygon member in order.
+            # Preserve holes and flatten MultiPolygon members into stored polygons.
             polygon_geometries = [geom for geom in geometries if geom["type"] == "Polygon"]
             multipolygon_geometries = [
                 geom for geom in geometries if geom["type"] == "MultiPolygon"

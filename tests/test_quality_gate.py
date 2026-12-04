@@ -46,14 +46,15 @@ def test_mypy_configuration_does_not_ignore_home_assistant() -> None:
     assert not any("homeassistant.*" in item.get("module", "") for item in overrides)
 
 
-def test_ci_has_separate_python_314_lane_and_lock() -> None:
-    """Keep Python 3.14 evaluation isolated from the stable Python 3.13 lock."""
+def test_ci_uses_matrix_specific_locks_without_fallback() -> None:
+    """Fail instead of silently running a Python lane with the wrong lock."""
     workflow = (ROOT / ".github/workflows/test.yml").read_text()
 
     assert 'python-version: ["3.13", "3.14"]' in workflow
     assert 'LOCK_FILE="requirements_test-${{ matrix.python-version }}.lock"' in workflow
-    assert 'LOCK_FILE="requirements_test.lock"' in workflow
+    assert 'test -f "$LOCK_FILE"' in workflow
     assert 'mypy --python-version "${{ matrix.python-version }}"' in workflow
+    assert (ROOT / "requirements_test.lock").is_file()
     assert (ROOT / "requirements_test-3.14.lock").is_file()
 
 

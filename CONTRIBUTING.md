@@ -44,23 +44,31 @@ We use GitHub issue templates to help you provide the right information. Choose 
 git clone https://github.com/troykelly/homeassistant-abcemergency.git
 cd homeassistant-abcemergency
 
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # Linux/Mac
-# or: venv\Scripts\activate  # Windows
+# Create a clean virtual environment
+python -m venv .venv
+source .venv/bin/activate  # Linux/Mac
+# or: .venv\Scripts\activate  # Windows
 
-# Install dependencies
-pip install -r requirements_test.txt
+# Install the complete tested dependency lock with hashes
+python -m pip install --upgrade pip==26.3
+python -m pip install --require-hashes -r requirements_test.lock
+pre-commit run --all-files
+
+# Rebuild the lock after a deliberate dependency upgrade
+python -m pip install pip==25.3 pip-tools==7.5.3
+CUSTOM_COMPILE_COMMAND='pip-compile --index-url https://pypi.org/simple --generate-hashes --allow-unsafe --resolver=backtracking --output-file requirements_test.lock requirements_test.txt' pip-compile --index-url https://pypi.org/simple --generate-hashes --allow-unsafe --resolver=backtracking --output-file requirements_test.lock requirements_test.txt
+
+# Verify installation and all quality gates before merging dependency changes.
 ```
 
 ### Running Tests
 
 ```bash
-# Run all tests
-pytest tests/
-
-# Run with coverage
-pytest tests/ --cov=custom_components.abcemergency --cov-report=term-missing
+# Run the same quality gate as CI
+ruff check custom_components/abcemergency tests
+ruff format --check custom_components/abcemergency tests
+mypy custom_components/abcemergency
+pytest tests/ --cov=custom_components.abcemergency --cov-report=xml --cov-fail-under=100
 
 # Run specific test file
 pytest tests/test_api.py -v
@@ -78,8 +86,8 @@ mypy custom_components/abcemergency/
 ### Linting
 
 ```bash
-ruff check custom_components/abcemergency/
-ruff format custom_components/abcemergency/
+ruff check custom_components/abcemergency tests
+ruff format --check custom_components/abcemergency tests
 ```
 
 ## Development Guidelines

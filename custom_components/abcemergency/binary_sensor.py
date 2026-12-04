@@ -113,10 +113,12 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[ABCEmergencyBinarySensorEntityDescription, ...
         key="watch_and_act",
         translation_key="watch_and_act",
         device_class=BinarySensorDeviceClass.SAFETY,
-        is_on_fn=lambda data: data.highest_alert_level
-        in (
-            AlertLevel.EMERGENCY,
-            AlertLevel.WATCH_AND_ACT,
+        is_on_fn=lambda data: (
+            data.highest_alert_level
+            in (
+                AlertLevel.EMERGENCY,
+                AlertLevel.WATCH_AND_ACT,
+            )
         ),
         attr_fn=lambda data: _get_emergency_attrs(
             data, (AlertLevel.EMERGENCY, AlertLevel.WATCH_AND_ACT)
@@ -126,11 +128,13 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[ABCEmergencyBinarySensorEntityDescription, ...
         key="advice",
         translation_key="advice",
         device_class=BinarySensorDeviceClass.SAFETY,
-        is_on_fn=lambda data: data.highest_alert_level
-        in (
-            AlertLevel.EMERGENCY,
-            AlertLevel.WATCH_AND_ACT,
-            AlertLevel.ADVICE,
+        is_on_fn=lambda data: (
+            data.highest_alert_level
+            in (
+                AlertLevel.EMERGENCY,
+                AlertLevel.WATCH_AND_ACT,
+                AlertLevel.ADVICE,
+            )
         ),
     ),
 )

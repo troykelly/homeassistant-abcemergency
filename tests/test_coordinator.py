@@ -5012,3 +5012,39 @@ class TestStateFiltering:
         assert data.total_count == 1
         assert len(data.incidents) == 1
         assert data.incidents[0].id == "AUREMER-nsw-person"
+
+
+@pytest.mark.asyncio
+async def test_create_incident_preserves_source_instructions_and_warning_url(
+    hass: HomeAssistant,
+) -> None:
+    """Preserve protective actions and exact source URL for notification templates."""
+    emergency = {
+        "id": "AUREMER-source-action",
+        "headline": "Evacuate Koolewong now",
+        "to": "/emergency/warning/AUREMER-source-action",
+        "alertLevelInfoPrepared": {"level": "extreme", "text": "Emergency"},
+        "emergencyTimestampPrepared": {"updatedTime": "2025-01-15T13:00:00+00:00"},
+        "eventLabelPrepared": {"labelText": "Bushfire", "icon": "fire"},
+        "cardBody": {
+            "type": "Bushfire",
+            "size": None,
+            "status": "Going",
+            "source": "NSW RFS",
+            "instructions": "Leave immediately via the northern route.",
+        },
+        "geometry": {"type": "Point", "coordinates": [151.21, -33.88]},
+    }
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        MagicMock(),
+        MockConfigEntry(domain=DOMAIN, data={CONF_STATE: "nsw"}),
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+
+    incident = coordinator._create_incident(emergency, latitude=None, longitude=None)
+
+    assert incident is not None
+    assert incident.instructions == "Leave immediately via the northern route."
+    assert incident.warning_url == "https://www.abc.net.au/emergency/warning/AUREMER-source-action"

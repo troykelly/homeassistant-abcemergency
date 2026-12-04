@@ -32,6 +32,13 @@ trigger:
 
 variables:
   sensor_entity: !input inside_emergency_warning_sensor
+  incidents: "{{ state_attr(sensor_entity, 'incidents') or [] }}"
+  warning_headline: "{{ incidents[0].headline if incidents else 'Emergency Warning' }}"
+  warning_id: "{{ incidents[0].id if incidents else 'unknown' }}"
+  warning_url: >-
+    {{ incidents[0].warning_url or ('https://www.abc.net.au/emergency/warning/' ~ incidents[0].id)
+       if incidents else 'https://www.abc.net.au/emergency' }}
+  warning_instructions: "{{ incidents[0].instructions if incidents and incidents[0].instructions else '' }}"
 
 action:
   # Critical notification
@@ -40,20 +47,14 @@ action:
     type: notify
     title: "Emergency Warning"
     message: >
-      A warning from ABC Emergency may affect your area.
-      Current location status is unavailable or stale.
-
-      {% set incidents = state_attr(sensor_entity, 'incidents') %}
-      {% if incidents %}
-      {{ incidents[0].headline }}
-      {% endif %}
-
-      Check the official warning now for protective actions.
+      Emergency Warning: {{ warning_headline }} ({{ warning_id }}).
+      {{ warning_instructions if warning_instructions else
+         'Check the official ABC Emergency warning for protective actions.' }}
     data:
       actions:
         - action: URI
           title: Open official ABC warning
-          uri: https://www.abc.net.au/emergency
+          uri: "{{ warning_url }}"
       priority: critical
       ttl: 0
       channel: alarm_stream

@@ -689,16 +689,17 @@ automation:
         data:
           title: "Emergency Warning"
           message: >
-            A warning from ABC Emergency may affect your area.
-            Current location status is unavailable or stale.
             {% set incidents = state_attr('binary_sensor.abc_emergency_home_inside_emergency_warning', 'incidents') %}
-            {% if incidents %}{{ incidents[0].headline }}{% endif %}
-            Check the official warning now for protective actions.
+            {% if incidents %}{{ incidents[0].headline }} ({{ incidents[0].id }}):
+            {{ incidents[0].instructions if incidents[0].instructions else 'Check the official ABC Emergency warning for protective actions.' }}{% else %}
+            Check the official ABC Emergency warning for protective actions.{% endif %}
           data:
             actions:
               - action: "URI"
                 title: "Open official ABC warning"
-                uri: "https://www.abc.net.au/emergency"
+                uri: >-
+                  {{ 'https://www.abc.net.au' ~ incidents[0].warning_url if incidents and incidents[0].warning_url
+                     else ('https://www.abc.net.au/emergency/warning/' ~ incidents[0].id if incidents else 'https://www.abc.net.au/emergency') }}
             priority: critical
             ttl: 0
             channel: alarm_stream

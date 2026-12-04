@@ -5,46 +5,115 @@ from __future__ import annotations
 from pathlib import Path
 
 import yaml
+from jinja2 import Environment
 
 BLUEPRINT = (
     Path(__file__).parents[1] / "blueprints/automation/abc_emergency_inside_emergency_warning.yaml"
 )
 
 
-def test_critical_notification_never_invents_protective_action() -> None:
-    """Keep urgency, but direct people to the issuing authority for action."""
+def render_notification(incidents: list[dict[str, str]]) -> tuple[str, str]:
+    """Render blueprint variables and the message with a source fixture."""
+    document = yaml.load(BLUEPRINT.read_text(), Loader=yaml.BaseLoader)
+    environment = Environment()
+    variables = document["variables"]
+    warning_headline = environment.from_string(variables["warning_headline"]).render(
+        incidents=incidents
+    )
+    warning_id = environment.from_string(variables["warning_id"]).render(incidents=incidents)
+    warning_url = environment.from_string(variables["warning_url"]).render(incidents=incidents)
+    warning_instructions = environment.from_string(variables["warning_instructions"]).render(
+        incidents=incidents
+    )
+    message = environment.from_string(document["action"][0]["message"]).render(
+        warning_headline=warning_headline,
+        warning_id=warning_id,
+        warning_instructions=warning_instructions,
+    )
+    return message, warning_url
+
+
+def test_blueprint_relays_evacuation_and_shelter_source_actions() -> None:
+    """Keep source-specific evacuation and shelter instructions intact."""
+    evacuation, _ = render_notification(
+        [
+            {
+                "id": "AUREMER-evacuation",
+                "headline": "Evacuate Koolewong now",
+                "instructions": "Leave immediately via the northern route.",
+                "warning_url": "https://www.abc.net.au/emergency/warning/AUREMER-evacuation",
+            }
+        ]
+    )
+    shelter, _ = render_notification(
+        [
+            {
+                "id": "AUREMER-shelter",
+                "headline": "Shelter indoors at Koolewong",
+                "instructions": "Shelter indoors. Keep doors and windows closed.",
+                "warning_url": "https://www.abc.net.au/emergency/warning/AUREMER-shelter",
+            }
+        ]
+    )
+
+    assert "Evacuate Koolewong now" in evacuation
+    assert "Leave immediately via the northern route." in evacuation
+    assert "Shelter indoors at Koolewong" in shelter
+    assert "Shelter indoors. Keep doors and windows closed." in shelter
+
+
+def test_missing_instructions_use_official_source_fallback() -> None:
+    """Direct to ABC Emergency when the source has no instructions."""
+    message, _ = render_notification(
+        [
+            {
+                "id": "AUREMER-no-instructions",
+                "headline": "Emergency Warning for Koolewong",
+                "instructions": "",
+                "warning_url": "",
+            }
+        ]
+    )
+
+    assert "Emergency Warning for Koolewong" in message
+    assert "AUREMER-no-instructions" in message
+    assert "Check the official ABC Emergency warning for protective actions." in message
+
+
+def test_warning_action_uses_specific_url_with_generic_fallback() -> None:
+    """Use source URL, derived ID URL, or the generic official page in that order."""
+    document = yaml.load(BLUEPRINT.read_text(), Loader=yaml.BaseLoader)
+    specific, specific_url = render_notification(
+        [
+            {
+                "id": "AUREMER-123",
+                "headline": "Warning",
+                "instructions": "",
+                "warning_url": "https://abc.example/warning/123",
+            }
+        ]
+    )
+    derived, derived_url = render_notification(
+        [{"id": "AUREMER-123", "headline": "Warning", "instructions": "", "warning_url": ""}]
+    )
+    generic, generic_url = render_notification([])
+
+    assert "Warning" in specific and specific_url == "https://abc.example/warning/123"
+    assert "AUREMER-123" in derived
+    assert derived_url == "https://www.abc.net.au/emergency/warning/AUREMER-123"
+    assert "Emergency Warning" in generic
+    assert generic_url == "https://www.abc.net.au/emergency"
+    assert document["action"][0]["data"]["actions"][0]["uri"] == "{{ warning_url }}"
+
+
+def test_warning_identity_and_critical_delivery_are_preserved() -> None:
+    """Keep incident identity and urgent delivery settings in the alert."""
     document = yaml.load(BLUEPRINT.read_text(), Loader=yaml.BaseLoader)
     action = document["action"][0]
 
+    assert "warning_headline" in action["message"]
+    assert "warning_id" in action["message"]
     assert action["title"] == "Emergency Warning"
-    assert "EVACUATE" not in action["title"].upper()
-    assert "check the official warning now for protective actions" in action["message"].lower()
-    assert "evacuate" not in action["message"].lower()
     assert action["data"]["priority"] == "critical"
     assert action["data"]["ttl"] == "0"
     assert action["data"]["push"]["sound"]["critical"] == "1"
-
-
-def test_notification_keeps_official_warning_action_visible() -> None:
-    """Provide a direct action to open official warning information."""
-    document = yaml.load(BLUEPRINT.read_text(), Loader=yaml.BaseLoader)
-    action = document["action"][0]
-    notification_actions = action["data"]["actions"]
-
-    assert notification_actions == [
-        {
-            "action": "URI",
-            "title": "Open official ABC warning",
-            "uri": "https://www.abc.net.au/emergency",
-        }
-    ]
-
-
-def test_missing_incident_does_not_claim_containment() -> None:
-    """Avoid asserting that the person is inside without incident context."""
-    document = yaml.load(BLUEPRINT.read_text(), Loader=yaml.BaseLoader)
-    message = document["action"][0]["message"].lower()
-
-    assert "inside" not in message
-    assert "may affect your area" in message
-    assert "location status is unavailable or stale" in message

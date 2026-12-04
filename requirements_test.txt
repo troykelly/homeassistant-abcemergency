@@ -1,4 +1,4 @@
-# Install tested development tools with: python -m pip install -r requirements_test.txt
+# Pinned direct test tooling; regenerate requirements_test.lock with pip-tools.
 pytest==9.0.0
 pytest-asyncio==1.3.0
 pytest-cov==7.0.0
@@ -9,3 +9,4 @@ homeassistant-stubs==2026.2.3
 types-shapely==2.2.0.20261122
 ruff==0.17.6
 shapely==2.2.0
+pre-commit==4.7.0

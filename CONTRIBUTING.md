@@ -49,13 +49,16 @@ python -m venv .venv
 source .venv/bin/activate  # Linux/Mac
 # or: .venv\Scripts\activate  # Windows
 
-# Install the complete tested dependency lock
+# Install the complete tested dependency lock with hashes
 python -m pip install --upgrade pip==26.3
-python -m pip install -r requirements_test.lock
+python -m pip install --require-hashes -r requirements_test.lock
 pre-commit run --all-files
 
-# Update requirements_test.txt deliberately, resolve requirements_test.lock,
-# then run the complete quality gate before merging dependency changes.
+# Rebuild the lock after a deliberate dependency upgrade
+python -m pip install pip==25.3 pip-tools==7.5.3
+CUSTOM_COMPILE_COMMAND='pip-compile --index-url https://pypi.org/simple --generate-hashes --allow-unsafe --resolver=backtracking --output-file requirements_test.lock requirements_test.txt' pip-compile --index-url https://pypi.org/simple --generate-hashes --allow-unsafe --resolver=backtracking --output-file requirements_test.lock requirements_test.txt
+
+# Verify installation and all quality gates before merging dependency changes.
 ```
 
 ### Running Tests

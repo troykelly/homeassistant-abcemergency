@@ -37,6 +37,8 @@ from custom_components.abcemergency.const import (
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
     AlertLevel,
+    Emergency,
+    MultiPolygonGeometry,
 )
 from custom_components.abcemergency.coordinator import ABCEmergencyCoordinator
 from custom_components.abcemergency.exceptions import (
@@ -5208,3 +5210,43 @@ async def test_geometry_collection_point_only_has_no_polygons(
     assert incident.location.longitude == pytest.approx(150.5)
     assert incident.polygons is None
     assert incident.has_polygon is False
+
+
+@pytest.mark.asyncio
+async def test_geometry_collection_flattens_multipolygon_members(
+    hass: HomeAssistant,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """Flatten nested MultiPolygon areas into the incident's stored polygons."""
+    multipolygon: MultiPolygonGeometry = {
+        "type": "MultiPolygon",
+        "coordinates": [
+            [[[10.0, 10.0], [11.0, 10.0], [11.0, 11.0], [10.0, 11.0], [10.0, 10.0]]],
+            [[[20.0, 20.0], [21.0, 20.0], [21.0, 21.0], [20.0, 21.0], [20.0, 20.0]]],
+        ],
+    }
+    emergency: Emergency = {
+        "id": "AUREMER-collection-multipolygon",
+        "headline": "Collection MultiPolygon warning",
+        "to": "/emergency/warning/AUREMER-collection-multipolygon",
+        "alertLevelInfoPrepared": {"text": "Emergency", "level": "extreme", "style": "extreme"},
+        "emergencyTimestampPrepared": {"updatedTime": "2025-12-06T05:53:02+00:00"},
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {"type": "Bushfire", "size": None, "status": "Active", "source": "RFS"},
+        "geometry": {
+            "type": "GeometryCollection",
+            "crs": {"type": "name", "properties": {"name": "EPSG:4326"}},
+            "geometries": [multipolygon],
+        },
+    }
+    coordinator = ABCEmergencyCoordinator(
+        hass, MagicMock(), mock_config_entry_state, instance_type=INSTANCE_TYPE_STATE, state="nsw"
+    )
+
+    incident = coordinator._create_incident(emergency, latitude=None, longitude=None)
+
+    assert incident is not None
+    assert incident.polygons is not None
+    assert len(incident.polygons) == 2
+    assert incident.polygons[0]["outer_ring"] == multipolygon["coordinates"][0][0]
+    assert incident.polygons[1]["outer_ring"] == multipolygon["coordinates"][1][0]

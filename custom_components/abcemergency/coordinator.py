@@ -792,7 +792,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """Extract location coordinates AND polygon geometry from geometry.
 
         Handles various geometry types:
-        - GeometryCollection: Uses first Point geometry for location, extracts polygon
+        - GeometryCollection: Uses first Point geometry for location, extracts all Polygon members
         - Point: Uses coordinates directly, no polygon
         - Polygon/MultiPolygon: Calculates centroid, extracts polygon coordinates
 
@@ -818,17 +818,33 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                         location = Coordinate(latitude=coords[1], longitude=coords[0])
                     break
 
-            # Collect every supported polygon, independent of member order.
-            # A GeometryCollection can contain disjoint warning areas and holes.
+            # Collect every supported polygonal member, independent of order.
+            # MultiPolygon members expand to all their constituent polygons.
             polygon_geometries = [geom for geom in geometries if geom["type"] == "Polygon"]
-            if polygon_geometries:
+            multipolygon_geometries = [
+                geom for geom in geometries if geom["type"] == "MultiPolygon"
+            ]
+            polygon_members_present = bool(polygon_geometries or multipolygon_geometries)
+            if polygon_members_present:
                 polygons = [
-                    self._extract_stored_polygon(geom["coordinates"]) for geom in polygon_geometries
+                    self._extract_stored_polygon(polygon["coordinates"])
+                    for polygon in polygon_geometries
                 ]
-                # If no point exists, use the first polygon's centroid as the
-                # incident location, while retaining all polygons for coverage.
-                if location is None:
+                for multipolygon in multipolygon_geometries:
+                    polygons.extend(
+                        self._extract_stored_polygon(coordinates)
+                        for coordinates in multipolygon["coordinates"]
+                    )
+
+            # Use the first polygonal member only when no point is present.
+            if location is None:
+                if polygon_geometries:
                     location = self._calculate_polygon_centroid_from_polygon(polygon_geometries[0])
+                elif multipolygon_geometries:
+                    first_multipolygon = cast(
+                        TopLevelMultiPolygonGeometry, multipolygon_geometries[0]
+                    )
+                    location = self._calculate_multipolygon_centroid(first_multipolygon)
 
         elif geom_type == "Point":
             point = cast(TopLevelPointGeometry, geometry)

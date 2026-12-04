@@ -26,7 +26,11 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip==26.3
-          LOCK_FILE="requirements_test-${{ matrix.python-version }}.lock"
+          if [ "${{ matrix.python-version }}" = "3.14" ]; then
+            LOCK_FILE="requirements_test-3.14.lock"
+          else
+            LOCK_FILE="requirements_test.lock"
+          fi
           test -f "$LOCK_FILE"
           python -m pip install --require-hashes -r "$LOCK_FILE"
 

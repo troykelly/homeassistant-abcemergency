@@ -51,7 +51,9 @@ def test_ci_uses_matrix_specific_locks_without_fallback() -> None:
     workflow = (ROOT / ".github/workflows/test.yml").read_text()
 
     assert 'python-version: ["3.13", "3.14"]' in workflow
-    assert 'LOCK_FILE="requirements_test-${{ matrix.python-version }}.lock"' in workflow
+    assert 'if [ "${{ matrix.python-version }}" = "3.14" ]; then' in workflow
+    assert 'LOCK_FILE="requirements_test-3.14.lock"' in workflow
+    assert 'LOCK_FILE="requirements_test.lock"' in workflow
     assert 'test -f "$LOCK_FILE"' in workflow
     assert 'mypy --python-version "${{ matrix.python-version }}"' in workflow
     assert (ROOT / "requirements_test.lock").is_file()

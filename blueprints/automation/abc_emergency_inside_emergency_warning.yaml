@@ -1,9 +1,9 @@
 blueprint:
   name: ABC Emergency - Inside Emergency Warning Zone
   description: >
-    Maximum urgency alert when you are physically inside an Emergency Warning
-    (red level) zone. This is the most critical safety automation - it means
-    you may be in immediate danger and need to act NOW.
+    Maximum urgency alert for an Emergency Warning (red level) containment
+    sensor. Check the official warning for protective actions; this blueprint
+    does not infer evacuation or shelter instructions.
   domain: automation
   source_url: https://github.com/troykelly/homeassistant-abcemergency/blob/main/blueprints/automation/abc_emergency_inside_emergency_warning.yaml
   input:
@@ -38,13 +38,22 @@ action:
   - device_id: !input notify_device
     domain: mobile_app
     type: notify
-    title: "EVACUATE NOW"
+    title: "Emergency Warning"
     message: >
-      You are INSIDE an Emergency Warning zone!
+      A warning from ABC Emergency may affect your area.
+      Current location status is unavailable or stale.
 
       {% set incidents = state_attr(sensor_entity, 'incidents') %}
-      {{ incidents[0].headline if incidents else 'Check ABC Emergency for details' }}
+      {% if incidents %}
+      {{ incidents[0].headline }}
+      {% endif %}
+
+      Check the official warning now for protective actions.
     data:
+      actions:
+        - action: URI
+          title: Open official ABC warning
+          uri: https://www.abc.net.au/emergency
       priority: critical
       ttl: 0
       channel: alarm_stream

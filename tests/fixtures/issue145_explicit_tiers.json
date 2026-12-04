@@ -1,0 +1,23 @@
+{
+  "advice": {
+    "severity": "moderate",
+    "text": "Advice",
+    "alertLevel": "Advice",
+    "alertLevelRaw": "ADV",
+    "expected": "Advice"
+  },
+  "watch_and_act": {
+    "severity": "severe",
+    "text": "Watch and Act",
+    "alertLevel": "Watch and Act",
+    "alertLevelRaw": "Watch and Act",
+    "expected": "Watch and Act"
+  },
+  "emergency_warning": {
+    "severity": "extreme",
+    "text": "Emergency",
+    "alertLevel": "Emergency Warning",
+    "alertLevelRaw": "Emergency Warning",
+    "expected": "Emergency Warning"
+  }
+}

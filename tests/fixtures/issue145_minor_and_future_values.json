@@ -1,0 +1,27 @@
+{
+  "minor": {
+    "severity": "minor",
+    "text": "",
+    "style": "minor",
+    "alertLevel": null,
+    "expectedSeverity": "minor",
+    "expectedTier": null
+  },
+  "unknown_future": {
+    "severity": "catastrophic",
+    "text": "",
+    "style": "catastrophic",
+    "alertLevel": null,
+    "expectedSeverity": "unclassified",
+    "expectedTier": null
+  },
+  "unknown_future_with_explicit_emergency": {
+    "severity": "catastrophic",
+    "text": "Emergency",
+    "style": "catastrophic",
+    "alertLevel": "Emergency Warning",
+    "expectedSeverity": "unclassified",
+    "expectedTier": "Emergency Warning",
+    "alertLevelInfoPrepared": {"text": "Emergency", "level": "catastrophic", "style": "catastrophic"}
+  }
+}

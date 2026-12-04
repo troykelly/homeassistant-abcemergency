@@ -47,9 +47,11 @@ from .const import (
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
     AlertLevel,
+    AlertLevelInfo,
     ContainmentState,
     Emergency,
     Feature,
+    FeatureAlertTypeLiteral,
     Geometry,
     GeometryCollectionGeometry,
     PolygonGeometry,
@@ -67,6 +69,11 @@ from .helpers import (
 )
 from .helpers_geo import point_in_incident
 from .models import Coordinate, CoordinatorData, EmergencyIncident
+from .warning_levels import (
+    highest_hazard_severity,
+    resolve_warning_levels,
+    warning_freshness,
+)
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -99,6 +106,7 @@ class _ContainmentSummary(TypedDict):
     inside_watch_and_act: bool
     inside_advice: bool
     highest_containing_alert_level: str
+    highest_containing_official_warning_tier: str
 
 
 class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
@@ -206,6 +214,27 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """Get the configured radius for an incident type."""
         category = INCIDENT_TYPE_TO_RADIUS_CATEGORY.get(event_type, "other")
         return self._radii.get(category, self._radii["other"])
+
+    @staticmethod
+    def _feature_alert_metadata(
+        features: list[Feature],
+    ) -> dict[str, tuple[str | None, FeatureAlertTypeLiteral | None, AlertLevelInfo | None]]:
+        """Map feature AWS fields to source incidents by matching feature ID."""
+        metadata: dict[
+            str,
+            tuple[str | None, FeatureAlertTypeLiteral | None, AlertLevelInfo | None],
+        ] = {}
+        for feature in features:
+            properties = feature.get("properties", {})
+            feature_id = feature.get("id") or properties.get("id")
+            if feature_id:
+                nested = properties.get("alertLevelInfoPrepared")
+                metadata[feature_id] = (
+                    properties.get("alertLevel"),
+                    properties.get("alertType"),
+                    nested,
+                )
+        return metadata
 
     def _filter_emergencies_by_state(
         self,
@@ -422,7 +451,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._state,
         )
 
-        return self._process_state_emergencies(filtered_emergencies)
+        return self._process_state_emergencies(
+            filtered_emergencies,
+            response["features"],
+        )
 
     async def _update_zone_mode(self) -> CoordinatorData:
         """Fetch data for zone mode (incidents near a fixed location)."""
@@ -457,6 +489,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._latitude,
             self._longitude,
             INSTANCE_TYPE_ZONE,
+            response["features"],
         )
 
     async def _update_person_mode(self) -> CoordinatorData:
@@ -523,11 +556,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             latitude,
             longitude,
             INSTANCE_TYPE_PERSON,
+            response["features"],
         )
 
     def _process_state_emergencies(
         self,
         emergencies: list[Emergency],
+        features: list[Feature] | None = None,
     ) -> CoordinatorData:
         """Process emergencies for state mode (no distance filtering).
 
@@ -538,14 +573,27 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             Processed coordinator data.
         """
         incidents: list[EmergencyIncident] = []
+        feature_metadata = self._feature_alert_metadata(features or [])
 
         for emergency in emergencies:
-            incident = self._create_incident(emergency, latitude=None, longitude=None)
+            feature_level, feature_type, feature_info = feature_metadata.get(
+                emergency["id"], (None, None, None)
+            )
+            incident = self._create_incident(
+                emergency,
+                latitude=None,
+                longitude=None,
+                feature_alert_level=feature_level,
+                feature_alert_type=feature_type,
+                feature_alert_info=feature_info,
+            )
             if incident:
                 incidents.append(incident)
 
-        # Determine highest alert level in state
+        # Keep legacy bucket but publish the explicit official tier separately.
         highest_alert_level = self._get_highest_alert_level(incidents)
+        highest_official_warning_tier = self._get_highest_official_warning_tier(incidents)
+        highest_severity = highest_hazard_severity([i.hazard_severity for i in incidents])
 
         # Count incidents by type
         incidents_by_type: dict[str, int] = {}
@@ -560,6 +608,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             nearest_distance_km=None,  # Not applicable for state mode
             nearest_incident=None,  # Not applicable for state mode
             highest_alert_level=highest_alert_level,
+            highest_official_warning_tier=highest_official_warning_tier,
+            highest_hazard_severity=highest_severity,
             incidents_by_type=incidents_by_type,
             instance_type=INSTANCE_TYPE_STATE,
             location_available=True,
@@ -571,6 +621,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         latitude: float,
         longitude: float,
         instance_type: Literal["zone", "person"],
+        features: list[Feature] | None = None,
     ) -> CoordinatorData:
         """Process emergencies for zone/person mode (with distance filtering).
 
@@ -588,9 +639,20 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             Processed coordinator data.
         """
         all_incidents: list[EmergencyIncident] = []
+        feature_metadata = self._feature_alert_metadata(features or [])
 
         for emergency in emergencies:
-            incident = self._create_incident(emergency, latitude=latitude, longitude=longitude)
+            feature_level, feature_type, feature_info = feature_metadata.get(
+                emergency["id"], (None, None, None)
+            )
+            incident = self._create_incident(
+                emergency,
+                latitude=latitude,
+                longitude=longitude,
+                feature_alert_level=feature_level,
+                feature_alert_type=feature_type,
+                feature_alert_info=feature_info,
+            )
             if incident:
                 all_incidents.append(incident)
 
@@ -633,8 +695,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             nearest_incident = all_incidents[0]
             nearest_distance = nearest_incident.distance_km
 
-        # Determine highest alert level in nearby area
+        # Determine compatibility alert level and explicit official AWS tier.
         highest_alert_level = self._get_highest_alert_level(nearby_incidents)
+        highest_official_warning_tier = self._get_highest_official_warning_tier(nearby_incidents)
+        highest_severity = highest_hazard_severity([i.hazard_severity for i in nearby_incidents])
 
         # Count incidents by type (for nearby incidents)
         incidents_by_type: dict[str, int] = {}
@@ -649,6 +713,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             nearest_distance_km=nearest_distance,
             nearest_incident=nearest_incident,
             highest_alert_level=highest_alert_level,
+            highest_official_warning_tier=highest_official_warning_tier,
+            highest_hazard_severity=highest_severity,
             incidents_by_type=incidents_by_type,
             instance_type=instance_type,
             location_available=True,
@@ -660,6 +726,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             inside_watch_and_act=containment_data["inside_watch_and_act"],
             inside_advice=containment_data["inside_advice"],
             highest_containing_alert_level=containment_data["highest_containing_alert_level"],
+            highest_containing_official_warning_tier=containment_data[
+                "highest_containing_official_warning_tier"
+            ],
         )
 
     def _calculate_containment_summary(
@@ -695,6 +764,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         # Calculate highest containing alert level
         highest_containing_alert_level = self._get_highest_alert_level(containing_incidents)
+        highest_containing_official_warning_tier = self._get_highest_official_warning_tier(
+            containing_incidents
+        )
 
         return _ContainmentSummary(
             containing_incidents=containing_incidents,
@@ -703,6 +775,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             inside_watch_and_act=inside_watch_and_act,
             inside_advice=inside_advice,
             highest_containing_alert_level=highest_containing_alert_level,
+            highest_containing_official_warning_tier=highest_containing_official_warning_tier,
         )
 
     def _create_incident(
@@ -711,6 +784,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         *,
         latitude: float | None,
         longitude: float | None,
+        feature_alert_level: str | None = None,
+        feature_alert_type: FeatureAlertTypeLiteral | None = None,
+        feature_alert_info: AlertLevelInfo | None = None,
     ) -> EmergencyIncident | None:
         """Create an EmergencyIncident from raw API data.
 
@@ -761,12 +837,25 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         # cardBody fields may be missing in some incidents
         card_body = emergency.get("cardBody", {})
+        alert_info = emergency["alertLevelInfoPrepared"]
+        warning_levels = resolve_warning_levels(
+            alert_info["level"],
+            alert_info["text"],
+            feature_alert_level,
+            feature_alert_type,
+            feature_alert_info,
+        )
+        freshness, age_seconds = warning_freshness(updated)
 
         return EmergencyIncident(
             id=emergency["id"],
             headline=emergency["headline"],
-            alert_level=emergency["alertLevelInfoPrepared"]["level"],
-            alert_text=emergency["alertLevelInfoPrepared"]["text"],
+            alert_level=warning_levels.alert_level,
+            alert_text=warning_levels.alert_text,
+            hazard_severity=warning_levels.hazard_severity,
+            official_warning_tier=warning_levels.official_warning_tier,
+            warning_freshness=freshness,
+            warning_age_seconds=age_seconds,
             event_type=emergency["eventLabelPrepared"]["labelText"],
             event_icon=emergency["eventLabelPrepared"]["icon"],
             status=card_body.get("status"),
@@ -981,6 +1070,26 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 highest_level = level
 
         return highest_level
+
+    def _get_highest_official_warning_tier(
+        self,
+        incidents: list[EmergencyIncident],
+    ) -> str:
+        """Return highest tier explicitly issued by an upstream authority."""
+        tier_priority = {
+            "Emergency Warning": 3,
+            "Watch and Act": 2,
+            "Advice": 1,
+        }
+        highest_tier = ""
+        highest_priority = 0
+        for incident in incidents:
+            tier = incident.official_warning_tier
+            priority = tier_priority.get(tier or "", 0)
+            if priority > highest_priority:
+                highest_tier = tier or ""
+                highest_priority = priority
+        return highest_tier
 
     def _slugify_event_type(self, event_type: str) -> str:
         """Convert event type to slug format for event names.
@@ -1203,6 +1312,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             "event_icon": incident.event_icon,
             "alert_level": incident.alert_level,
             "alert_text": incident.alert_text,
+            "hazard_severity": incident.hazard_severity,
+            "official_warning_tier": incident.official_warning_tier,
             "latitude": incident.location.latitude,
             "longitude": incident.location.longitude,
             "monitored_latitude": monitored_lat,

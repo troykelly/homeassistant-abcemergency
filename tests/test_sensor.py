@@ -38,8 +38,8 @@ class TestSensorDescriptions:
 
     def test_common_sensor_descriptions_exist(self) -> None:
         """Test that common sensor descriptions are defined."""
-        # 5 original + 3 alert-level sensors = 8 total
-        assert len(COMMON_SENSOR_DESCRIPTIONS) == 8
+        # 5 original + 3 compatibility buckets + separate official tier/severity sensors.
+        assert len(COMMON_SENSOR_DESCRIPTIONS) == 10
 
     def test_location_sensor_descriptions_exist(self) -> None:
         """Test that location sensor descriptions are defined."""
@@ -142,6 +142,8 @@ class TestGetIncidentsListAttrs:
         assert "containing_count" in result
         assert "inside_polygon" in result
         assert "highest_containing_level" in result
+        assert "highest_containing_official_warning_tier" in result
+        assert "highest_hazard_severity" in result
 
     def test_returns_all_incidents_with_standard_fields(
         self,
@@ -303,6 +305,16 @@ class TestSensorValueFunctions:
         """Test highest_alert_level returns correct value."""
         desc = next(d for d in COMMON_SENSOR_DESCRIPTIONS if d.key == "highest_alert_level")
         assert desc.value_fn(mock_coordinator_data) == AlertLevel.EMERGENCY
+
+    def test_highest_official_warning_tier_value_uses_separate_aggregate(self) -> None:
+        """The explicit AWS-tier sensor does not alias hazard severity."""
+        desc = next(
+            d for d in COMMON_SENSOR_DESCRIPTIONS if d.key == "highest_official_warning_tier"
+        )
+        data = CoordinatorData(highest_alert_level="extreme", highest_official_warning_tier="")
+        assert desc.value_fn(data) == "unknown"
+        data.highest_official_warning_tier = "Emergency Warning"
+        assert desc.value_fn(data) == "Emergency Warning"
 
     def test_highest_alert_level_value_none(
         self,
@@ -558,8 +570,8 @@ class TestAsyncSetupEntry:
 
         await async_setup_entry(hass, entry, mock_add_entities)
 
-        # State instances only get common sensors (8 including 3 alert-level sensors)
-        assert len(entities_added) == 8
+        # State instances get the legacy sensor set plus separated tier/severity.
+        assert len(entities_added) == 10
         assert all(isinstance(e, ABCEmergencySensor) for e in entities_added)
 
     async def test_setup_creates_all_sensors_for_zone_instance(
@@ -590,8 +602,8 @@ class TestAsyncSetupEntry:
 
         await async_setup_entry(hass, entry, mock_add_entities)
 
-        # Zone instances get common (8) + location (2) = 10 sensors
-        assert len(entities_added) == 10
+        # Zone instances get common (10) + location (2) = 12 sensors.
+        assert len(entities_added) == 12
         assert all(isinstance(e, ABCEmergencySensor) for e in entities_added)
 
 
@@ -691,6 +703,8 @@ class TestContainmentAttributes:
         assert result.get("containing_count") is None
         assert result.get("inside_polygon") is None
         assert result.get("highest_containing_level") is None
+        assert result.get("highest_containing_official_warning_tier") is None
+        assert result.get("highest_hazard_severity") is None
 
     def test_nearest_incident_includes_contains_point(
         self,

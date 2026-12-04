@@ -181,12 +181,15 @@ def _get_inside_polygon_attributes(data: CoordinatorData) -> dict[str, Any]:
     return {
         "containing_count": len(data.containing_incidents),
         "highest_alert_level": data.highest_containing_alert_level,
+        "highest_official_warning_tier": data.highest_containing_official_warning_tier,
         "incidents": [
             {
                 "id": inc.id,
                 "headline": inc.headline,
                 "alert_level": inc.alert_level,
                 "alert_text": inc.alert_text,
+                "hazard_severity": inc.hazard_severity,
+                "official_warning_tier": inc.official_warning_tier,
                 "event_type": inc.event_type,
                 "instructions": inc.instructions,
                 "warning_url": inc.warning_url,

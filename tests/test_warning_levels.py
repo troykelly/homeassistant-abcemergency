@@ -1,0 +1,108 @@
+"""Tests for separating raw incident severity from official AWS warning tiers."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from custom_components.abcemergency.warning_levels import (
+    highest_hazard_severity,
+    resolve_warning_levels,
+    warning_freshness,
+)
+
+_FIXTURE_DIR = Path(__file__).parent / "fixtures"
+
+
+def test_observed_source_fixture_does_not_create_emergency_warning() -> None:
+    """The real split-field BOM example is raw hazard severity, not AWS tier."""
+    fixture = json.loads((_FIXTURE_DIR / "issue145_split_fields.json").read_text())
+    info = fixture["alertLevelInfoPrepared"]
+    result = resolve_warning_levels(info["level"], info["text"], None)
+
+    assert result.hazard_severity == "extreme"
+    assert result.official_warning_tier is None
+    assert result.alert_level == ""
+    assert result.alert_text == ""
+
+
+def test_explicit_tier_fixture_values_are_recognized() -> None:
+    """Advice, Watch and Act, and Emergency are preserved as official tiers."""
+    fixtures = json.loads((_FIXTURE_DIR / "issue145_explicit_tiers.json").read_text())
+    for fixture in fixtures.values():
+        result = resolve_warning_levels(fixture["severity"], fixture["text"])
+        assert result.official_warning_tier == fixture["expected"]
+        assert result.alert_text == fixture["expected"]
+
+
+def test_minor_and_future_source_fixtures_keep_raw_and_tier_separate() -> None:
+    """Unknown severity remains visible without changing a separate AWS tier."""
+    fixtures = json.loads((_FIXTURE_DIR / "issue145_minor_and_future_values.json").read_text())
+    minor = fixtures["minor"]
+    minor_result = resolve_warning_levels(minor["severity"], minor["text"], minor["alertLevel"])
+    assert minor_result.hazard_severity == "minor"
+    assert minor_result.official_warning_tier is None
+    assert minor_result.alert_level == "minor"
+
+    unknown = fixtures["unknown_future"]
+    unknown_result = resolve_warning_levels(
+        unknown["severity"], unknown["text"], unknown["alertLevel"]
+    )
+    assert unknown_result.hazard_severity == "catastrophic"
+    assert unknown_result.official_warning_tier is None
+
+    unknown_with_tier = fixtures["unknown_future_with_explicit_emergency"]
+    mixed = resolve_warning_levels(
+        unknown_with_tier["severity"],
+        "",
+        None,
+        alert_type="warning",
+        feature_alert_info=unknown_with_tier["alertLevelInfoPrepared"],
+    )
+    assert mixed.hazard_severity == "catastrophic"
+    assert mixed.official_warning_tier == "Emergency Warning"
+
+
+def test_feature_tier_fallback_requires_explicit_recognized_value() -> None:
+    """Null or future feature alert levels do not imply AWS tiers."""
+    assert resolve_warning_levels("extreme", "", None).official_warning_tier is None
+    assert (
+        resolve_warning_levels("extreme", "", "Watch and Act").official_warning_tier
+        == "Watch and Act"
+    )
+    assert resolve_warning_levels("extreme", "", "Catastrophic").official_warning_tier is None
+    assert (
+        resolve_warning_levels("extreme", "", "", alert_type="incident").official_warning_tier
+        is None
+    )
+
+
+def test_highest_hazard_severity_is_independent_of_aws_tier() -> None:
+    """Raw severity sorting does not call its maximum Emergency Warning."""
+    assert highest_hazard_severity(["minor", "extreme", "severe"]) == "extreme"
+    assert highest_hazard_severity(["future-catastrophic"]) == "unclassified"
+    assert highest_hazard_severity([]) == ""
+
+
+@pytest.mark.parametrize(
+    ("age", "expected_freshness"),
+    [
+        (timedelta(minutes=5), "current"),
+        (timedelta(hours=3), "current"),
+        (timedelta(hours=4), "stale"),
+        (timedelta(hours=-1), "current"),
+    ],
+)
+def test_warning_freshness_distinguishes_stale_source_age(
+    age: timedelta,
+    expected_freshness: str,
+) -> None:
+    """Freshness depends on source updated timestamp, not current poll time alone."""
+    now = datetime(2026, 12, 4, tzinfo=UTC)
+    assert warning_freshness(now - age, now) == (
+        expected_freshness,
+        max(0, int(age.total_seconds())),
+    )

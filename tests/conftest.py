@@ -180,6 +180,7 @@ def mock_coordinator_data(
         nearest_distance_km=10.5,
         nearest_incident=mock_incident_bushfire,
         highest_alert_level=AlertLevel.EMERGENCY,
+        highest_official_warning_tier="Emergency Warning",
         incidents_by_type={"Bushfire": 1, "Flood": 1, "Storm": 1},
         instance_type=INSTANCE_TYPE_ZONE,
         location_available=True,
@@ -647,6 +648,10 @@ def make_feature_for_emergency(emergency_id: str, state: str = "nsw") -> dict[st
             "id": emergency_id,
             "state": state,
             "headline": "Test Feature",
+            "alertLevel": None,
+            "alertLevelRaw": None,
+            "alertLevelInfoPrepared": None,
+            "alertType": "warning",
         },
     }
 

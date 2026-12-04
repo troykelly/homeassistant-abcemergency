@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
@@ -38,6 +40,7 @@ from custom_components.abcemergency.const import (
     INSTANCE_TYPE_ZONE,
     AlertLevel,
     Emergency,
+    Feature,
     GeometryCollectionGeometry,
     MultiPolygonGeometry,
     PointGeometry,
@@ -2227,7 +2230,24 @@ class TestContainmentDetection:
                     },
                 }
             ],
-            "features": [],
+            "features": [
+                {
+                    "type": "Feature",
+                    "id": "AUREMER-containing",
+                    "geometry": {"type": "Point", "coordinates": [151.0, -33.0]},
+                    "properties": {
+                        "id": "AUREMER-containing",
+                        "state": "nsw",
+                        "alertType": "warning",
+                        "alertLevel": None,
+                        "alertLevelInfoPrepared": {
+                            "text": "Emergency",
+                            "level": "extreme",
+                            "style": "extreme",
+                        },
+                    },
+                }
+            ],
             "mapBound": [[149.0, -36.0], [153.0, -32.0]],
             "stateName": "nsw",
             "incidentsNumber": 1,
@@ -5113,6 +5133,128 @@ async def test_create_incident_preserves_source_instructions_and_warning_url(
     assert incident is not None
     assert incident.instructions == "Leave immediately via the northern route."
     assert incident.warning_url == "https://www.abc.net.au/emergency/warning/AUREMER-source-action"
+
+
+@pytest.mark.asyncio
+async def test_create_incident_keeps_unattributed_extreme_hazard_out_of_aws_tier(
+    hass: HomeAssistant,
+) -> None:
+    """Observed BOM split fields describe extreme severity, not an AWS emergency tier."""
+    emergency = json.loads(
+        Path("tests/fixtures/issue145_split_fields.json").read_text(encoding="utf-8")
+    )
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        MagicMock(),
+        MockConfigEntry(domain=DOMAIN, data={CONF_STATE: "nsw"}),
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+
+    incident = coordinator._create_incident(emergency, latitude=None, longitude=None)
+
+    assert incident is not None
+    assert incident.hazard_severity == "extreme"
+    assert incident.alert_level == ""
+    assert incident.alert_text == ""
+    assert incident.official_warning_tier is None
+
+
+@pytest.mark.asyncio
+async def test_create_incident_uses_matched_feature_aws_level_when_explicit(
+    hass: HomeAssistant,
+) -> None:
+    """The matched GeoJSON alertLevel is source tier evidence when prepared text is empty."""
+    emergency = json.loads(Path("tests/fixtures/issue145_split_fields.json").read_text())
+    emergency["alertLevelInfoPrepared"]["text"] = ""
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        MagicMock(),
+        MockConfigEntry(domain=DOMAIN, data={CONF_STATE: "nsw"}),
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+
+    incident = coordinator._create_incident(
+        emergency,
+        latitude=None,
+        longitude=None,
+        feature_alert_level="Emergency Warning",
+        feature_alert_type="warning",
+    )
+
+    assert incident is not None
+    assert incident.hazard_severity == "extreme"
+    assert incident.alert_level == "extreme"
+    assert incident.official_warning_tier == "Emergency Warning"
+
+
+@pytest.mark.asyncio
+async def test_feature_alert_type_incident_cannot_create_aws_warning_tier(
+    hass: HomeAssistant,
+) -> None:
+    """Non-warning feature types do not turn text into an AWS tier."""
+    emergency = json.loads(Path("tests/fixtures/issue145_split_fields.json").read_text())
+    emergency["alertLevelInfoPrepared"]["text"] = "Emergency"
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        MagicMock(),
+        MockConfigEntry(domain=DOMAIN, data={CONF_STATE: "nsw"}),
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+
+    incident = coordinator._create_incident(
+        emergency,
+        latitude=None,
+        longitude=None,
+        feature_alert_type="incident",
+    )
+
+    assert incident is not None
+    assert incident.official_warning_tier is None
+    assert incident.alert_level == ""
+
+
+@pytest.mark.asyncio
+async def test_process_emergencies_uses_nested_explicit_tier_and_preserves_unknown_hazard(
+    hass: HomeAssistant,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """Explicit nested feature tier survives independently from unrecognized raw severity."""
+    emergency = json.loads(Path("tests/fixtures/issue145_split_fields.json").read_text())
+    emergency["alertLevelInfoPrepared"]["text"] = ""
+    feature: Feature = {
+        "type": "Feature",
+        "id": emergency["id"],
+        "geometry": {"type": "Point", "coordinates": [151.2, -33.8]},
+        "properties": {
+            "id": emergency["id"],
+            "alertType": "warning",
+            "alertLevel": None,
+            "alertLevelInfoPrepared": {
+                "text": "Emergency",
+                "level": "catastrophic",
+                "style": "catastrophic",
+            },
+        },
+    }
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        MagicMock(),
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+
+    result = coordinator._process_state_emergencies([emergency], [feature])
+
+    incident = result.incidents[0]
+    assert incident.hazard_severity == "extreme"
+    assert incident.official_warning_tier == "Emergency Warning"
+    assert incident.alert_level == "extreme"
+    assert result.highest_official_warning_tier == "Emergency Warning"
+    assert result.highest_hazard_severity == "extreme"
 
 
 @pytest.mark.asyncio

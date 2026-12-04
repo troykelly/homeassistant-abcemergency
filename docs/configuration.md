@@ -44,6 +44,8 @@ The Australian Warning System is a national framework for emergency warnings use
 
 Learn more: [australianwarningsystem.com.au](https://www.australianwarningsystem.com.au/)
 
+**Important:** ABC Emergency's raw severity field (`extreme`, `severe`, `moderate`, `minor`) is not itself an Australian Warning System tier. A source-issued tier is shown separately only when ABC explicitly provides Advice, Watch and Act, or Emergency Warning. If the tier is not provided or is unknown, that does not mean there is no danger; open the official warning from the issuing authority.
+
 </details>
 
 ---

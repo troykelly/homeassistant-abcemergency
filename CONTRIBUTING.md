@@ -49,14 +49,23 @@ python -m venv .venv
 source .venv/bin/activate  # Linux/Mac
 # or: .venv\Scripts\activate  # Windows
 
-# Install the complete tested dependency lock with hashes
+# Install the complete tested dependency lock with hashes (Python 3.13)
 python -m pip install --upgrade pip==26.3
 python -m pip install --require-hashes -r requirements_test.lock
 pre-commit run --all-files
 
+# Optional experimental Python 3.14 lane; use a separate virtual environment
+python3.14 -m venv .venv314
+. .venv314/bin/activate
+python -m pip install --upgrade pip==26.3
+python -m pip install --require-hashes -r requirements_test-3.14.lock
+
 # Rebuild the lock after a deliberate dependency upgrade
 python -m pip install pip==25.3 pip-tools==7.5.3
 CUSTOM_COMPILE_COMMAND='pip-compile --index-url https://pypi.org/simple --generate-hashes --allow-unsafe --resolver=backtracking --output-file requirements_test.lock requirements_test.txt' pip-compile --index-url https://pypi.org/simple --generate-hashes --allow-unsafe --resolver=backtracking --output-file requirements_test.lock requirements_test.txt
+
+# Rebuild the experimental Python 3.14 lane only when that lane changes
+CUSTOM_COMPILE_COMMAND='pip-compile --upgrade --index-url https://pypi.org/simple --generate-hashes --allow-unsafe --resolver=backtracking --output-file requirements_test-3.14.lock requirements_test-3.14.txt' pip-compile --upgrade --index-url https://pypi.org/simple --generate-hashes --allow-unsafe --resolver=backtracking --output-file requirements_test-3.14.lock requirements_test-3.14.txt
 
 # Verify installation and all quality gates before merging dependency changes.
 ```

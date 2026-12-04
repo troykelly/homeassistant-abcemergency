@@ -13,6 +13,7 @@ The coordinator supports three instance types:
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
@@ -476,22 +477,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             # Keep last known snapshot; entity availability communicates stale data.
             _LOGGER.debug("Person %s has no location data", self._person_entity_id)
             if self.data is not None:
-                return CoordinatorData(
-                    incidents=self.data.incidents,
-                    total_count=self.data.total_count,
-                    nearby_count=self.data.nearby_count,
-                    nearest_distance_km=self.data.nearest_distance_km,
-                    nearest_incident=self.data.nearest_incident,
-                    highest_alert_level=self.data.highest_alert_level,
-                    incidents_by_type=self.data.incidents_by_type,
+                return replace(
+                    self.data,
                     instance_type=INSTANCE_TYPE_PERSON,
                     location_available=False,
-                    containing_incidents=self.data.containing_incidents,
-                    inside_polygon=self.data.inside_polygon,
-                    inside_emergency_warning=self.data.inside_emergency_warning,
-                    inside_watch_and_act=self.data.inside_watch_and_act,
-                    inside_advice=self.data.inside_advice,
-                    highest_containing_alert_level=self.data.highest_containing_alert_level,
                 )
             return CoordinatorData(
                 instance_type=INSTANCE_TYPE_PERSON,

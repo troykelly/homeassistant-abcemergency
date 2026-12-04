@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
+from homeassistant.core import Event
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -2845,8 +2846,6 @@ class TestContainmentDetection:
         mock_client.async_get_emergencies_by_state = AsyncMock(
             return_value=api_response_with_containing_polygon
         )
-        from homeassistant.core import Event
-
         events: list[Event[object]] = []
 
         def collect_exit(event: Event[object]) -> None:

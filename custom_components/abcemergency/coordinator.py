@@ -13,6 +13,7 @@ The coordinator supports three instance types:
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
@@ -472,12 +473,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         longitude = person_state.attributes.get("longitude")
 
         if latitude is None or longitude is None:
-            # Person location is unknown - return empty data
+            # Unknown location cannot prove that any previously known alert cleared.
+            # Keep last known snapshot; entity availability communicates stale data.
             _LOGGER.debug("Person %s has no location data", self._person_entity_id)
+            if self.data is not None:
+                return replace(
+                    self.data,
+                    instance_type=INSTANCE_TYPE_PERSON,
+                    location_available=False,
+                )
             return CoordinatorData(
-                incidents=[],
-                total_count=0,
-                nearby_count=0,
                 instance_type=INSTANCE_TYPE_PERSON,
                 location_available=False,
             )
@@ -1049,6 +1054,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Build set of currently containing incident IDs
         current_containing_ids = {inc.id for inc in data.containing_incidents}
 
+        # Unknown person coordinates are not evidence that the person left a zone.
+        # Preserve prior state and sensor/event semantics until coordinates return.
+        if self._instance_type == INSTANCE_TYPE_PERSON and not data.location_available:
+            return
+
         # Handle first containment check - populate state without firing events
         if self._first_containment_check:
             self._previous_containment_state = {
@@ -1063,12 +1073,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 inc.id: inc for inc in data.containing_incidents
             }
             self._first_containment_check = False
-            return
-
-        # Handle person mode with unknown location - clear state without firing events
-        if self._instance_type == INSTANCE_TYPE_PERSON and not data.location_available:
-            self._previous_containment_state = {}
-            self._previously_containing_incidents = {}
             return
 
         # Get monitored coordinates

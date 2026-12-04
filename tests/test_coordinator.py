@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
+from homeassistant.core import Event
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -706,6 +707,7 @@ class TestCoordinatorUpdatePersonMode:
 
         assert data.total_count == 0
         assert data.location_available is False
+        assert data.inside_emergency_warning is False
 
     async def test_person_entity_not_found_raises_error(
         self,
@@ -2827,6 +2829,63 @@ class TestContainmentDetection:
         assert data.inside_polygon is True
         assert data.inside_emergency_warning is True
         assert len(data.containing_incidents) == 1
+
+    async def test_person_gps_loss_does_not_publish_exit_event(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        api_response_with_containing_polygon: dict,
+    ) -> None:
+        """Test GPS loss preserves containment state without publishing an exit."""
+        hass.states.async_set(
+            "person.john",
+            "home",
+            {"latitude": -33.8688, "longitude": 151.2093},
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        events: list[Event[object]] = []
+
+        def collect_exit(event: Event[object]) -> None:
+            events.append(event)
+
+        hass.bus.async_listen("abc_emergency_exited_polygon", collect_exit)
+        await hass.async_block_till_done()
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+
+        inside_data = await coordinator._async_update_data()
+        coordinator.data = inside_data
+        assert inside_data.inside_emergency_warning is True
+        hass.states.async_set("person.john", "unknown", {})
+
+        lost_data = await coordinator._async_update_data()
+
+        assert lost_data.location_available is False
+        assert lost_data.inside_emergency_warning is True
+        assert lost_data.incidents
+        assert lost_data.highest_alert_level == AlertLevel.EMERGENCY
+        assert coordinator._previous_containment_state
+        assert not events
+
+        # The polygon fixture encloses Sydney; use coordinates outside it.
+        hass.states.async_set(
+            "person.john",
+            "home",
+            {"latitude": -36.0, "longitude": 151.8},
+        )
+        outside_data = await coordinator._async_update_data()
+        assert outside_data.location_available is True
+        assert outside_data.inside_emergency_warning is False
+        await hass.async_block_till_done()
+        assert len(events) == 1
 
     async def test_point_geometry_no_containment(
         self,

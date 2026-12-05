@@ -335,12 +335,10 @@ class EmergencyMonitor(hass.Hass):
         """React to emergency warning."""
         nearest = self.get_state("sensor.abc_emergency_home_nearest_incident")
         headline = self.get_state(
-            "sensor.abc_emergency_home_nearest_incident",
-            attribute="headline"
+            "sensor.abc_emergency_home_nearest_incident", attribute="headline"
         )
         event_type = self.get_state(
-            "sensor.abc_emergency_home_nearest_incident",
-            attribute="event_type"
+            "sensor.abc_emergency_home_nearest_incident", attribute="event_type"
         )
 
         # Turn on emergency lights
@@ -411,8 +409,7 @@ class EmergencyMonitor(hass.Hass):
     def send_distance_alert(self, distance, threshold):
         """Send distance-based alert."""
         headline = self.get_state(
-            "sensor.abc_emergency_home_nearest_incident",
-            attribute="headline"
+            "sensor.abc_emergency_home_nearest_incident", attribute="headline"
         )
 
         priority = "critical" if threshold == "5km" else "high"
@@ -727,18 +724,18 @@ cards:
     card:
       type: markdown
       content: |
-        # ⚠️ YOU ARE INSIDE AN EMERGENCY ZONE
+        # Incidents reported in your zone
 
         {% set entity_ids = state_attr('binary_sensor.abc_emergency_home_inside_polygon', 'containing_entity_ids') or [] %}
         {% for entity_id in entity_ids %}
         {% set incident = states[entity_id.split('.')[0]][entity_id.split('.')[1]] %}
         ### {{ incident.attributes.get('headline', 'Unknown') }}
         **Issued by:** {{ incident.attributes.get('source', 'Unknown') }}
-        **Official tier:** {{ incident.attributes.get('alert_text', 'Unknown') }}
-        **Source updated:** {{ incident.attributes.get('warning_age_text', 'unknown') }}
-        **Status:** {{ incident.attributes.get('warning_status', 'unknown') }}
+        **Official tier:** {{ incident.attributes.get('alert_text') or 'Unknown' }}
+        **Source updated:** {{ incident.attributes.get('warning_age_text') or 'Source age unavailable' }}
+        **Status:** {{ incident.attributes.get('warning_status') or 'Unknown' }}
         {% set url = incident.attributes.get('warning_url') %}
-        {% if url %}**Official warning:** [Open ABC warning]({{ url }}){% else %}**Official warning:** No official link available{% endif %}
+        {% if url %}**Official warning:** [ABC warning: {{ incident.attributes.get('headline', 'incident') }}]({{ url }}){% else %}**Official warning:** No official link available{% endif %}
 
         ---
         {% endfor %}

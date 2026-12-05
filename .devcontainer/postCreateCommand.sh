@@ -52,11 +52,8 @@ fi
 # Create config directory if it doesn't exist
 mkdir -p /workspaces/homeassistant-abcemergency/config/custom_components
 
-# Link the custom component for development
-if [ -d "/workspaces/homeassistant-abcemergency/custom_components" ]; then
-    echo "Linking custom_components to Home Assistant config..."
-    ln -sf /workspaces/homeassistant-abcemergency/custom_components/* /workspaces/homeassistant-abcemergency/config/custom_components/ 2>/dev/null || true
-fi
+# Link the custom component for development (see .devcontainer/README.md)
+.devcontainer/ha-dev.sh link || true
 
 # Install project dependencies if pyproject.toml or requirements exist
 if [ -f "pyproject.toml" ]; then
@@ -76,6 +73,9 @@ fi
 # Install Home Assistant component dependencies needed by default_config
 echo "Installing Home Assistant component dependencies..."
 pip install ha-ffmpeg 2>/dev/null || true
+# Full default_config requirement closure (aiodiscover, go2rtc-client, hassil, ...) + go2rtc binary
+.devcontainer/ha-dev.sh deps || echo "WARNING: ha-dev.sh deps failed; run it manually"
+
 
 if [ -f "requirements_test.txt" ]; then
     echo "Installing test requirements..."
@@ -107,7 +107,7 @@ default_config:
 logger:
   default: info
   logs:
-    custom_components.abcemergencymedia: debug
+    custom_components.abcemergency: debug
     homeassistant.components.media_player: debug
 
 # Debugger configuration for VS Code
@@ -135,6 +135,6 @@ echo "pytest: $(pytest --version 2>&1 || echo 'not found')"
 
 echo ""
 echo "=== Setup Complete ==="
-echo "To start Home Assistant: ha"
+echo "To start Home Assistant (synthetic ABC data): ha   (see .devcontainer/README.md)"
 echo "To run tests: pytest"
 echo "To check code: ruff check ."

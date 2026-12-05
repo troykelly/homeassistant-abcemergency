@@ -69,6 +69,25 @@ script:
                     is {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres away.
                     Stay informed and monitor conditions.
 
+          # Untiered extreme hazard: active_alert ON, no official AWS tier.
+          # Never announce "no active emergencies" here (issue #175).
+          - conditions:
+              - condition: state
+                entity_id: binary_sensor.abc_emergency_home_active_alert
+                state: "on"
+              - condition: state
+                entity_id: sensor.abc_emergency_home_highest_hazard_severity
+                state: "extreme"
+            sequence:
+              - service: tts.google_translate_say
+                target:
+                  entity_id: media_player.living_room_speaker
+                data:
+                  message: >
+                    Urgent: an extreme hazard is active near your location, but no official
+                    warning level has been confirmed. Check the source instructions now
+                    and follow official advice from the issuing authority.
+
         # No active alerts
         default:
           - service: tts.google_translate_say

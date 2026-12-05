@@ -775,3 +775,6 @@ class TestIntegrationSplitFieldExtreme:
         assert incident_attrs["hazard_severity"] == "extreme"
         assert incident_attrs["official_warning_tier"] is None
         assert incident_attrs["alert_level"] == ""
+        highest = hass.states.get("sensor.abc_emergency_home_zone_highest_hazard_severity")
+        assert highest is not None
+        assert highest.state == "extreme"

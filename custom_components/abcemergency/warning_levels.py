@@ -121,7 +121,9 @@ def warning_status_label(freshness: str) -> str:
     """Label a tier; old source content is last-known, never an all-clear."""
     if freshness == "stale":
         return "last known; current validity unknown"
-    return "current"
+    if freshness == "current":
+        return "current"
+    return "unknown"
 
 
 def official_warning_url(path: str | None) -> str | None:

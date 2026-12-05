@@ -734,7 +734,8 @@ cards:
         **Official tier:** {{ incident.attributes.get('alert_text', 'Unknown') }}
         **Source updated:** {{ incident.attributes.get('warning_age_text', 'unknown') }}
         **Status:** {{ incident.attributes.get('warning_status', 'unknown') }}
-        **Official warning:** [Open ABC warning]({{ incident.attributes.get('warning_url', 'https://www.abc.net.au/emergency') }})
+        {% set url = incident.attributes.get('warning_url') %}
+        {% if url %}**Official warning:** [Open ABC warning]({{ url }}){% else %}**Official warning:** No official link available{% endif %}
 
         ---
         {% endfor %}

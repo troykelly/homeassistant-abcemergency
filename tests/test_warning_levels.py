@@ -128,6 +128,12 @@ def test_format_warning_age_is_human_readable(seconds: int, expected: str) -> No
     assert format_warning_age(seconds) == expected
 
 
+def test_unknown_freshness_is_not_labelled_current() -> None:
+    """Only recognised freshness values map to labels; anything else is unknown."""
+    assert warning_status_label("bogus") == "unknown"
+    assert warning_status_label("") == "unknown"
+
+
 def test_stale_status_is_last_known_with_unknown_validity() -> None:
     """Old tiers must never imply the warning has ended."""
     assert warning_status_label("current") == "current"
@@ -148,6 +154,10 @@ def test_stale_status_is_last_known_with_unknown_validity() -> None:
         ("", None),
         (None, None),
         ("javascript:alert(1)", None),
+        ("http://www.abc.net.au/emergency/warning/AUREMER-3", None),
+        ("https://evil.example/emergency/warning/AUREMER-4", None),
+        ("https://www.abc.net.au.evil.example/emergency/warning/AUREMER-5", None),
+        ("//evil.example/emergency/warning/AUREMER-6", None),
     ],
 )
 def test_official_warning_url_accepts_only_official_links(

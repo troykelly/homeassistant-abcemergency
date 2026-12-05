@@ -661,6 +661,47 @@ automation:
 
 ---
 
+## Severe Hazard With No Official Tier
+
+Raw hazard severity can be `extreme` while no Australian Warning System tier is confirmed. This automation is high priority, gives source instructions, and makes no official-tier claim. It never says "Emergency Warning" and is not an all-clear.
+
+```yaml
+automation:
+  - id: abc_emergency_untiered_extreme
+    alias: "ABC Emergency - Severe Hazard, No Official Tier"
+    description: "Urgent notice for an extreme hazard with no confirmed AWS tier"
+    trigger:
+      - platform: state
+        entity_id: sensor.abc_emergency_home_highest_hazard_severity
+        to: "extreme"
+    condition:
+      - condition: state
+        entity_id: binary_sensor.abc_emergency_home_active_alert
+        state: "on"
+      - condition: state
+        entity_id: binary_sensor.abc_emergency_home_emergency_warning
+        state: "off"
+      - condition: state
+        entity_id: binary_sensor.abc_emergency_home_watch_and_act
+        state: "off"
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: "Extreme hazard nearby - check source"
+          message: >
+            An extreme hazard is reported near your location, but no official warning level
+            is confirmed. Check the source instructions now:
+            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
+            ({{ states('sensor.abc_emergency_home_nearest_incident') }} km away).
+            Follow the issuing authority's advice.
+          data:
+            priority: high
+            ttl: 0
+            channel: emergency
+```
+
+---
+
 ## Containment-Based Automations
 
 When you're not just *near* an emergency, but actually **inside** the warning zone, that's a fundamentally different situation requiring different responses. The integration detects when your location is inside emergency polygon boundaries.
@@ -744,9 +785,10 @@ automation:
     action:
       - service: notify.mobile_app_your_phone
         data:
-          title: "Left Emergency Zone"
+          title: "Left monitored polygon - not an all-clear"
           message: >
-            You have left: {{ trigger.event.data.headline }}
+            You have left: {{ trigger.event.data.headline }}.
+            Other incidents may still be active. Check the source instructions.
 ```
 
 ### Filter Entered Events by Alert Level
@@ -949,8 +991,8 @@ automation:
             sequence:
               - service: notify.mobile_app_your_phone
                 data:
-                  title: "Left Emergency Zone"
-                  message: "You have left {{ trigger.event.data.headline }}"
+                  title: "Left monitored polygon - not an all-clear"
+                  message: "You have left {{ trigger.event.data.headline }}. Other incidents may still be active."
           - conditions:
               - condition: trigger
                 id: severity_changed
@@ -1161,6 +1203,7 @@ All events include the following data fields:
 | `event_icon` | string | Icon identifier for the incident type |
 | `alert_level` | string | `"Emergency Warning"`, `"Watch and Act"`, `"Advice"`, or `"Information"` |
 | `alert_text` | string | Alert level display text |
+| `hazard_severity` | string \| null | Raw hazard severity (e.g. `"extreme"`). May be set while no AWS tier is confirmed; not an all-clear |
 | `latitude` | float | Incident latitude |
 | `longitude` | float | Incident longitude |
 | `distance_km` | float \| null | Distance from monitored location (zone/person mode only) |

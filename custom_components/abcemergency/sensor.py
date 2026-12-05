@@ -34,6 +34,7 @@ from .const import (
 from .coordinator import ABCEmergencyCoordinator
 from .entity import ABCEmergencyEntity
 from .models import CoordinatorData, EmergencyIncident
+from .warning_levels import format_warning_age, warning_status_label
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -66,6 +67,11 @@ def _get_nearest_incident_attrs(data: CoordinatorData) -> dict[str, Any]:
     }
 
 
+def _warning_age_text(age_seconds: int | None) -> str | None:
+    """Return a readable source age, or None when no age is known."""
+    return None if age_seconds is None else format_warning_age(age_seconds)
+
+
 def _incident_to_dict(incident: EmergencyIncident) -> dict[str, Any]:
     """Convert an EmergencyIncident to a dictionary with standard key fields.
 
@@ -84,6 +90,10 @@ def _incident_to_dict(incident: EmergencyIncident) -> dict[str, Any]:
         "hazard_severity": incident.hazard_severity,
         "warning_freshness": incident.warning_freshness,
         "warning_age_seconds": incident.warning_age_seconds,
+        "warning_age_text": _warning_age_text(incident.warning_age_seconds),
+        "warning_status": warning_status_label(incident.warning_freshness),
+        "source": incident.source,
+        "warning_url": incident.warning_url,
         "event_type": incident.event_type,
         "distance_km": incident.distance_km,
         "direction": incident.direction,

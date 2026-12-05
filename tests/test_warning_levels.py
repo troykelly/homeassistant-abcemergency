@@ -9,9 +9,12 @@ from pathlib import Path
 import pytest
 
 from custom_components.abcemergency.warning_levels import (
+    format_warning_age,
     highest_hazard_severity,
+    official_warning_url,
     resolve_warning_levels,
     warning_freshness,
+    warning_status_label,
 )
 
 _FIXTURE_DIR = Path(__file__).parent / "fixtures"
@@ -106,3 +109,49 @@ def test_warning_freshness_distinguishes_stale_source_age(
         expected_freshness,
         max(0, int(age.total_seconds())),
     )
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    [
+        (0, "just now"),
+        (59, "less than a minute ago"),
+        (60, "1 minute ago"),
+        (5 * 60, "5 minutes ago"),
+        (3600, "1 hour ago"),
+        (2 * 3600 + 15 * 60, "2 hours 15 minutes ago"),
+        (25 * 3600, "1 day 1 hour ago"),
+    ],
+)
+def test_format_warning_age_is_human_readable(seconds: int, expected: str) -> None:
+    """Source age reads naturally for dashboard cards."""
+    assert format_warning_age(seconds) == expected
+
+
+def test_stale_status_is_last_known_with_unknown_validity() -> None:
+    """Old tiers must never imply the warning has ended."""
+    assert warning_status_label("current") == "current"
+    stale = warning_status_label("stale")
+    assert stale == "last known; current validity unknown"
+    assert "ended" not in stale
+    assert "all clear" not in stale.casefold()
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/emergency/warning/AUREMER-1", "https://www.abc.net.au/emergency/warning/AUREMER-1"),
+        (
+            "https://www.abc.net.au/emergency/warning/AUREMER-2",
+            "https://www.abc.net.au/emergency/warning/AUREMER-2",
+        ),
+        ("", None),
+        (None, None),
+        ("javascript:alert(1)", None),
+    ],
+)
+def test_official_warning_url_accepts_only_official_links(
+    path: str | None, expected: str | None
+) -> None:
+    """Relative source paths are made absolute; unsafe or empty values are dropped."""
+    assert official_warning_url(path) == expected

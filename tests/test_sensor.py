@@ -26,6 +26,7 @@ from custom_components.abcemergency.sensor import (
     _get_incidents_list_attrs,
     _get_incidents_list_by_type_attrs,
     _get_nearest_incident_attrs,
+    _incident_to_dict,
     async_setup_entry,
 )
 
@@ -1177,3 +1178,34 @@ class TestAlertLevelSensors:
         assert "incidents" in attrs
         assert len(attrs["incidents"]) == 1
         assert attrs["incidents"][0]["alert_level"] == AlertLevel.EMERGENCY
+
+
+def test_incident_dict_exposes_authority_age_and_status_for_cards() -> None:
+    """Cards need issuing authority, readable source age, and last-known status."""
+    from datetime import UTC, datetime
+
+    from custom_components.abcemergency.models import Coordinate, EmergencyIncident
+
+    incident = EmergencyIncident(
+        id="AUREMER-card",
+        headline="Koolewong",
+        alert_level="severe",
+        alert_text="Watch and Act",
+        event_type="Bushfire",
+        event_icon="fire",
+        status="Going",
+        size=None,
+        source="NSW RFS",
+        location=Coordinate(latitude=-33.5, longitude=151.3),
+        updated=datetime(2026, 12, 4, tzinfo=UTC),
+        official_warning_tier="Watch and Act",
+        warning_freshness="stale",
+        warning_age_seconds=7200,
+        warning_url="https://www.abc.net.au/emergency/warning/AUREMER-card",
+    )
+    result = _incident_to_dict(incident)
+
+    assert result["source"] == "NSW RFS"
+    assert result["warning_url"] == "https://www.abc.net.au/emergency/warning/AUREMER-card"
+    assert result["warning_age_text"] == "2 hours ago"
+    assert result["warning_status"] == "last known; current validity unknown"

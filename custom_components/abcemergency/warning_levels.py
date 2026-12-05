@@ -98,3 +98,38 @@ def warning_freshness(updated: datetime, now: datetime | None = None) -> tuple[s
     current = now or datetime.now(UTC)
     age_seconds = max(0, int((current.astimezone(UTC) - updated.astimezone(UTC)).total_seconds()))
     return ("stale" if age_seconds > 3 * 60 * 60 else "current", age_seconds)
+
+
+_OFFICIAL_HOST = "https://www.abc.net.au"
+
+
+def format_warning_age(age_seconds: int) -> str:
+    """Return a readable source-age phrase such as ``2 hours 15 minutes ago``."""
+    minutes = max(0, age_seconds) // 60
+    if age_seconds < 60:
+        return "just now" if age_seconds <= 0 else "less than a minute ago"
+    days, rem_minutes = divmod(minutes, 24 * 60)
+    hours, minutes_part = divmod(rem_minutes, 60)
+    parts: list[str] = []
+    for value, unit in ((days, "day"), (hours, "hour"), (minutes_part, "minute")):
+        if value:
+            parts.append(f"{value} {unit}{'' if value == 1 else 's'}")
+    return f"{' '.join(parts)} ago"
+
+
+def warning_status_label(freshness: str) -> str:
+    """Label a tier; old source content is last-known, never an all-clear."""
+    if freshness == "stale":
+        return "last known; current validity unknown"
+    return "current"
+
+
+def official_warning_url(path: str | None) -> str | None:
+    """Return an absolute ABC warning link, or None for empty or unsafe values."""
+    if not path:
+        return None
+    if path.startswith("/emergency/"):
+        return f"{_OFFICIAL_HOST}{path}"
+    if path.startswith(f"{_OFFICIAL_HOST}/"):
+        return path
+    return None

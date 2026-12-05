@@ -71,6 +71,7 @@ from .helpers_geo import point_in_incident
 from .models import Coordinate, CoordinatorData, EmergencyIncident
 from .warning_levels import (
     highest_hazard_severity,
+    official_warning_url,
     resolve_warning_levels,
     warning_freshness,
 )
@@ -862,9 +863,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             size=card_body.get("size"),
             source=card_body.get("source", "Unknown"),
             instructions=card_body.get("instructions") or None,
-            warning_url=(
-                f"https://www.abc.net.au{emergency['to']}" if emergency.get("to") else None
-            ),
+            warning_url=official_warning_url(emergency.get("to")),
             location=location,
             updated=updated,
             distance_km=distance,

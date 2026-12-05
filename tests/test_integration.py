@@ -6,7 +6,9 @@ to entity state and event firing, testing real-world scenarios end-to-end.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -705,3 +707,71 @@ class TestIntegrationEmptyData:
         state = hass.states.get("sensor.abc_emergency_home_zone_total_incidents")
         assert state is not None
         assert int(state.state) == 0
+
+
+class TestIntegrationSplitFieldExtreme:
+    """Issue #145: raw hazard severity "extreme" without an explicit AWS tier."""
+
+    async def test_split_field_extreme_without_tier_pins_binary_sensor_contract(
+        self,
+        hass: HomeAssistant,
+        zone_config_entry: MockConfigEntry,
+    ) -> None:
+        """Extreme hazard with empty prepared text stays off the warning tiers.
+
+        Pins the current contract end-to-end through the real binary-sensor
+        entities: emergency_warning, watch_and_act and advice are off, active_alert
+        is on, and the incident keeps hazard_severity "extreme".
+        """
+        fixture_path = Path(__file__).parent / "fixtures" / "issue145_split_fields.json"
+        emergency: dict[str, object] = json.loads(fixture_path.read_text(encoding="utf-8"))
+        response: dict[str, object] = {
+            "emergencies": [emergency],
+            "features": [
+                {
+                    "type": "Feature",
+                    "id": emergency["id"],
+                    "geometry": {"type": "Point", "coordinates": [151.2, -33.8]},
+                    "properties": {
+                        "id": emergency["id"],
+                        "state": "nsw",
+                        "headline": emergency["headline"],
+                        "alertLevel": None,
+                        "alertLevelRaw": None,
+                        "alertLevelInfoPrepared": None,
+                        "alertType": "warning",
+                    },
+                }
+            ],
+            "mapBound": None,
+            "stateName": "nsw",
+            "incidentsNumber": 1,
+            "stateCount": 1,
+        }
+        zone_config_entry.add_to_hass(hass)
+
+        with patch("custom_components.abcemergency.ABCEmergencyClient") as mock_client_class:
+            mock_client = mock_client_class.return_value
+            mock_client.async_get_emergencies_by_state = AsyncMock(return_value=response)
+
+            await hass.config_entries.async_setup(zone_config_entry.entry_id)
+            await hass.async_block_till_done()
+
+        assert hass.states.get("binary_sensor.abc_emergency_home_zone_active_alert").state == "on"
+        assert (
+            hass.states.get("binary_sensor.abc_emergency_home_zone_emergency_warning").state
+            == "off"
+        )
+        assert hass.states.get("binary_sensor.abc_emergency_home_zone_watch_and_act").state == "off"
+        assert hass.states.get("binary_sensor.abc_emergency_home_zone_advice").state == "off"
+
+        incident_states = [
+            state
+            for state in hass.states.async_all("geo_location")
+            if state.attributes.get("hazard_severity") is not None
+        ]
+        assert len(incident_states) == 1
+        incident_attrs = incident_states[0].attributes
+        assert incident_attrs["hazard_severity"] == "extreme"
+        assert incident_attrs["official_warning_tier"] is None
+        assert incident_attrs["alert_level"] == ""

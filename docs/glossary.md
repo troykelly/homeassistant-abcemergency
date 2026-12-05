@@ -43,6 +43,10 @@ The official Home Assistant mobile app for iOS and Android that provides locatio
 
 ## Emergency Terms
 
+### Hazard severity and official warning tier
+
+ABC Emergency can publish a hazard severity (such as `extreme`) independently of an explicitly issued Australian Warning System tier. Treat `alertLevelInfoPrepared.level` and `style` as source hazard/feed classification, not proof of Advice, Watch and Act, or Emergency Warning. Use the prepared warning text or matched GeoJSON `alertLevel` only when it explicitly names a recognized AWS tier. If neither field provides a tier, show the hazard as unclassified from AWS, preserve the raw severity, and direct users to the issuing authority; an unknown tier is not an all-clear. Unknown raw severity must not erase a separately explicit official tier.
+
 ### ABC Emergency
 The Australian Broadcasting Corporation's emergency information service that aggregates data from state and territory emergency services across Australia.
 

@@ -1,0 +1,167 @@
+"""Tests for separating raw incident severity from official AWS warning tiers."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from custom_components.abcemergency.warning_levels import (
+    format_warning_age,
+    highest_hazard_severity,
+    official_warning_url,
+    resolve_warning_levels,
+    warning_freshness,
+    warning_status_label,
+)
+
+_FIXTURE_DIR = Path(__file__).parent / "fixtures"
+
+
+def test_observed_source_fixture_does_not_create_emergency_warning() -> None:
+    """The real split-field BOM example is raw hazard severity, not AWS tier."""
+    fixture = json.loads((_FIXTURE_DIR / "issue145_split_fields.json").read_text())
+    info = fixture["alertLevelInfoPrepared"]
+    result = resolve_warning_levels(info["level"], info["text"], None)
+
+    assert result.hazard_severity == "extreme"
+    assert result.official_warning_tier is None
+    assert result.alert_level == ""
+    assert result.alert_text == ""
+
+
+def test_explicit_tier_fixture_values_are_recognized() -> None:
+    """Advice, Watch and Act, and Emergency are preserved as official tiers."""
+    fixtures = json.loads((_FIXTURE_DIR / "issue145_explicit_tiers.json").read_text())
+    for fixture in fixtures.values():
+        result = resolve_warning_levels(fixture["severity"], fixture["text"])
+        assert result.official_warning_tier == fixture["expected"]
+        assert result.alert_text == fixture["expected"]
+
+
+def test_minor_and_future_source_fixtures_keep_raw_and_tier_separate() -> None:
+    """Unknown severity remains visible without changing a separate AWS tier."""
+    fixtures = json.loads((_FIXTURE_DIR / "issue145_minor_and_future_values.json").read_text())
+    minor = fixtures["minor"]
+    minor_result = resolve_warning_levels(minor["severity"], minor["text"], minor["alertLevel"])
+    assert minor_result.hazard_severity == "minor"
+    assert minor_result.official_warning_tier is None
+    assert minor_result.alert_level == "minor"
+
+    unknown = fixtures["unknown_future"]
+    unknown_result = resolve_warning_levels(
+        unknown["severity"], unknown["text"], unknown["alertLevel"]
+    )
+    assert unknown_result.hazard_severity == "catastrophic"
+    assert unknown_result.official_warning_tier is None
+
+    unknown_with_tier = fixtures["unknown_future_with_explicit_emergency"]
+    mixed = resolve_warning_levels(
+        unknown_with_tier["severity"],
+        "",
+        None,
+        alert_type="warning",
+        feature_alert_info=unknown_with_tier["alertLevelInfoPrepared"],
+    )
+    assert mixed.hazard_severity == "catastrophic"
+    assert mixed.official_warning_tier == "Emergency Warning"
+
+
+def test_feature_tier_fallback_requires_explicit_recognized_value() -> None:
+    """Null or future feature alert levels do not imply AWS tiers."""
+    assert resolve_warning_levels("extreme", "", None).official_warning_tier is None
+    assert (
+        resolve_warning_levels("extreme", "", "Watch and Act").official_warning_tier
+        == "Watch and Act"
+    )
+    assert resolve_warning_levels("extreme", "", "Catastrophic").official_warning_tier is None
+    assert (
+        resolve_warning_levels("extreme", "", "", alert_type="incident").official_warning_tier
+        is None
+    )
+
+
+def test_highest_hazard_severity_is_independent_of_aws_tier() -> None:
+    """Raw severity sorting does not call its maximum Emergency Warning."""
+    assert highest_hazard_severity(["minor", "extreme", "severe"]) == "extreme"
+    assert highest_hazard_severity(["future-catastrophic"]) == "unclassified"
+    assert highest_hazard_severity([]) == ""
+
+
+@pytest.mark.parametrize(
+    ("age", "expected_freshness"),
+    [
+        (timedelta(minutes=5), "current"),
+        (timedelta(hours=3), "current"),
+        (timedelta(hours=4), "stale"),
+        (timedelta(hours=-1), "current"),
+    ],
+)
+def test_warning_freshness_distinguishes_stale_source_age(
+    age: timedelta,
+    expected_freshness: str,
+) -> None:
+    """Freshness depends on source updated timestamp, not current poll time alone."""
+    now = datetime(2026, 12, 4, tzinfo=UTC)
+    assert warning_freshness(now - age, now) == (
+        expected_freshness,
+        max(0, int(age.total_seconds())),
+    )
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    [
+        (0, "just now"),
+        (59, "less than a minute ago"),
+        (60, "1 minute ago"),
+        (5 * 60, "5 minutes ago"),
+        (3600, "1 hour ago"),
+        (2 * 3600 + 15 * 60, "2 hours 15 minutes ago"),
+        (25 * 3600, "1 day 1 hour ago"),
+    ],
+)
+def test_format_warning_age_is_human_readable(seconds: int, expected: str) -> None:
+    """Source age reads naturally for dashboard cards."""
+    assert format_warning_age(seconds) == expected
+
+
+def test_unknown_freshness_is_not_labelled_current() -> None:
+    """Only recognised freshness values map to labels; anything else is unknown."""
+    assert warning_status_label("bogus") == "unknown"
+    assert warning_status_label("") == "unknown"
+
+
+def test_stale_status_is_last_known_with_unknown_validity() -> None:
+    """Old tiers must never imply the warning has ended."""
+    assert warning_status_label("current") == "current"
+    stale = warning_status_label("stale")
+    assert stale == "last known; current validity unknown"
+    assert "ended" not in stale
+    assert "all clear" not in stale.casefold()
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/emergency/warning/AUREMER-1", "https://www.abc.net.au/emergency/warning/AUREMER-1"),
+        (
+            "https://www.abc.net.au/emergency/warning/AUREMER-2",
+            "https://www.abc.net.au/emergency/warning/AUREMER-2",
+        ),
+        ("", None),
+        (None, None),
+        ("javascript:alert(1)", None),
+        ("http://www.abc.net.au/emergency/warning/AUREMER-3", None),
+        ("https://evil.example/emergency/warning/AUREMER-4", None),
+        ("https://www.abc.net.au.evil.example/emergency/warning/AUREMER-5", None),
+        ("//evil.example/emergency/warning/AUREMER-6", None),
+    ],
+)
+def test_official_warning_url_accepts_only_official_links(
+    path: str | None, expected: str | None
+) -> None:
+    """Relative source paths are made absolute; unsafe or empty values are dropped."""
+    assert official_warning_url(path) == expected

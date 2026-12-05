@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Changed
+
+- **`emergency_warning` no longer fires from raw hazard severity alone** - An incident with hazard severity `extreme` but no explicit Australian Warning System tier (empty prepared text, no matched AWS level) now leaves `binary_sensor.*_emergency_warning` off (#145)
+  - Only an explicitly issued Emergency Warning tier turns the sensor on; `watch_and_act` and `advice` stay off for the same incident
+  - `active_alert` still turns on because the incident is present in the monitored area
+  - The incident keeps `hazard_severity: extreme` and `official_warning_tier: null` so the raw severity remains visible
+
 ## [0.4.6] - 2026-01-10
 
 ### Fixed

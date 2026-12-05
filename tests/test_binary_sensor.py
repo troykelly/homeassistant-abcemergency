@@ -28,6 +28,7 @@ from custom_components.abcemergency.const import (
     AlertLevel,
 )
 from custom_components.abcemergency.models import (
+    Coordinate,
     CoordinatorData,
     EmergencyIncident,
 )
@@ -1014,3 +1015,33 @@ class TestContainingEntityIdsAttribute:
 
         assert hasattr(sensor, "_instance_source")
         assert sensor._instance_source == "ABC Emergency (Home)"
+
+
+def test_inside_polygon_incidents_expose_authority_and_status() -> None:
+    """Containment cards show the issuing authority and last-known status."""
+    from datetime import UTC, datetime
+
+    from custom_components.abcemergency.binary_sensor import _get_inside_polygon_attributes
+
+    incident = EmergencyIncident(
+        id="AUREMER-inside",
+        headline="Koolewong",
+        alert_level="severe",
+        alert_text="Watch and Act",
+        event_type="Bushfire",
+        event_icon="fire",
+        status=None,
+        size=None,
+        source="NSW RFS",
+        location=Coordinate(latitude=-33.5, longitude=151.3),
+        updated=datetime(2026, 12, 4, tzinfo=UTC),
+        warning_freshness="stale",
+        warning_age_seconds=7200,
+        warning_url="https://www.abc.net.au/emergency/warning/AUREMER-inside",
+    )
+    data = CoordinatorData(containing_incidents=[incident])
+    (entry,) = _get_inside_polygon_attributes(data)["incidents"]
+
+    assert entry["source"] == "NSW RFS"
+    assert entry["warning_age_text"] == "2 hours ago"
+    assert entry["warning_status"] == "last known; current validity unknown"

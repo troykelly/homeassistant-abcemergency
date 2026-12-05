@@ -335,10 +335,12 @@ class EmergencyMonitor(hass.Hass):
         """React to emergency warning."""
         nearest = self.get_state("sensor.abc_emergency_home_nearest_incident")
         headline = self.get_state(
-            "sensor.abc_emergency_home_nearest_incident", attribute="headline"
+            "sensor.abc_emergency_home_nearest_incident",
+            attribute="headline"
         )
         event_type = self.get_state(
-            "sensor.abc_emergency_home_nearest_incident", attribute="event_type"
+            "sensor.abc_emergency_home_nearest_incident",
+            attribute="event_type"
         )
 
         # Turn on emergency lights
@@ -409,7 +411,8 @@ class EmergencyMonitor(hass.Hass):
     def send_distance_alert(self, distance, threshold):
         """Send distance-based alert."""
         headline = self.get_state(
-            "sensor.abc_emergency_home_nearest_incident", attribute="headline"
+            "sensor.abc_emergency_home_nearest_incident",
+            attribute="headline"
         )
 
         priority = "critical" if threshold == "5km" else "high"

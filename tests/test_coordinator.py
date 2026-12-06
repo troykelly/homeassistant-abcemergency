@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
@@ -5528,3 +5528,189 @@ class TestLiveApiVariants:
 
         assert data.total_count == 1
         assert data.highest_alert_level is not None
+
+class TestLastSuccessfulFeedCheck:
+    """Issue #144: last successful ABC feed check is separate from incident update time."""
+
+    async def test_initial_value_is_none_before_any_success(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Truthful initial state: no successful check has happened yet."""
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+
+        assert coordinator._last_successful_feed_check is None
+
+    async def test_successful_state_poll_sets_timestamp(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        empty_api_response: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """A successful ABC response sets the feed check time to now (UTC)."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        freezer.move_to("2026-12-04T01:00:00+00:00")
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+
+        data = await coordinator._async_update_data()
+
+        assert data.last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
+
+    async def test_unchanged_empty_success_advances_timestamp(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        empty_api_response: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """An empty successful response on a later poll advances the feed check time."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        freezer.move_to("2026-12-04T01:00:00+00:00")
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        await coordinator._async_update_data()
+
+        freezer.move_to("2026-12-04T01:05:00+00:00")
+        data = await coordinator._async_update_data()
+
+        assert data.last_successful_feed_check == datetime(2026, 12, 4, 1, 5, tzinfo=UTC)
+
+    async def test_connection_error_keeps_last_success(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        empty_api_response: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """A connection error does not advance the feed check time."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        freezer.move_to("2026-12-04T01:00:00+00:00")
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        await coordinator._async_update_data()
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=ABCEmergencyConnectionError("timeout")
+        )
+        freezer.move_to("2026-12-04T01:05:00+00:00")
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+        assert coordinator._last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
+
+    async def test_api_error_keeps_last_success(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        empty_api_response: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """An ABC API error does not advance the feed check time."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        freezer.move_to("2026-12-04T01:00:00+00:00")
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        await coordinator._async_update_data()
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=ABCEmergencyAPIError("500")
+        )
+        freezer.move_to("2026-12-04T01:05:00+00:00")
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+        assert coordinator._last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
+
+    async def test_parse_failure_does_not_advance_timestamp(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        empty_api_response: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """A response that fails to process does not count as a successful check."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        freezer.move_to("2026-12-04T01:00:00+00:00")
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        await coordinator._async_update_data()
+
+        # Emergency without the fields the processor requires -> KeyError while parsing.
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={"emergencies": [{"id": "bad"}], "features": []}
+        )
+        freezer.move_to("2026-12-04T01:05:00+00:00")
+        with pytest.raises(KeyError):
+            await coordinator._async_update_data()
+
+        assert coordinator._last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
+
+    async def test_person_without_location_does_not_request_or_advance(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        empty_api_response: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """A skipped GPS poll makes no ABC request and keeps the last success time."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        hass.states.async_set("person.john", "home", {"latitude": -33.8688, "longitude": 151.2093})
+        freezer.move_to("2026-12-04T01:00:00+00:00")
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+        await coordinator._async_update_data()
+
+        hass.states.async_set("person.john", "unknown", {})
+        mock_client.async_get_emergencies_by_state.reset_mock()
+        freezer.move_to("2026-12-04T01:05:00+00:00")
+        data = await coordinator._async_update_data()
+
+        mock_client.async_get_emergencies_by_state.assert_not_called()
+        assert data.location_available is False
+        assert data.last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)

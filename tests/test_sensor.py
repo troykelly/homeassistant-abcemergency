@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+from datetime import UTC, datetime
+
+from homeassistant.components.sensor import SensorDeviceClass
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
@@ -41,7 +44,7 @@ class TestSensorDescriptions:
     def test_common_sensor_descriptions_exist(self) -> None:
         """Test that common sensor descriptions are defined."""
         # 5 original + 3 compatibility buckets + separate official tier/severity sensors.
-        assert len(COMMON_SENSOR_DESCRIPTIONS) == 10
+        assert len(COMMON_SENSOR_DESCRIPTIONS) == 11
 
     def test_location_sensor_descriptions_exist(self) -> None:
         """Test that location sensor descriptions are defined."""
@@ -573,7 +576,7 @@ class TestAsyncSetupEntry:
         await async_setup_entry(hass, entry, mock_add_entities)
 
         # State instances get the legacy sensor set plus separated tier/severity.
-        assert len(entities_added) == 10
+        assert len(entities_added) == 11
         assert all(isinstance(e, ABCEmergencySensor) for e in entities_added)
 
     async def test_setup_creates_all_sensors_for_zone_instance(
@@ -605,7 +608,7 @@ class TestAsyncSetupEntry:
         await async_setup_entry(hass, entry, mock_add_entities)
 
         # Zone instances get common (10) + location (2) = 12 sensors.
-        assert len(entities_added) == 12
+        assert len(entities_added) == 13
         assert all(isinstance(e, ABCEmergencySensor) for e in entities_added)
 
 
@@ -1223,3 +1226,40 @@ class TestZeroKilometreNearestIncident:
         data = dataclasses.replace(mock_coordinator_data, nearest_distance_km=0.0)
         desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
         assert desc.value_fn(data) == 0.0
+
+class TestLastSuccessfulFeedCheckSensor:
+    """Issue #144: sensor exposing the last successful ABC feed check."""
+
+    def _entry(self) -> MockConfigEntry:
+        return MockConfigEntry(
+            domain=DOMAIN,
+            data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "nsw"},
+            unique_id="abc_emergency_state_nsw",
+        )
+
+    def test_description_is_timestamp_diagnostic_style_sensor(self) -> None:
+        """The feed check is a timestamp sensor for every instance type."""
+        desc = next(d for d in COMMON_SENSOR_DESCRIPTIONS if d.key == "last_successful_feed_check")
+
+        assert desc.device_class == SensorDeviceClass.TIMESTAMP
+        assert desc.state_class is None
+
+    def test_native_value_returns_coordinator_timestamp(self) -> None:
+        """Value is the stored UTC check time, not an incident update time."""
+        checked = datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
+        data = CoordinatorData(last_successful_feed_check=checked)
+        desc = next(d for d in COMMON_SENSOR_DESCRIPTIONS if d.key == "last_successful_feed_check")
+
+        assert desc.value_fn(data) == checked
+
+    def test_native_value_unknown_before_first_success(self) -> None:
+        """Truthful initial state: no successful check yet means unknown (None)."""
+        desc = next(d for d in COMMON_SENSOR_DESCRIPTIONS if d.key == "last_successful_feed_check")
+
+        assert desc.value_fn(CoordinatorData()) is None
+
+    def test_feed_check_sensor_is_in_common_descriptions(self) -> None:
+        """The feed check sensor is part of the common set for every instance type."""
+        keys = [d.key for d in COMMON_SENSOR_DESCRIPTIONS]
+
+        assert "last_successful_feed_check" in keys

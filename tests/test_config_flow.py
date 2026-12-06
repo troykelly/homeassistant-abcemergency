@@ -11,6 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.data_entry_flow import FlowResultType
 
+from custom_components.abcemergency.api import LocalityResult
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
@@ -847,3 +848,235 @@ class TestOptionsFlow:
 
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert result["data"][CONF_RADIUS_BUSHFIRE] == 75
+
+
+RICHMOND_NSW = LocalityResult(
+    suburb="Richmond",
+    state="nsw",
+    postcode="2753",
+    latitude=-33.5997,
+    longitude=150.7503,
+)
+RICHMOND_VIC = LocalityResult(
+    suburb="Richmond",
+    state="vic",
+    postcode="3121",
+    latitude=-37.8200,
+    longitude=144.9986,
+)
+
+
+class TestConfigFlowZoneLocality:
+    """Test the suburb/postcode locality lookup in the zone flow."""
+
+    async def _reach_zone_name(self, hass: HomeAssistant) -> str:
+        """Start the flow, choose zone, and return the flow id."""
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE},
+        )
+        assert result["step_id"] == "zone_name"
+        return str(result["flow_id"])
+
+    async def test_duplicate_suburb_results_are_offered(
+        self,
+        hass: HomeAssistant,
+        mock_api_client: AsyncMock,
+    ) -> None:
+        """Two localities with the same suburb name both reach the select step."""
+        hass.config.latitude = -33.8688
+        hass.config.longitude = 151.2093
+        search = AsyncMock(return_value=[RICHMOND_NSW, RICHMOND_VIC])
+        mock_api_client.return_value.async_search_localities = search
+        flow_id = await self._reach_zone_name(hass)
+
+        result = await hass.config_entries.flow.async_configure(
+            flow_id,
+            {
+                CONF_ZONE_NAME: "Work",
+                "location": {"latitude": -33.8688, "longitude": 151.2093},
+                "locality_query": "Richmond",
+            },
+        )
+
+        search.assert_awaited_once_with("Richmond")
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "zone_locality"
+
+    async def test_locality_selection_sets_zone_coordinates(
+        self,
+        hass: HomeAssistant,
+        mock_api_client: AsyncMock,
+        mock_setup_entry: AsyncMock,
+    ) -> None:
+        """Picking a result previews its point and the entry keeps the adjusted point."""
+        hass.config.latitude = -33.8688
+        hass.config.longitude = 151.2093
+        mock_api_client.return_value.async_search_localities = AsyncMock(
+            return_value=[RICHMOND_NSW, RICHMOND_VIC]
+        )
+        flow_id = await self._reach_zone_name(hass)
+        result = await hass.config_entries.flow.async_configure(
+            flow_id,
+            {
+                CONF_ZONE_NAME: "Work",
+                "location": {"latitude": -33.8688, "longitude": 151.2093},
+                "locality_query": "Richmond",
+            },
+        )
+
+        result = await hass.config_entries.flow.async_configure(
+            flow_id,
+            {"locality": "1"},
+        )
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "zone_locality_map"
+
+        result = await hass.config_entries.flow.async_configure(
+            flow_id,
+            {"location": {"latitude": -37.81, "longitude": 144.99}},
+        )
+        assert result["step_id"] == "zone_radius"
+
+        result = await hass.config_entries.flow.async_configure(flow_id, {})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"][CONF_ZONE_NAME] == "Work"
+        assert result["data"][CONF_LATITUDE] == -37.81
+        assert result["data"][CONF_LONGITUDE] == 144.99
+
+    async def test_no_locality_results_shows_error(
+        self,
+        hass: HomeAssistant,
+        mock_api_client: AsyncMock,
+    ) -> None:
+        """An empty locality search keeps the user on zone_name with an error."""
+        hass.config.latitude = -33.8688
+        hass.config.longitude = 151.2093
+        mock_api_client.return_value.async_search_localities = AsyncMock(return_value=[])
+        flow_id = await self._reach_zone_name(hass)
+
+        result = await hass.config_entries.flow.async_configure(
+            flow_id,
+            {
+                CONF_ZONE_NAME: "Work",
+                "location": {"latitude": -33.8688, "longitude": 151.2093},
+                "locality_query": "Nowhereville",
+            },
+        )
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "zone_name"
+        assert result["errors"] == {"base": "no_locality_results"}
+
+    async def test_locality_timeout_shows_error(
+        self,
+        hass: HomeAssistant,
+        mock_api_client: AsyncMock,
+    ) -> None:
+        """A connection timeout during locality search shows the timeout error."""
+        hass.config.latitude = -33.8688
+        hass.config.longitude = 151.2093
+        mock_api_client.return_value.async_search_localities = AsyncMock(
+            side_effect=ABCEmergencyConnectionError("timeout")
+        )
+        flow_id = await self._reach_zone_name(hass)
+
+        result = await hass.config_entries.flow.async_configure(
+            flow_id,
+            {
+                CONF_ZONE_NAME: "Work",
+                "location": {"latitude": -33.8688, "longitude": 151.2093},
+                "locality_query": "Richmond",
+            },
+        )
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "zone_name"
+        assert result["errors"] == {"base": "locality_timeout"}
+
+    async def test_locality_api_error_shows_error(
+        self,
+        hass: HomeAssistant,
+        mock_api_client: AsyncMock,
+    ) -> None:
+        """An API error during locality search shows the API error."""
+        hass.config.latitude = -33.8688
+        hass.config.longitude = 151.2093
+        mock_api_client.return_value.async_search_localities = AsyncMock(
+            side_effect=ABCEmergencyAPIError("bad")
+        )
+        flow_id = await self._reach_zone_name(hass)
+
+        result = await hass.config_entries.flow.async_configure(
+            flow_id,
+            {
+                CONF_ZONE_NAME: "Work",
+                "location": {"latitude": -33.8688, "longitude": 151.2093},
+                "locality_query": "Richmond",
+            },
+        )
+
+        assert result["errors"] == {"base": "api_error"}
+
+    async def test_empty_locality_query_skips_search(
+        self,
+        hass: HomeAssistant,
+        mock_api_client: AsyncMock,
+    ) -> None:
+        """Leaving the locality query empty uses the map point with no search."""
+        hass.config.latitude = -33.8688
+        hass.config.longitude = 151.2093
+        search = AsyncMock(return_value=[])
+        mock_api_client.return_value.async_search_localities = search
+        flow_id = await self._reach_zone_name(hass)
+
+        result = await hass.config_entries.flow.async_configure(
+            flow_id,
+            {
+                CONF_ZONE_NAME: "Work",
+                "location": {"latitude": -33.8688, "longitude": 151.2093},
+                "locality_query": "  ",
+            },
+        )
+
+        search.assert_not_awaited()
+        assert result["step_id"] == "zone_radius"
+
+    async def test_duplicate_zone_name_aborts_before_search(
+        self,
+        hass: HomeAssistant,
+        mock_api_client: AsyncMock,
+        mock_setup_entry: AsyncMock,
+    ) -> None:
+        """A duplicate zone name aborts before any locality search runs."""
+        hass.config.latitude = -33.8688
+        hass.config.longitude = 151.2093
+        flow_id = await self._reach_zone_name(hass)
+        result = await hass.config_entries.flow.async_configure(
+            flow_id,
+            {
+                CONF_ZONE_NAME: "Home",
+                "location": {"latitude": -33.8688, "longitude": 151.2093},
+            },
+        )
+        assert result["step_id"] == "zone_radius"
+        await hass.config_entries.flow.async_configure(flow_id, {})
+
+        search = AsyncMock(return_value=[RICHMOND_NSW])
+        mock_api_client.return_value.async_search_localities = search
+        flow_id = await self._reach_zone_name(hass)
+        result = await hass.config_entries.flow.async_configure(
+            flow_id,
+            {
+                CONF_ZONE_NAME: "Home",
+                "location": {"latitude": -34.0, "longitude": 151.0},
+                "locality_query": "Richmond",
+            },
+        )
+
+        search.assert_not_awaited()
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "already_configured"

@@ -17,9 +17,24 @@
       },
       "zone_name": {
         "title": "Zone Configuration",
-        "description": "Configure a monitoring zone for proximity-based alerts.",
+        "description": "Configure a monitoring zone for proximity-based alerts. Optionally search for a suburb or postcode to set the map point.",
         "data": {
           "zone_name": "Zone name",
+          "location": "Location",
+          "locality_query": "Suburb or postcode (optional)"
+        }
+      },
+      "zone_locality": {
+        "title": "Choose a locality",
+        "description": "More than one locality matches. Select the suburb or postcode to use as the zone centre.",
+        "data": {
+          "locality": "Locality"
+        }
+      },
+      "zone_locality_map": {
+        "title": "Confirm the locality point",
+        "description": "The point for {locality} is a locality centre, not a home address. Drag the marker to adjust it.",
+        "data": {
           "location": "Location"
         }
       },
@@ -62,7 +77,9 @@
       "api_error": "ABC Emergency API returned an error. Please try again later.",
       "unknown": "Unexpected error occurred. Check logs for details.",
       "name_required": "Please enter a zone name",
-      "person_required": "Please select a person entity"
+      "person_required": "Please select a person entity",
+      "no_locality_results": "No suburb or postcode matched. Try another name or enter the location on the map.",
+      "locality_timeout": "The locality search timed out. Try again or enter the location on the map."
     },
     "abort": {
       "already_configured": "This configuration is already set up"

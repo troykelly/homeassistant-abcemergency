@@ -307,7 +307,7 @@ LOCATION_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = 
         native_unit_of_measurement=UnitOfLength.KILOMETERS,
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: (
-            round(data.nearest_distance_km, 1) if data.nearest_distance_km else None
+            round(data.nearest_distance_km, 1) if data.nearest_distance_km is not None else None
         ),
         attr_fn=_get_nearest_incident_attrs,
         location_only=True,

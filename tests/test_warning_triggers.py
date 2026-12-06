@@ -8,12 +8,20 @@ from unittest.mock import MagicMock
 import pytest
 import voluptuous as vol
 from homeassistant.core import HomeAssistant
+
+from custom_components.abcemergency import condition as condition_module
+from custom_components.abcemergency import trigger as trigger_module
+
+if not (trigger_module.HAS_CLASS_TRIGGER_API and condition_module.HAS_CLASS_CONDITION_API):
+    # Core 2024.12.0 (the declared minimum) lacks the class-based API; the guard test covers it.
+    pytest.skip(
+        "class-based trigger/condition API unavailable on this Core", allow_module_level=True
+    )
+
 from homeassistant.exceptions import ConditionErrorMessage
 from homeassistant.helpers.condition import ConditionConfig
 from homeassistant.helpers.trigger import TriggerConfig
 
-from custom_components.abcemergency import condition as condition_module
-from custom_components.abcemergency import trigger as trigger_module
 from custom_components.abcemergency.const import DOMAIN
 from custom_components.abcemergency.models import CoordinatorData, EmergencyIncident
 

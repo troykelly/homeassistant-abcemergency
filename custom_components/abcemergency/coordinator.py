@@ -13,6 +13,7 @@ The coordinator supports three instance types:
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, TypedDict, cast
@@ -97,6 +98,35 @@ STORAGE_KEY_PREFIX = f"{DOMAIN}_seen_incidents"
 
 # Seen incident retention (days) - incidents older than this are cleaned up
 SEEN_INCIDENT_RETENTION_DAYS = 30
+
+
+class IncidentDetails(TypedDict):
+    """Optional feature metadata joined to an incident by ID (issue #141)."""
+
+    affected_area: str | None
+    summary: str | None
+    org_name: str | None
+    org_web: str | None
+
+
+_HTML_TAG = re.compile(r"<[^>]*>")
+_WHITESPACE = re.compile(r"\s+")
+
+
+def _clean_text(value: object) -> str | None:
+    """Return plain text with tags and runs of whitespace removed, or None when empty."""
+    if not isinstance(value, str):
+        return None
+    text = _WHITESPACE.sub(" ", _HTML_TAG.sub(" ", value)).strip()
+    return text or None
+
+
+def _clean_http_url(value: object) -> str | None:
+    """Return the value only when it is an http or https URL."""
+    if not isinstance(value, str):
+        return None
+    url = value.strip()
+    return url if url.startswith(("https://", "http://")) else None
 
 
 class _ContainmentSummary(TypedDict):
@@ -237,6 +267,25 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     nested,
                 )
         return metadata
+
+    @staticmethod
+    def _feature_details(
+        features: list[Feature],
+    ) -> dict[str, IncidentDetails]:
+        """Map feature metadata to incident details by matching feature ID (issue #141)."""
+        details: dict[str, IncidentDetails] = {}
+        for feature in features:
+            properties = feature.get("properties", {})
+            feature_id = feature.get("id") or properties.get("id")
+            if not feature_id:
+                continue
+            details[feature_id] = IncidentDetails(
+                affected_area=_clean_text(properties.get("areaDesc")),
+                summary=_clean_text(properties.get("textSummary")),
+                org_name=_clean_text(properties.get("orgName")),
+                org_web=_clean_http_url(properties.get("orgWeb")),
+            )
+        return details
 
     def _filter_emergencies_by_state(
         self,
@@ -578,6 +627,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         incidents: list[EmergencyIncident] = []
         feature_metadata = self._feature_alert_metadata(features or [])
+        feature_details = self._feature_details(features or [])
 
         for emergency in emergencies:
             feature_level, feature_type, feature_info = feature_metadata.get(
@@ -590,6 +640,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 feature_alert_level=feature_level,
                 feature_alert_type=feature_type,
                 feature_alert_info=feature_info,
+                details=feature_details.get(emergency["id"]),
             )
             if incident:
                 incidents.append(incident)
@@ -644,6 +695,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         all_incidents: list[EmergencyIncident] = []
         feature_metadata = self._feature_alert_metadata(features or [])
+        feature_details = self._feature_details(features or [])
 
         for emergency in emergencies:
             feature_level, feature_type, feature_info = feature_metadata.get(
@@ -656,6 +708,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 feature_alert_level=feature_level,
                 feature_alert_type=feature_type,
                 feature_alert_info=feature_info,
+                details=feature_details.get(emergency["id"]),
             )
             if incident:
                 all_incidents.append(incident)
@@ -795,6 +848,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         feature_alert_level: str | None = None,
         feature_alert_type: FeatureAlertTypeLiteral | None = None,
         feature_alert_info: AlertLevelInfo | None = None,
+        details: IncidentDetails | None = None,
     ) -> EmergencyIncident | None:
         """Create an EmergencyIncident from raw API data.
 
@@ -879,6 +933,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             geometry_type=geometry_type,
             polygons=polygons,
             has_polygon=polygons is not None and len(polygons) > 0,
+            affected_area=details["affected_area"] if details else None,
+            summary=details["summary"] if details else None,
+            org_name=details["org_name"] if details else None,
+            org_web=details["org_web"] if details else None,
         )
 
     def _extract_location_and_geometry(

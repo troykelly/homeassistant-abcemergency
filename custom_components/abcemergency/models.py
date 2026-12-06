@@ -82,6 +82,10 @@ class EmergencyIncident:
     polygons: list[StoredPolygon] | None = None
     has_polygon: bool = False
     contains_point: bool | None = None
+    affected_area: str | None = None
+    summary: str | None = None
+    org_name: str | None = None
+    org_web: str | None = None
     # Cache for prepared Shapely geometries (not serializable, excluded from repr)
     _prepared_polygons: list[Any] | None = field(default=None, repr=False, compare=False)
 

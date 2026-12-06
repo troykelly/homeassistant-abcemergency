@@ -134,6 +134,16 @@ class ABCEmergencyGeolocationEvent(
         if self._incident.size:
             attrs["size"] = self._incident.size
 
+        # Optional details joined from feature metadata (issue #141)
+        if self._incident.affected_area:
+            attrs["affected_area"] = self._incident.affected_area
+        if self._incident.summary:
+            attrs["summary"] = self._incident.summary
+        if self._incident.org_name:
+            attrs["source_name"] = self._incident.org_name
+        if self._incident.org_web:
+            attrs["source_url"] = self._incident.org_web
+
         # Expose geometry information
         attrs["has_polygon"] = self._incident.has_polygon
         if self._incident.geometry_type:

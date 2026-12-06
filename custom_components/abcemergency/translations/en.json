@@ -62,6 +62,7 @@
       "api_error": "ABC Emergency API returned an error. Please try again later.",
       "unknown": "Unexpected error occurred. Check logs for details.",
       "name_required": "Please enter a zone name",
+      "unsupported_location": "The selected point is outside the ABC Emergency coverage area (Australia). Move the pin to a location within an Australian state or territory.",
       "person_required": "Please select a person entity"
     },
     "abort": {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
@@ -1209,3 +1210,16 @@ def test_incident_dict_exposes_authority_age_and_status_for_cards() -> None:
     assert result["warning_url"] == "https://www.abc.net.au/emergency/warning/AUREMER-card"
     assert result["warning_age_text"] == "2 hours ago"
     assert result["warning_status"] == "last known; current validity unknown"
+
+
+class TestZeroKilometreNearestIncident:
+    """Regression tests for issue #137: a 0 km nearest incident reports 0.0."""
+
+    def test_nearest_incident_zero_km_state_is_zero(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """A nearest incident at 0 km yields a numeric 0.0 sensor value."""
+        data = dataclasses.replace(mock_coordinator_data, nearest_distance_km=0.0)
+        desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
+        assert desc.value_fn(data) == 0.0

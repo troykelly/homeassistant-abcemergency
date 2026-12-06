@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
@@ -1165,3 +1166,46 @@ class TestActiveAlertContainmentIssue177:
         for (containing, nearby), expected in cases.items():
             data = _issue177_data(INSTANCE_TYPE_PERSON, containing=containing, nearby=nearby)
             assert _issue177_states(data)["active_alert"] is expected
+
+
+class TestZeroKilometreDistance:
+    """Regression tests for issue #137: a 0 km distance is a valid distance."""
+
+    def test_zero_km_incident_is_nearest_headline(
+        self,
+        mock_coordinator_data: CoordinatorData,
+        mock_incident_bushfire: EmergencyIncident,
+        mock_incident_flood: EmergencyIncident,
+    ) -> None:
+        """A 0 km incident is chosen over a 2 km incident and reports 0.0 km."""
+        on_site = dataclasses.replace(
+            mock_incident_flood,
+            headline="Flood at Your Location",
+            alert_level=AlertLevel.EMERGENCY,
+            distance_km=0.0,
+        )
+        two_km = dataclasses.replace(
+            mock_incident_bushfire,
+            headline="Bushfire 2 km away",
+            distance_km=2.0,
+        )
+        data = dataclasses.replace(mock_coordinator_data, incidents=[two_km, on_site])
+
+        result = _get_emergency_attrs(data, AlertLevel.EMERGENCY)
+
+        assert result["count"] == 2
+        assert result["nearest_headline"] == "Flood at Your Location"
+        assert result["nearest_distance_km"] == 0.0
+
+    def test_missing_distance_stays_none(
+        self,
+        mock_coordinator_data: CoordinatorData,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """An incident with no distance is excluded, not reported as 0 km."""
+        data = dataclasses.replace(
+            mock_coordinator_data,
+            incidents=[dataclasses.replace(mock_incident_bushfire, distance_km=None)],
+        )
+
+        assert _get_emergency_attrs(data, AlertLevel.EMERGENCY) == {}

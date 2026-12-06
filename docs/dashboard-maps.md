@@ -17,7 +17,7 @@ Each ABC Emergency instance uses its **configuration title** as the source name:
 | State (NSW) | ABC Emergency (NSW) | `"ABC Emergency (NSW)"` |
 | State (VIC) | ABC Emergency (VIC) | `"ABC Emergency (VIC)"` |
 | Zone | ABC Emergency (Home) | `"ABC Emergency (Home)"` |
-| Zone | ABC Emergency (Treehouse) | `"ABC Emergency (Treehouse)"` |
+| Zone | ABC Emergency (Your Zone) | `"ABC Emergency (Your Zone)"` |
 | Person | ABC Emergency (Dad) | `"ABC Emergency (Dad)"` |
 
 The source name is exactly what you see in **Settings → Devices & Services → ABC Emergency**.

@@ -449,13 +449,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
             response["emergencies"],
-            response["features"],
+            response.get("features", []),
             self._state,
         )
 
         return self._process_state_emergencies(
             filtered_emergencies,
-            response["features"],
+            response.get("features", []),
         )
 
     async def _update_zone_mode(self) -> CoordinatorData:
@@ -482,7 +482,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
             response["emergencies"],
-            response["features"],
+            response.get("features", []),
             state,
         )
 
@@ -491,7 +491,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._latitude,
             self._longitude,
             INSTANCE_TYPE_ZONE,
-            response["features"],
+            response.get("features", []),
         )
 
     async def _update_person_mode(self) -> CoordinatorData:
@@ -551,7 +551,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
             response["emergencies"],
-            response["features"],
+            response.get("features", []),
             state,
         )
 
@@ -560,7 +560,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             latitude,
             longitude,
             INSTANCE_TYPE_PERSON,
-            response["features"],
+            response.get("features", []),
         )
 
     def _process_state_emergencies(
@@ -581,7 +581,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         for emergency in emergencies:
             feature_level, feature_type, feature_info = feature_metadata.get(
-                emergency["id"], (None, None, None)
+                emergency.get("id", ""), (None, None, None)
             )
             incident = self._create_incident(
                 emergency,
@@ -647,7 +647,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         for emergency in emergencies:
             feature_level, feature_type, feature_info = feature_metadata.get(
-                emergency["id"], (None, None, None)
+                emergency.get("id", ""), (None, None, None)
             )
             incident = self._create_incident(
                 emergency,
@@ -806,6 +806,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Returns:
             Processed EmergencyIncident or None if coordinates can't be extracted.
         """
+        # Cards without a stable id cannot be tracked or de-duplicated (issue #146).
+        # Skip them rather than merge unidentified warnings under one entity.
+        if not emergency.get("id"):
+            _LOGGER.warning("Skipping emergency card without an id: %s", emergency.get("headline"))
+            return None
+
         # Extract coordinates and geometry from raw geometry
         location, geometry_type, polygons = self._extract_location_and_geometry(
             emergency["geometry"]

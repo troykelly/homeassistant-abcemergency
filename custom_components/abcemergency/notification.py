@@ -15,13 +15,22 @@ _OFFICIAL_TIER_RANK: dict[str, int] = {
 }
 
 
-def _rank_key(incident: EmergencyIncident) -> tuple[int, int, float, str]:
-    """Order by explicit official tier, then containment, distance and id."""
+def _rank_key(
+    incident: EmergencyIncident,
+) -> tuple[int, int, float, str, str, str, str]:
+    """Order by explicit official tier, then containment, distance and id.
+
+    The trailing copied fields only break ties between records that share an id,
+    so the published record never depends on input order.
+    """
     return (
         -_OFFICIAL_TIER_RANK.get(incident.official_warning_tier or "", 0),
         0 if incident.contains_point else 1,
         incident.distance_km if incident.distance_km is not None else float("inf"),
         incident.id,
+        incident.headline,
+        incident.event_type,
+        incident.hazard_severity,
     )
 
 
@@ -34,10 +43,12 @@ def select_notification_incident(
     Only an explicitly issued tier is copied; an untiered incident is a hazard
     with ``official_warning_tier`` None, never an inferred warning or all-clear.
     """
-    candidates = {incident.id: incident for incident in (*containing, *nearby)}
+    # Rank every candidate: keying by id would let a later same-id record
+    # overwrite a higher-tier one, making the winner depend on input order.
+    candidates = [*containing, *nearby]
     if not candidates:
         return None
-    winner = min(candidates.values(), key=_rank_key)
+    winner = min(candidates, key=_rank_key)
     tier = winner.official_warning_tier
     return NotificationIncident(
         id=winner.id,

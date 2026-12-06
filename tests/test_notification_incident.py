@@ -42,7 +42,13 @@ from custom_components.abcemergency.const import (
     INSTANCE_TYPE_ZONE,
 )
 from custom_components.abcemergency.coordinator import ABCEmergencyCoordinator
-from custom_components.abcemergency.models import CoordinatorData, NotificationIncident
+from custom_components.abcemergency.models import (
+    Coordinate,
+    CoordinatorData,
+    EmergencyIncident,
+    NotificationIncident,
+)
+from custom_components.abcemergency.notification import select_notification_incident
 from custom_components.abcemergency.sensor import _get_nearest_incident_attrs
 
 HOME_LAT = -33.8688
@@ -589,3 +595,61 @@ async def test_state_mode_has_no_record(hass: HomeAssistant) -> None:
     coordinator._client.async_get_emergencies_by_state = AsyncMock(return_value=_response(red))
     data = await coordinator._async_update_data()
     assert data.notification_incident is None
+
+
+# ---------------------------------------------------------------------------
+# Duplicate incident ids must not let input order decide the winner
+# ---------------------------------------------------------------------------
+
+
+def _direct_incident(
+    tier: str | None,
+    *,
+    contains_point: bool,
+    headline: str = "Duplicate",
+    incident_id: str = "AUREMER-DUP",
+) -> EmergencyIncident:
+    """Build one processed incident for direct selector tests."""
+    return EmergencyIncident(
+        id=incident_id,
+        headline=headline,
+        alert_level="",
+        alert_text=tier or "",
+        event_type="Bushfire",
+        event_icon="fire",
+        status=None,
+        size=None,
+        source="Test",
+        location=Coordinate(latitude=HOME_LAT, longitude=HOME_LON),
+        updated=datetime.now(UTC),
+        official_warning_tier=tier,
+        distance_km=0.0 if contains_point else 5.0,
+        contains_point=contains_point,
+    )
+
+
+@pytest.mark.parametrize("contains_point", [True, False])
+def test_duplicate_id_selects_highest_tier_in_any_order(contains_point: bool) -> None:
+    """Same-id candidates rank over all inputs; a lower tier never wins by order."""
+    advice = _direct_incident("Advice", contains_point=contains_point)
+    emergency = _direct_incident("Emergency Warning", contains_point=contains_point)
+    for order in ([advice, emergency], [emergency, advice]):
+        if contains_point:
+            record = select_notification_incident(list(order), [])
+        else:
+            record = select_notification_incident([], list(order))
+        assert record is not None
+        assert record.official_warning_tier == "Emergency Warning"
+        assert record.contains_point is contains_point
+
+
+def test_duplicate_id_full_ties_are_order_independent() -> None:
+    """Same id, tier, containment and distance still resolve without input order."""
+    first = _direct_incident("Advice", contains_point=False, headline="A")
+    second = _direct_incident("Advice", contains_point=False, headline="B")
+    headlines = {
+        record.headline
+        for order in ([first, second], [second, first])
+        if (record := select_notification_incident([], list(order))) is not None
+    }
+    assert headlines == {"A"}

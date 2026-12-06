@@ -5419,3 +5419,112 @@ async def test_geometry_collection_flattens_multipolygon_members(
     assert len(incident.polygons) == 2
     assert incident.polygons[0]["outer_ring"] == multipolygon["coordinates"][0][0]
     assert incident.polygons[1]["outer_ring"] == multipolygon["coordinates"][1][0]
+
+
+def _variant_emergency(emergency_id: str | None) -> dict:
+    """Build a minimal state-mode card; id is omitted when None (issue #146)."""
+    card: dict = {
+        "headline": "Variant card",
+        "to": "/emergency/warning/variant",
+        "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate", "style": "moderate"},
+        "emergencyTimestampPrepared": {"updatedTime": "2026-12-04T06:33:00+00:00"},
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {"type": None, "size": None, "status": "Active", "source": "RFS"},
+        "geometry": {"type": "Point", "coordinates": [151.2, -33.8]},
+    }
+    if emergency_id is not None:
+        card["id"] = emergency_id
+    return card
+
+
+class TestLiveApiVariants:
+    """Pin documented live API variants (issue #146): missing IDs, absent keys, zero counters."""
+
+    async def test_response_without_features_key_does_not_crash(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """A response that omits the optional features key is processed, not raised."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={
+                "emergencies": [_variant_emergency("AUREMER-nofeatures")],
+                "stateName": "nsw",
+                "incidentsNumber": 1,
+                "stateCount": 1,
+            }
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+
+        data = await coordinator._async_update_data()
+
+        assert data.total_count == 1
+        assert data.incidents[0].id == "AUREMER-nofeatures"
+
+    async def test_card_without_id_is_skipped_and_valid_card_kept(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """An id-less card never crashes or merges; identified cards still publish."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={
+                "emergencies": [
+                    _variant_emergency(None),
+                    _variant_emergency("AUREMER-with-id"),
+                ],
+                "features": [],
+                "stateName": "nsw",
+                "incidentsNumber": 2,
+                "stateCount": 2,
+            }
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+
+        data = await coordinator._async_update_data()
+
+        assert data.total_count == 1
+        assert [incident.id for incident in data.incidents] == ["AUREMER-with-id"]
+
+    async def test_zero_counters_with_nonempty_emergencies_are_ignored(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Zero incidentsNumber/stateCount never replaces the non-empty emergencies list."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={
+                "emergencies": [_variant_emergency("AUREMER-zero-counter")],
+                "features": [],
+                "stateName": "nsw",
+                "incidentsNumber": 0,
+                "stateCount": 0,
+            }
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+
+        data = await coordinator._async_update_data()
+
+        assert data.total_count == 1
+        assert data.highest_alert_level is not None

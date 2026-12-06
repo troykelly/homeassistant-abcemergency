@@ -869,3 +869,14 @@ def test_appdaemon_untiered_extreme_title_and_message_claim_no_official_tier() -
         notes = _notifications(_run_appdaemon_withdrawal(states))
         assert len(notes) == 1
         _assert_no_official_tier_claim(notes[0])
+
+
+def test_api_reference_documents_live_variants() -> None:
+    """Pin the documented live API variants for issue #146."""
+    text = (DOCS / "api-reference.md").read_text(encoding="utf-8")
+    assert "## Live API Variants (issue #146)" in text
+    assert "Geohash search" in text
+    assert "National feed" in text
+    assert "38 lacked top-level `id`" in text
+    assert "is not an all-clear" in text
+    assert "not a geohash list" in text

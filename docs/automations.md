@@ -665,6 +665,10 @@ automation:
 
 Raw hazard severity can be `extreme` while no Australian Warning System tier is confirmed. This automation is high priority, gives source instructions, and makes no official-tier claim. It never says "Emergency Warning" and is not an all-clear.
 
+It runs when hazard severity becomes `extreme`, and also when an official Emergency Warning or Watch and Act is withdrawn while hazard severity stays `extreme`. `watch_and_act` is ON for both of those tiers, so one trigger on it turning off covers both withdrawals without sending two messages.
+
+The message names the incident that carries the extreme hazard, taken from the `incidents` attribute of `incidents_nearby`. If no nearby incident is `extreme`, it describes the hazard without a name.
+
 ```yaml
 automation:
   - id: abc_emergency_untiered_extreme
@@ -674,7 +678,15 @@ automation:
       - platform: state
         entity_id: sensor.abc_emergency_home_highest_hazard_severity
         to: "extreme"
+      # Official tier withdrawn while the hazard stays extreme
+      - platform: state
+        entity_id: binary_sensor.abc_emergency_home_watch_and_act
+        from: "on"
+        to: "off"
     condition:
+      - condition: state
+        entity_id: sensor.abc_emergency_home_highest_hazard_severity
+        state: "extreme"
       - condition: state
         entity_id: binary_sensor.abc_emergency_home_active_alert
         state: "on"
@@ -689,10 +701,12 @@ automation:
         data:
           title: "Extreme hazard nearby - check source"
           message: >
+            {% set extreme = (state_attr('sensor.abc_emergency_home_incidents_nearby', 'incidents') or [])
+               | selectattr('hazard_severity', 'eq', 'extreme') | list %}
             An extreme hazard is reported near your location, but no official warning level
-            is confirmed. Check the source instructions now:
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            ({{ states('sensor.abc_emergency_home_nearest_incident') }} km away).
+            is confirmed. Check the source instructions now{% if extreme %}:
+            {{ extreme[0].headline }}{% if extreme[0].distance_km is not none %}
+            ({{ extreme[0].distance_km }} km away){% endif %}{% endif %}.
             Follow the issuing authority's advice.
           data:
             priority: high

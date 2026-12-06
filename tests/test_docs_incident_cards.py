@@ -112,6 +112,40 @@ def test_entities_documents_highest_hazard_severity_untiered_extreme() -> None:
     assert "untiered" in active_alert.lower() or "no official tier" in active_alert.lower()
 
 
+def test_entities_untiered_extreme_keeps_tier_binary_sensors_off() -> None:
+    """entities.md must say an untiered extreme leaves emergency_warning OFF.
+
+    Pins the hazard-sensor contract sentence, the emergency_warning description
+    and the hierarchy table row, so rewording any of them to claim
+    emergency_warning turns ON for an untiered extreme fails.
+    """
+    text = (DOCS / "entities.md").read_text()
+    hazard = text.split("#### highest_hazard_severity", 1)[1].split("\n#### ", 1)[0]
+    assert (
+        "`active_alert` stays ON and `emergency_warning`, `watch_and_act` and `advice` stay OFF"
+        in hazard
+    )
+    emergency = text.split("\n### emergency_warning\n", 1)[1].split("\n### ", 1)[0]
+    assert "An untiered extreme hazard does not turn this ON" in emergency
+    rows = [line for line in text.splitlines() if line.startswith("| Untiered extreme hazard")]
+    assert len(rows) == 1
+    cells = [cell.strip() for cell in rows[0].strip("|").split("|")]
+    assert cells[1:] == ["OFF", "OFF", "OFF", "ON"]
+
+
+def test_entities_minor_is_not_listed_as_confirmed_tier() -> None:
+    """warning_levels.py sets alert_level 'minor' with no official tier: hazard only."""
+    text = (DOCS / "entities.md").read_text()
+    tier_lines = [
+        line for line in text.splitlines() if "Confirmed Australian Warning System tier" in line
+    ]
+    assert len(tier_lines) >= 2
+    for line in tier_lines:
+        confirmed = line.split("tier (", 1)[1].split(")", 1)[0]
+        assert "minor" not in confirmed
+        assert "hazard only" in line.lower()
+
+
 def test_entities_alert_level_does_not_list_extreme_as_tier() -> None:
     """Alert-level text must not present 'extreme' as an AWS tier in the incident list."""
     text = (DOCS / "entities.md").read_text()
@@ -205,13 +239,67 @@ def test_automations_untiered_extreme_reads_hazard_sensor_with_urgent_wording() 
     yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
     automation = yaml.safe_load(yaml_text)["automation"][0]
     assert [(trigger["entity_id"], trigger["to"]) for trigger in automation["trigger"]] == [
-        (_HAZARD_SENSOR, "extreme")
+        (_HAZARD_SENSOR, "extreme"),
+        # watch_and_act is ON for Emergency Warning too, so on -> off covers the
+        # withdrawal of either official tier while hazard severity stays extreme.
+        ("binary_sensor.abc_emergency_home_watch_and_act", "off"),
+    ]
+    assert automation["trigger"][1]["from"] == "on"
+    assert [
+        (condition["entity_id"], condition["state"]) for condition in automation["condition"]
+    ] == [
+        (_HAZARD_SENSOR, "extreme"),
+        ("binary_sensor.abc_emergency_home_active_alert", "on"),
+        ("binary_sensor.abc_emergency_home_emergency_warning", "off"),
+        ("binary_sensor.abc_emergency_home_watch_and_act", "off"),
     ]
     message = automation["action"][0]["data"]["message"]
     title = automation["action"][0]["data"]["title"]
     _assert_urgent_untiered_message(message)
     for phrase in _FORBIDDEN_UNTIERED_PHRASES:
         assert phrase not in title.lower(), phrase
+
+
+def _render_untiered_message(incidents: list[dict[str, object]] | None) -> str:
+    """Render the untiered automation message with a stub incidents_nearby list."""
+    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    automation = yaml.safe_load(yaml_text)["automation"][0]
+    template = automation["action"][0]["data"]["message"]
+    env = Environment(autoescape=False)
+
+    def state_attr(entity_id: str, name: str) -> object:
+        if entity_id == "sensor.abc_emergency_home_incidents_nearby" and name == "incidents":
+            return incidents
+        return "Nearest Wrong Incident"
+
+    return str(env.from_string(template).render(state_attr=state_attr, states=lambda _e: "1"))
+
+
+def test_automations_untiered_message_names_the_extreme_incident() -> None:
+    """The message names the incident carrying the extreme hazard, not nearest_incident."""
+    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    assert "nearest_incident" not in yaml_text
+    rendered = _render_untiered_message(
+        [
+            {"headline": "Small Grass Fire", "hazard_severity": "minor", "distance_km": 2.0},
+            {"headline": "Milsons Gully", "hazard_severity": "extreme", "distance_km": 12.4},
+        ]
+    )
+    assert "Milsons Gully" in rendered
+    assert "12.4 km" in rendered
+    assert "Small Grass Fire" not in rendered
+    assert "Nearest Wrong Incident" not in rendered
+    _assert_urgent_untiered_message(rendered)
+
+
+def test_automations_untiered_message_without_named_incident() -> None:
+    """With no extreme incident in the list, the hazard is described without a name."""
+    for incidents in (None, [], [{"headline": "Other", "hazard_severity": "severe"}]):
+        rendered = _render_untiered_message(incidents)
+        assert "Other" not in rendered
+        assert "None" not in rendered
+        assert "km away" not in rendered
+        _assert_urgent_untiered_message(rendered)
 
 
 def _entities_sensor_sections() -> tuple[str, str]:

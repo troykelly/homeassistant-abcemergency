@@ -95,7 +95,7 @@ geo_location_sources:
 
 Each incident in the `incidents` list contains:
 - `headline` (string): Incident location description
-- `alert_level` (string): Confirmed Australian Warning System tier (`extreme`, `severe`, `moderate`, `minor`, or empty). Can be empty while `hazard_severity` is `extreme`; see `highest_hazard_severity`
+- `alert_level` (string): Confirmed Australian Warning System tier (`extreme`, `severe`, `moderate`, or empty). `minor` is hazard only: it is set when the hazard severity is `minor` and no official tier is confirmed. Can be empty while `hazard_severity` is `extreme`; see `highest_hazard_severity`
 - `event_type` (string): Type of incident (Bushfire, Flood, Storm, etc.)
 - `distance_km` (float\|null): Distance from monitored location in km
 - `direction` (string\|null): Compass direction (N, NE, E, etc.)
@@ -275,7 +275,7 @@ These sensors are only created for Zone and Person mode instances (not State mod
 
 Each incident in the `incidents` list contains:
 - `headline` (string): Incident location description
-- `alert_level` (string): Confirmed Australian Warning System tier (`extreme`, `severe`, `moderate`, `minor`, or empty). Can be empty while `hazard_severity` is `extreme`; see `highest_hazard_severity`
+- `alert_level` (string): Confirmed Australian Warning System tier (`extreme`, `severe`, `moderate`, or empty). `minor` is hazard only: it is set when the hazard severity is `minor` and no official tier is confirmed. Can be empty while `hazard_severity` is `extreme`; see `highest_hazard_severity`
 - `event_type` (string): Type of incident (Bushfire, Flood, Storm, etc.)
 - `distance_km` (float): Distance from monitored location in km
 - `direction` (string): Compass direction (N, NE, E, etc.)

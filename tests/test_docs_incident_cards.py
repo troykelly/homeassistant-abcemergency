@@ -921,6 +921,7 @@ def test_docs_have_no_stale_nearby_incidents_entity_ids() -> None:
         "sensor.abc_emergency_office_incidents_nearby",
         "sensor.abc_emergency_beach_house_incidents_nearby",
         "abc_emergency_*_incidents_nearby",
+        "abc_emergency_[name]_incidents_nearby",
     )
     scanned = [*sorted(DOCS.glob("*.md")), DOCS.parent / "README.md"]
     offenders = [

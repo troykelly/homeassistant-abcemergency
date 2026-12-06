@@ -785,7 +785,7 @@ class TestIntegrationActiveAlertContainmentIssue177:
 
     @staticmethod
     def _far_centroid_untiered_extreme_response() -> dict[str, object]:
-        """Untiered extreme polygon containing Sydney with a centroid ~400 km away."""
+        """Untiered extreme heat polygon containing Sydney; centroid ~294.5 km away."""
         fixture_path = Path(__file__).parent / "fixtures" / "issue145_split_fields.json"
         emergency: dict[str, object] = json.loads(fixture_path.read_text(encoding="utf-8"))
         emergency["geometry"] = {
@@ -831,6 +831,10 @@ class TestIntegrationActiveAlertContainmentIssue177:
             coordinator = hass.data[DOMAIN][zone_config_entry.entry_id]
             assert coordinator.data.nearby_count == 0
             assert len(coordinator.data.containing_incidents) == 1
+            centroid_distance = coordinator.data.containing_incidents[0].distance_km
+            assert centroid_distance is not None
+            assert centroid_distance == pytest.approx(294.5, abs=0.5)
+            assert centroid_distance > DEFAULT_RADIUS_HEAT
             assert hass.states.get(f"{prefix}_inside_emergency_zone").state == "on"
             assert hass.states.get(f"{prefix}_active_alert").state == "on"
             assert hass.states.get(f"{prefix}_emergency_warning").state == "off"

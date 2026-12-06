@@ -5,7 +5,9 @@ ideal for automations and notifications.
 
 Binary sensors are created for all instance types (state, zone, person).
 For state instances, the sensors indicate if any alert is active in the state.
-For zone/person instances, they indicate alerts within the configured radii.
+For zone instances, active_alert is on when the monitored point is inside an
+incident polygon or an incident centroid is within the configured radius.
+For person instances, they indicate alerts within the configured radii.
 """
 
 from __future__ import annotations
@@ -101,7 +103,7 @@ def _is_active_alert(data: CoordinatorData) -> bool:
         return data.total_count > 0
     nearby = data.nearby_count is not None and data.nearby_count > 0
     if data.instance_type == INSTANCE_TYPE_ZONE:
-        return nearby or len(data.containing_incidents) > 0
+        return nearby or bool(data.containing_incidents)
     return nearby
 
 

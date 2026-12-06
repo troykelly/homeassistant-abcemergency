@@ -1127,6 +1127,16 @@ class TestActiveAlertContainmentIssue177:
         data = _issue177_data(INSTANCE_TYPE_ZONE, containing=False, nearby=False)
         assert _issue177_states(data)["active_alert"] is False
 
+    def test_zone_containing_incidents_none_nothing_nearby_is_off(self) -> None:
+        """An explicit containing_incidents=None with nothing nearby is OFF, not an error."""
+        data = CoordinatorData(
+            total_count=0,
+            nearby_count=0,
+            instance_type=INSTANCE_TYPE_ZONE,
+            containing_incidents=None,  # type: ignore[arg-type]
+        )
+        assert _issue177_states(data)["active_alert"] is False
+
     def test_zone_removing_containing_incident_restores_prior_value(self) -> None:
         """Dropping the containing incident returns active_alert to its prior value."""
         for nearby in (False, True):

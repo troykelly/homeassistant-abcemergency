@@ -168,6 +168,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._seen_incidents: dict[str, str] = {}
         self._first_refresh: bool = True
 
+        # Last time an ABC response was fetched and processed successfully (UTC).
+        # Not advanced by failed requests, parse failures, or skipped GPS polls.
+        self._last_successful_feed_check: datetime | None = None
+
         # Containment tracking for enter/exit events
         # Maps incident ID to its previous containment state (was_containing, alert_level)
         # This tracks actual containment state, not just ID presence, to detect:
@@ -398,6 +402,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             data = await self._update_person_mode()
         else:
             raise UpdateFailed(f"Unknown instance type: {self._instance_type}")
+        data = replace(data, last_successful_feed_check=self._last_successful_feed_check)
 
         # Detect new incidents and fire events
         await self._handle_new_incident_detection(data)
@@ -453,10 +458,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._state,
         )
 
-        return self._process_state_emergencies(
+        data = self._process_state_emergencies(
             filtered_emergencies,
             response["features"],
         )
+        self._last_successful_feed_check = datetime.now(UTC)
+        return data
 
     async def _update_zone_mode(self) -> CoordinatorData:
         """Fetch data for zone mode (incidents near a fixed location)."""
@@ -486,13 +493,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             state,
         )
 
-        return self._process_location_emergencies(
+        data = self._process_location_emergencies(
             filtered_emergencies,
             self._latitude,
             self._longitude,
             INSTANCE_TYPE_ZONE,
             response["features"],
         )
+        self._last_successful_feed_check = datetime.now(UTC)
+        return data
 
     async def _update_person_mode(self) -> CoordinatorData:
         """Fetch data for person mode (incidents near a person's location)."""
@@ -555,13 +564,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             state,
         )
 
-        return self._process_location_emergencies(
+        data = self._process_location_emergencies(
             filtered_emergencies,
             latitude,
             longitude,
             INSTANCE_TYPE_PERSON,
             response["features"],
         )
+        self._last_successful_feed_check = datetime.now(UTC)
+        return data
 
     def _process_state_emergencies(
         self,

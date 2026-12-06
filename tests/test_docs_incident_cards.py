@@ -192,7 +192,7 @@ def _condition_entities(branch: dict[str, object]) -> list[str]:
     """Return the entity ids referenced by a branch's conditions."""
     conditions = branch["conditions"]
     assert isinstance(conditions, list)
-    return [str(condition["entity_id"]) for condition in conditions]
+    return [str(condition["entity_id"]) for condition in conditions if "entity_id" in condition]
 
 
 def _branch_message(branch: dict[str, object]) -> str:
@@ -253,7 +253,9 @@ def test_automations_untiered_extreme_reads_hazard_sensor_with_urgent_wording() 
     automation = yaml.safe_load(yaml_text)["automation"][0]
     assert [trigger["platform"] for trigger in automation["trigger"]] == ["template"]
     assert [
-        (condition["entity_id"], condition["state"]) for condition in automation["condition"]
+        (condition["entity_id"], condition["state"])
+        for condition in automation["condition"]
+        if condition["condition"] == "state"
     ] == [
         (_HAZARD_SENSOR, "extreme"),
         ("binary_sensor.abc_emergency_home_active_alert", "on"),
@@ -397,23 +399,6 @@ def test_automations_untiered_message_skips_extreme_incident_with_official_tier(
     _assert_urgent_untiered_message(rendered)
 
 
-def test_automations_untiered_message_lone_tiered_extreme_is_nameless() -> None:
-    """With only an Advice-tier extreme incident, the message names no incident."""
-    rendered = _render_untiered_message(
-        [
-            {
-                "headline": "Advice Fire",
-                "hazard_severity": "extreme",
-                "official_warning_tier": "Advice",
-                "distance_km": 3.0,
-            }
-        ]
-    )
-    assert "Advice Fire" not in rendered
-    assert "km away" not in rendered
-    _assert_urgent_untiered_message(rendered)
-
-
 def _untiered_trigger_template() -> str:
     """Return the single template trigger of the untiered automation."""
     yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
@@ -424,15 +409,45 @@ def _untiered_trigger_template() -> str:
     return str(triggers[0]["value_template"])
 
 
-def _trigger_rising_edges(steps: list[dict[str, str]]) -> int:
+_UNTIERED_EXTREME = [
+    {"headline": "Untiered Fire", "hazard_severity": "extreme", "official_warning_tier": None}
+]
+_ADVICE_EXTREME = [
+    {"headline": "Advice Fire", "hazard_severity": "extreme", "official_warning_tier": "Advice"}
+]
+
+
+def _render_bool(
+    template_text: str, states: dict[str, str], incidents: list[dict[str, object]] | None
+) -> bool:
+    """Render a boolean template against stub entity states and a nearby incidents list."""
+
+    def state_attr(entity_id: str, name: str) -> object:
+        if entity_id == _nearby_incidents_entity_id() and name == "incidents":
+            return incidents
+        return None
+
+    rendered = (
+        Environment(autoescape=False)
+        .from_string(template_text)
+        .render(is_state=lambda e, s: states.get(e) == s, state_attr=state_attr)
+    )
+    return rendered.strip() == "True"
+
+
+def _trigger_rising_edges(
+    steps: list[dict[str, str]],
+    incidents: list[dict[str, object]] | None = None,
+) -> int:
     """Count false -> true transitions of the trigger over successive state changes."""
-    template = Environment(autoescape=False).from_string(_untiered_trigger_template())
+    template = _untiered_trigger_template()
+    nearby = _UNTIERED_EXTREME if incidents is None else incidents
     states: dict[str, str] = dict(steps[0])
-    previous = template.render(is_state=lambda e, s: states.get(e) == s).strip() == "True"
+    previous = _render_bool(template, states, nearby)
     edges = 0
     for change in steps[1:]:
         states.update(change)
-        current = template.render(is_state=lambda e, s: states.get(e) == s).strip() == "True"
+        current = _render_bool(template, states, nearby)
         if current and not previous:
             edges += 1
         previous = current
@@ -461,3 +476,79 @@ def test_automations_untiered_fires_on_arrival_and_on_withdrawal() -> None:
     assert _trigger_rising_edges([tiered, {_EMERGENCY: "off", _WATCH: "off"}]) == 1
     assert _trigger_rising_edges([tiered, {_EMERGENCY: "off"}]) == 0
     assert _trigger_rising_edges([quiet, {_ACTIVE: "off"}, {_HAZARD_SENSOR: "extreme"}]) == 0
+
+
+def test_automations_untiered_lone_advice_extreme_does_not_fire() -> None:
+    """A lone extreme incident with an official Advice tier is not untiered.
+
+    The advice sensor is ON, so 'no official warning level' would be false:
+    neither the trigger nor the conditions may let the untiered message fire.
+    """
+    quiet = {_HAZARD_SENSOR: "severe", _ACTIVE: "on", _EMERGENCY: "off", _WATCH: "off"}
+    assert _trigger_rising_edges([quiet, {_HAZARD_SENSOR: "extreme"}], _ADVICE_EXTREME) == 0
+    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    automation = yaml.safe_load(yaml_text)["automation"][0]
+    templates = [
+        str(condition["value_template"])
+        for condition in automation["condition"]
+        if condition["condition"] == "template"
+    ]
+    assert templates
+    states = {_HAZARD_SENSOR: "extreme", _ACTIVE: "on", _EMERGENCY: "off", _WATCH: "off"}
+    assert not all(_render_bool(t, states, _ADVICE_EXTREME) for t in templates)
+    assert all(_render_bool(t, states, _UNTIERED_EXTREME) for t in templates)
+
+
+def test_automations_untiered_message_rounds_distance() -> None:
+    """distance_km is spoken to one decimal place, not as a raw float."""
+    rendered = _render_untiered_message(
+        [
+            {
+                "headline": "Untiered Fire",
+                "hazard_severity": "extreme",
+                "official_warning_tier": None,
+                "distance_km": 7.698284524416595,
+            }
+        ]
+    )
+    assert "(7.7 km away)" in rendered
+    assert "7.698" not in rendered
+
+
+def _first_matching_briefing_branch(
+    states: dict[str, str], incidents: list[dict[str, object]] | None
+) -> int | None:
+    """Return the index of the first briefing branch whose conditions all hold."""
+    for index, branch in enumerate(_briefing_branches()):
+        conditions = branch["conditions"]
+        assert isinstance(conditions, list)
+        matched = True
+        for condition in conditions:
+            if condition["condition"] == "state":
+                matched = states.get(condition["entity_id"]) == condition["state"]
+            else:
+                assert condition["condition"] == "template"
+                matched = _render_bool(str(condition["value_template"]), states, incidents)
+            if not matched:
+                break
+        if matched:
+            return index
+    return None
+
+
+def test_scripts_lone_advice_extreme_keeps_advice_announcement() -> None:
+    """An official Advice incident with extreme hazard keeps its Advice announcement."""
+    states = {
+        _HAZARD_SENSOR: "extreme",
+        _ACTIVE: "on",
+        _EMERGENCY: "off",
+        _WATCH: "off",
+        "binary_sensor.abc_emergency_home_advice": "on",
+    }
+    branches = _briefing_branches()
+    chosen = _first_matching_briefing_branch(states, _ADVICE_EXTREME)
+    assert chosen is not None
+    assert "Emergency Advice in effect" in _branch_message(branches[chosen])
+    untiered = _first_matching_briefing_branch(states, _UNTIERED_EXTREME)
+    assert untiered is not None
+    _assert_urgent_untiered_message(_branch_message(branches[untiered]))

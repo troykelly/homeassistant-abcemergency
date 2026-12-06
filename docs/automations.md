@@ -665,9 +665,9 @@ automation:
 
 Raw hazard severity can be `extreme` while no Australian Warning System tier is confirmed. This automation is high priority, gives source instructions, and makes no official-tier claim. It never says "Emergency Warning" and is not an all-clear.
 
-It runs when hazard severity becomes `extreme`, and also when an official Emergency Warning or Watch and Act is withdrawn while hazard severity stays `extreme`. `watch_and_act` is ON for both of those tiers, so one trigger on it turning off covers both withdrawals without sending two messages.
+It uses one template trigger that becomes true only when hazard severity is `extreme`, `active_alert` is ON, and both `emergency_warning` and `watch_and_act` are OFF. That covers a new untiered extreme hazard and the withdrawal of an official Emergency Warning or Watch and Act while the hazard stays `extreme`. If the withdrawal and the hazard change arrive in the same poll, the template changes from false to true once, so one state change sends exactly one message.
 
-The message names the incident that carries the extreme hazard, taken from the `incidents` attribute of `incidents_nearby`. If no nearby incident is `extreme`, it describes the hazard without a name.
+The message names the nearest incident (the list is sorted nearest first) in the `incidents` attribute of the Nearby Incidents sensor (`nearby_incidents`) that has `extreme` hazard severity and no official warning tier. An incident with an official tier, such as Advice, is never named here. If no incident qualifies, the message describes the hazard without a name.
 
 ```yaml
 automation:
@@ -675,14 +675,14 @@ automation:
     alias: "ABC Emergency - Severe Hazard, No Official Tier"
     description: "Urgent notice for an extreme hazard with no confirmed AWS tier"
     trigger:
-      - platform: state
-        entity_id: sensor.abc_emergency_home_highest_hazard_severity
-        to: "extreme"
-      # Official tier withdrawn while the hazard stays extreme
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_watch_and_act
-        from: "on"
-        to: "off"
+      # One trigger: true only while the hazard is extreme with no official tier.
+      # Arrival and tier withdrawal in the same poll fire it once, not twice.
+      - platform: template
+        value_template: >-
+          {{ is_state('sensor.abc_emergency_home_highest_hazard_severity', 'extreme')
+             and is_state('binary_sensor.abc_emergency_home_active_alert', 'on')
+             and is_state('binary_sensor.abc_emergency_home_emergency_warning', 'off')
+             and is_state('binary_sensor.abc_emergency_home_watch_and_act', 'off') }}
     condition:
       - condition: state
         entity_id: sensor.abc_emergency_home_highest_hazard_severity
@@ -701,8 +701,9 @@ automation:
         data:
           title: "Extreme hazard nearby - check source"
           message: >
-            {% set extreme = (state_attr('sensor.abc_emergency_home_incidents_nearby', 'incidents') or [])
-               | selectattr('hazard_severity', 'eq', 'extreme') | list %}
+            {% set extreme = (state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') or [])
+               | selectattr('hazard_severity', 'eq', 'extreme')
+               | rejectattr('official_warning_tier') | list %}
             An extreme hazard is reported near your location, but no official warning level
             is confirmed. Check the source instructions now{% if extreme %}:
             {{ extreme[0].headline }}{% if extreme[0].distance_km is not none %}

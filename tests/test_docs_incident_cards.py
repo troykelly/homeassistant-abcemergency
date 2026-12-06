@@ -2,10 +2,23 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import yaml
+from homeassistant.util import slugify
 from jinja2 import Environment
+
+from custom_components.abcemergency.const import (
+    CONF_INSTANCE_TYPE,
+    CONF_ZONE_NAME,
+    INSTANCE_TYPE_ZONE,
+)
+from custom_components.abcemergency.sensor import (
+    LOCATION_SENSOR_DESCRIPTIONS,
+    ABCEmergencySensor,
+)
 
 DOCS = Path(__file__).parents[1] / "docs"
 
@@ -238,13 +251,7 @@ def test_automations_untiered_extreme_reads_hazard_sensor_with_urgent_wording() 
     """The untiered automation triggers on the hazard sensor and gives source instructions."""
     yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
     automation = yaml.safe_load(yaml_text)["automation"][0]
-    assert [(trigger["entity_id"], trigger["to"]) for trigger in automation["trigger"]] == [
-        (_HAZARD_SENSOR, "extreme"),
-        # watch_and_act is ON for Emergency Warning too, so on -> off covers the
-        # withdrawal of either official tier while hazard severity stays extreme.
-        ("binary_sensor.abc_emergency_home_watch_and_act", "off"),
-    ]
-    assert automation["trigger"][1]["from"] == "on"
+    assert [trigger["platform"] for trigger in automation["trigger"]] == ["template"]
     assert [
         (condition["entity_id"], condition["state"]) for condition in automation["condition"]
     ] == [
@@ -260,6 +267,39 @@ def test_automations_untiered_extreme_reads_hazard_sensor_with_urgent_wording() 
         assert phrase not in title.lower(), phrase
 
 
+def _nearby_incidents_entity_id() -> str:
+    """Return the entity id HA generates for the Home zone nearby-incidents sensor.
+
+    Built from the code, not a stub: the device name from entity.py, the
+    translated name of the sensor.py description keyed 'incidents_nearby',
+    and HA's has_entity_name slug rule.
+    """
+    description = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "incidents_nearby")
+    entry = MagicMock()
+    entry.entry_id = "entry"
+    entry.title = "Home"
+    entry.data = {CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE, CONF_ZONE_NAME: "Home"}
+    sensor = ABCEmergencySensor(MagicMock(), entry, description)
+    assert sensor.has_entity_name
+    device_name = sensor.device_info["name"] if sensor.device_info else ""
+    translations = json.loads(
+        (
+            Path(__file__).parents[1] / "custom_components/abcemergency/translations/en.json"
+        ).read_text()
+    )
+    entity_name = translations["entity"]["sensor"][str(description.translation_key)]["name"]
+    return f"sensor.{slugify(f'{device_name} {entity_name}')}"
+
+
+def test_automations_untiered_message_reads_real_nearby_incidents_entity() -> None:
+    """The documented entity id must be the one HA actually creates."""
+    entity_id = _nearby_incidents_entity_id()
+    assert entity_id == "sensor.abc_emergency_home_nearby_incidents"
+    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    assert f"state_attr('{entity_id}', 'incidents')" in yaml_text
+    assert "_incidents_nearby'" not in yaml_text
+
+
 def _render_untiered_message(incidents: list[dict[str, object]] | None) -> str:
     """Render the untiered automation message with a stub incidents_nearby list."""
     yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
@@ -268,7 +308,7 @@ def _render_untiered_message(incidents: list[dict[str, object]] | None) -> str:
     env = Environment(autoescape=False)
 
     def state_attr(entity_id: str, name: str) -> object:
-        if entity_id == "sensor.abc_emergency_home_incidents_nearby" and name == "incidents":
+        if entity_id == _nearby_incidents_entity_id() and name == "incidents":
             return incidents
         return "Nearest Wrong Incident"
 
@@ -329,4 +369,95 @@ def test_entities_alert_level_none_does_not_claim_no_alerts() -> None:
     lowered = none_row.lower()
     assert "no active alerts" not in lowered
     assert "no warnings currently active" not in lowered
+    assert "all clear" not in lowered
     assert "highest_hazard_severity" in none_row
+
+
+def test_automations_untiered_message_skips_extreme_incident_with_official_tier() -> None:
+    """A nearer Advice-tier extreme incident must not be named as untiered."""
+    rendered = _render_untiered_message(
+        [
+            {
+                "headline": "Nearer Advice Fire",
+                "hazard_severity": "extreme",
+                "official_warning_tier": "Advice",
+                "distance_km": 3.0,
+            },
+            {
+                "headline": "Farther Untiered Fire",
+                "hazard_severity": "extreme",
+                "official_warning_tier": None,
+                "distance_km": 18.5,
+            },
+        ]
+    )
+    assert "Farther Untiered Fire" in rendered
+    assert "18.5 km" in rendered
+    assert "Nearer Advice Fire" not in rendered
+    _assert_urgent_untiered_message(rendered)
+
+
+def test_automations_untiered_message_lone_tiered_extreme_is_nameless() -> None:
+    """With only an Advice-tier extreme incident, the message names no incident."""
+    rendered = _render_untiered_message(
+        [
+            {
+                "headline": "Advice Fire",
+                "hazard_severity": "extreme",
+                "official_warning_tier": "Advice",
+                "distance_km": 3.0,
+            }
+        ]
+    )
+    assert "Advice Fire" not in rendered
+    assert "km away" not in rendered
+    _assert_urgent_untiered_message(rendered)
+
+
+def _untiered_trigger_template() -> str:
+    """Return the single template trigger of the untiered automation."""
+    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    automation = yaml.safe_load(yaml_text)["automation"][0]
+    triggers = automation["trigger"]
+    assert len(triggers) == 1
+    assert triggers[0]["platform"] == "template"
+    return str(triggers[0]["value_template"])
+
+
+def _trigger_rising_edges(steps: list[dict[str, str]]) -> int:
+    """Count false -> true transitions of the trigger over successive state changes."""
+    template = Environment(autoescape=False).from_string(_untiered_trigger_template())
+    states: dict[str, str] = dict(steps[0])
+    previous = template.render(is_state=lambda e, s: states.get(e) == s).strip() == "True"
+    edges = 0
+    for change in steps[1:]:
+        states.update(change)
+        current = template.render(is_state=lambda e, s: states.get(e) == s).strip() == "True"
+        if current and not previous:
+            edges += 1
+        previous = current
+    return edges
+
+
+_ACTIVE = "binary_sensor.abc_emergency_home_active_alert"
+_EMERGENCY = "binary_sensor.abc_emergency_home_emergency_warning"
+_WATCH = "binary_sensor.abc_emergency_home_watch_and_act"
+
+
+def test_automations_untiered_one_message_when_withdrawal_and_extreme_share_a_poll() -> None:
+    """Watch and Act off plus hazard extreme in one poll fires once, in either order."""
+    start = {_HAZARD_SENSOR: "severe", _ACTIVE: "on", _EMERGENCY: "off", _WATCH: "on"}
+    hazard_first = [start, {_HAZARD_SENSOR: "extreme"}, {_WATCH: "off"}]
+    withdrawal_first = [start, {_WATCH: "off"}, {_HAZARD_SENSOR: "extreme"}]
+    assert _trigger_rising_edges(hazard_first) == 1
+    assert _trigger_rising_edges(withdrawal_first) == 1
+
+
+def test_automations_untiered_fires_on_arrival_and_on_withdrawal() -> None:
+    """The single trigger still covers untiered arrival and tier withdrawal."""
+    quiet = {_HAZARD_SENSOR: "severe", _ACTIVE: "on", _EMERGENCY: "off", _WATCH: "off"}
+    assert _trigger_rising_edges([quiet, {_HAZARD_SENSOR: "extreme"}]) == 1
+    tiered = {_HAZARD_SENSOR: "extreme", _ACTIVE: "on", _EMERGENCY: "on", _WATCH: "on"}
+    assert _trigger_rising_edges([tiered, {_EMERGENCY: "off", _WATCH: "off"}]) == 1
+    assert _trigger_rising_edges([tiered, {_EMERGENCY: "off"}]) == 0
+    assert _trigger_rising_edges([quiet, {_ACTIVE: "off"}, {_HAZARD_SENSOR: "extreme"}]) == 0

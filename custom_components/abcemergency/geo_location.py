@@ -134,6 +134,11 @@ class ABCEmergencyGeolocationEvent(
         if self._incident.size:
             attrs["size"] = self._incident.size
 
+        # Expose the affected ABC local radio station as plain data (no streaming or polling)
+        region = self._incident.affected_abc_region
+        if region:
+            attrs["abc_radio_station"] = region["brandName"]
+
         # Expose geometry information
         attrs["has_polygon"] = self._incident.has_polygon
         if self._incident.geometry_type:

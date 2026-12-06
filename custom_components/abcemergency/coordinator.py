@@ -46,6 +46,7 @@ from .const import (
     INSTANCE_TYPE_PERSON,
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
+    AffectedAbcRegion,
     AlertLevel,
     AlertLevelInfo,
     ContainmentState,
@@ -237,6 +238,18 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     nested,
                 )
         return metadata
+
+    @staticmethod
+    def _feature_affected_regions(features: list[Feature]) -> dict[str, AffectedAbcRegion]:
+        """Map feature ABC local radio regions to source incidents by feature ID."""
+        regions: dict[str, AffectedAbcRegion] = {}
+        for feature in features:
+            properties = feature.get("properties", {})
+            feature_id = feature.get("id") or properties.get("id")
+            region = properties.get("affectedAbcRegion")
+            if feature_id and region:
+                regions[feature_id] = region
+        return regions
 
     def _filter_emergencies_by_state(
         self,
@@ -578,6 +591,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         incidents: list[EmergencyIncident] = []
         feature_metadata = self._feature_alert_metadata(features or [])
+        feature_regions = self._feature_affected_regions(features or [])
 
         for emergency in emergencies:
             feature_level, feature_type, feature_info = feature_metadata.get(
@@ -590,6 +604,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 feature_alert_level=feature_level,
                 feature_alert_type=feature_type,
                 feature_alert_info=feature_info,
+                feature_affected_abc_region=feature_regions.get(emergency["id"]),
             )
             if incident:
                 incidents.append(incident)
@@ -644,6 +659,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         all_incidents: list[EmergencyIncident] = []
         feature_metadata = self._feature_alert_metadata(features or [])
+        feature_regions = self._feature_affected_regions(features or [])
 
         for emergency in emergencies:
             feature_level, feature_type, feature_info = feature_metadata.get(
@@ -656,6 +672,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 feature_alert_level=feature_level,
                 feature_alert_type=feature_type,
                 feature_alert_info=feature_info,
+                feature_affected_abc_region=feature_regions.get(emergency["id"]),
             )
             if incident:
                 all_incidents.append(incident)
@@ -795,6 +812,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         feature_alert_level: str | None = None,
         feature_alert_type: FeatureAlertTypeLiteral | None = None,
         feature_alert_info: AlertLevelInfo | None = None,
+        feature_affected_abc_region: AffectedAbcRegion | None = None,
     ) -> EmergencyIncident | None:
         """Create an EmergencyIncident from raw API data.
 
@@ -879,6 +897,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             geometry_type=geometry_type,
             polygons=polygons,
             has_polygon=polygons is not None and len(polygons) > 0,
+            affected_abc_region=feature_affected_abc_region,
         )
 
     def _extract_location_and_geometry(

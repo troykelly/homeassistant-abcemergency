@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .const import StoredPolygon
+    from .const import AffectedAbcRegion, StoredPolygon
 
 
 @dataclass
@@ -81,6 +81,7 @@ class EmergencyIncident:
     geometry_type: str | None = None
     polygons: list[StoredPolygon] | None = None
     has_polygon: bool = False
+    affected_abc_region: AffectedAbcRegion | None = None
     contains_point: bool | None = None
     # Cache for prepared Shapely geometries (not serializable, excluded from repr)
     _prepared_polygons: list[Any] | None = field(default=None, repr=False, compare=False)

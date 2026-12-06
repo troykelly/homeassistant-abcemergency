@@ -45,7 +45,7 @@ class TestSensorDescriptions:
 
     def test_location_sensor_descriptions_exist(self) -> None:
         """Test that location sensor descriptions are defined."""
-        assert len(LOCATION_SENSOR_DESCRIPTIONS) == 2
+        assert len(LOCATION_SENSOR_DESCRIPTIONS) == 3
 
     def test_sensor_descriptions_have_required_fields(self) -> None:
         """Test that sensor descriptions have required fields."""
@@ -605,7 +605,7 @@ class TestAsyncSetupEntry:
         await async_setup_entry(hass, entry, mock_add_entities)
 
         # Zone instances get common (10) + location (2) = 12 sensors.
-        assert len(entities_added) == 12
+        assert len(entities_added) == 13
         assert all(isinstance(e, ABCEmergencySensor) for e in entities_added)
 
 

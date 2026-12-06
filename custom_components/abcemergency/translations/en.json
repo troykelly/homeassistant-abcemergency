@@ -129,6 +129,9 @@
       },
       "advices": {
         "name": "Advices"
+      },
+      "warning_state": {
+        "name": "Warning State"
       }
     },
     "binary_sensor": {

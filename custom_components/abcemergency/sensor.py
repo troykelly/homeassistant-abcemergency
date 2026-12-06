@@ -32,6 +32,7 @@ from .const import (
     AlertLevel,
 )
 from .coordinator import ABCEmergencyCoordinator
+from .dashboard_state import dashboard_state_attributes, dashboard_state_value
 from .entity import ABCEmergencyEntity
 from .models import CoordinatorData, EmergencyIncident
 from .warning_levels import format_warning_age, warning_status_label
@@ -310,6 +311,13 @@ LOCATION_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = 
             round(data.nearest_distance_km, 1) if data.nearest_distance_km is not None else None
         ),
         attr_fn=_get_nearest_incident_attrs,
+        location_only=True,
+    ),
+    ABCEmergencySensorEntityDescription(
+        key="warning_state",
+        translation_key="warning_state",
+        value_fn=dashboard_state_value,
+        attr_fn=dashboard_state_attributes,
         location_only=True,
     ),
 )

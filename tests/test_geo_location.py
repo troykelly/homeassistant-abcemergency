@@ -884,3 +884,82 @@ class TestAsyncSetupEntry:
         # Should have registered listener
         mock_coordinator.async_add_listener.assert_called_once()
         entry.async_on_unload.assert_called_once()
+
+
+def _synthetic_incident(index: int, headline: str | None = None) -> EmergencyIncident:
+    """Build a synthetic incident for large-feed regression tests (issue #135)."""
+    from custom_components.abcemergency.models import Coordinate
+
+    return EmergencyIncident(
+        id=f"AUREMER-SYN-{index:04d}",
+        headline=headline or f"Synthetic incident {index}",
+        alert_level=AlertLevel.WATCH_AND_ACT,
+        alert_text="Watch and Act",
+        event_type="Storm",
+        event_icon="storm",
+        status="Going",
+        size=None,
+        source="Test Source",
+        location=Coordinate(latitude=-33.0 - index * 0.001, longitude=151.0),
+        updated=datetime(2025, 1, 15, 10, 0, 0, tzinfo=UTC),
+        distance_km=float(index),
+        bearing=90.0,
+        direction="E",
+    )
+
+
+class TestManagerIndexesOncePerRefresh:
+    """Regression tests: one refresh must not rescan the feed per marker (#135)."""
+
+    def test_refresh_with_500_markers_rebuilds_incident_list_constant_times(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """A refresh over 500 retained markers rebuilds the list O(1) times, not O(N)."""
+        from unittest.mock import patch
+
+        from custom_components.abcemergency import geo_location
+
+        coordinator = MagicMock()
+        base = [_synthetic_incident(i) for i in range(500)]
+        coordinator.data = CoordinatorData(incidents=base, total_count=500, nearby_count=500)
+        add_entities = MagicMock()
+        manager = ABCEmergencyGeoLocationManager(hass, coordinator, add_entities)
+
+        with (
+            patch.object(ABCEmergencyGeolocationEvent, "async_write_ha_state", MagicMock()),
+            patch.object(ABCEmergencyGeolocationEvent, "async_remove", MagicMock()),
+        ):
+            manager.async_update()
+            entities = list(manager._entities.values())
+            assert len(entities) == 500
+
+            # Refresh: change headlines of 10 retained markers, remove 5, add 3.
+            changed = [
+                _synthetic_incident(i, headline=f"Renamed {i}") if i < 10 else base[i]
+                for i in range(500)
+            ]
+            kept = changed[:495]
+            added = [_synthetic_incident(i) for i in range(500, 503)]
+            coordinator.data = CoordinatorData(
+                incidents=kept + added, total_count=498, nearby_count=498
+            )
+
+            with patch.object(
+                geo_location, "_marker_incidents", wraps=geo_location._marker_incidents
+            ) as spy:
+                manager.async_update()
+                for entity in entities:
+                    entity._handle_coordinator_update()
+
+            # Bounded number of feed rebuilds per refresh, independent of marker count.
+            assert spy.call_count <= 2, spy.call_count
+
+        # Updated attributes applied to retained markers.
+        renamed = manager._entities[_synthetic_incident(0).id]
+        assert renamed.name == "Renamed 0"
+        assert renamed._incident.headline == "Renamed 0"
+        # Removed markers are gone from the registry; added markers exist.
+        assert _synthetic_incident(495).id not in manager._entities
+        assert _synthetic_incident(502).id in manager._entities
+        assert len(manager._entities) == 498

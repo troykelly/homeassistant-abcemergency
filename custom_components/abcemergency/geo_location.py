@@ -63,6 +63,37 @@ def _marker_incidents(data: CoordinatorData) -> list[EmergencyIncident]:
     return incidents
 
 
+class _MarkerIndex:
+    """Shared ID lookup over the marker incidents of one coordinator refresh.
+
+    The index is rebuilt only when the coordinator hands over a new data object,
+    so every marker of a refresh shares one feed pass instead of scanning the
+    feed itself (issue #135).
+    """
+
+    def __init__(self) -> None:
+        """Initialize an empty index."""
+        self._data: CoordinatorData | None = None
+        self._by_id: dict[str, EmergencyIncident] = {}
+
+    def lookup(self, data: CoordinatorData) -> dict[str, EmergencyIncident]:
+        """Return the marker incidents keyed by ID for the given data.
+
+        Args:
+            data: The coordinator data of the current refresh.
+
+        Returns:
+            Mapping of incident ID to its first marker incident in feed order.
+        """
+        if data is not self._data:
+            by_id: dict[str, EmergencyIncident] = {}
+            for incident in _marker_incidents(data):
+                by_id.setdefault(incident.id, incident)
+            self._data = data
+            self._by_id = by_id
+        return self._by_id
+
+
 class ABCEmergencyGeolocationEvent(
     CoordinatorEntity[ABCEmergencyCoordinator],
     GeolocationEvent,
@@ -77,6 +108,7 @@ class ABCEmergencyGeolocationEvent(
         coordinator: ABCEmergencyCoordinator,
         incident: EmergencyIncident,
         instance_source: str = "abc_emergency",
+        index: _MarkerIndex | None = None,
     ) -> None:
         """Initialize the geo location event.
 
@@ -84,9 +116,11 @@ class ABCEmergencyGeolocationEvent(
             coordinator: The data update coordinator.
             incident: The emergency incident data.
             instance_source: The source identifier for this instance (e.g., abc_emergency_treehouse).
+            index: Shared per-refresh incident index; a private one is used if omitted.
         """
         super().__init__(coordinator)
         self._incident = incident
+        self._index = index if index is not None else _MarkerIndex()
         self._instance_source = instance_source
         self._attr_unique_id = f"{instance_source}_{incident.id}"
         self._attr_name = incident.headline
@@ -179,13 +213,13 @@ class ABCEmergencyGeolocationEvent(
     @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
-        # Find this incident in the updated data
-        for incident in _marker_incidents(self.coordinator.data):
-            if incident.id == self._incident.id:
-                self._incident = incident
-                self._attr_name = incident.headline
-                self.async_write_ha_state()
-                return
+        # Find this incident in the shared index of the updated data
+        incident = self._index.lookup(self.coordinator.data).get(self._incident.id)
+        if incident is not None:
+            self._incident = incident
+            self._attr_name = incident.headline
+            self.async_write_ha_state()
+            return
         # Incident no longer exists - it will be removed by the manager
 
 
@@ -216,6 +250,7 @@ class ABCEmergencyGeoLocationManager:
         self._async_add_entities = async_add_entities
         self._instance_source = instance_source
         self._entities: dict[str, ABCEmergencyGeolocationEvent] = {}
+        self._index = _MarkerIndex()
 
     @callback
     def async_update(self) -> None:
@@ -223,17 +258,20 @@ class ABCEmergencyGeoLocationManager:
         if self._coordinator.data is None:
             return
 
-        incidents = _marker_incidents(self._coordinator.data)
-        current_ids = {i.id for i in incidents}
+        by_id = self._index.lookup(self._coordinator.data)
+        current_ids = set(by_id)
         existing_ids = set(self._entities.keys())
 
         # Add new incidents
         new_ids = current_ids - existing_ids
         if new_ids:
-            new_incidents = [i for i in incidents if i.id in new_ids]
+            new_incidents = [i for i in by_id.values() if i.id in new_ids]
             new_entities = [
                 ABCEmergencyGeolocationEvent(
-                    self._coordinator, incident, instance_source=self._instance_source
+                    self._coordinator,
+                    incident,
+                    instance_source=self._instance_source,
+                    index=self._index,
                 )
                 for incident in new_incidents
             ]

@@ -53,6 +53,33 @@ script:
                     Stay alert and prepare to take action.
                     Total incidents nearby: {{ states('sensor.abc_emergency_home_incidents_nearby') }}.
 
+          # Untiered extreme hazard: a nearby incident is extreme with no official AWS tier.
+          # Never announce "no active emergencies" here (issue #171).
+          # Runs before Advice so a separate Advice incident cannot mask it with
+          # "Stay informed". An extreme incident with an official tier, such as
+          # Advice, does not match and keeps its own announcement below.
+          - conditions:
+              - condition: state
+                entity_id: binary_sensor.abc_emergency_home_active_alert
+                state: "on"
+              - condition: state
+                entity_id: sensor.abc_emergency_home_highest_hazard_severity
+                state: "extreme"
+              - condition: template
+                value_template: >-
+                  {{ (state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') or [])
+                     | selectattr('hazard_severity', 'eq', 'extreme')
+                     | rejectattr('official_warning_tier') | list | count > 0 }}
+            sequence:
+              - service: tts.google_translate_say
+                target:
+                  entity_id: media_player.living_room_speaker
+                data:
+                  message: >
+                    Urgent: an extreme hazard is active near your location, but no official
+                    warning level has been confirmed. Check the source instructions now
+                    and follow official advice from the issuing authority.
+
           # Advice active
           - conditions:
               - condition: state

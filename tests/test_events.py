@@ -370,6 +370,45 @@ class TestIncidentIDTracking:
         await coordinator._async_update_data()
         assert coordinator._first_refresh is False
 
+    async def test_new_incident_event_carries_hazard_severity(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        sample_api_response_single: dict[str, Any],
+        event_listener: Callable[[], tuple[list[Any], Callable[[Any], None]]],
+    ) -> None:
+        """New-incident events expose raw hazard severity separately from the AWS tier.
+
+        Issue #145: an untiered extreme hazard must not look like an empty field.
+        """
+        emergency = sample_api_response_single["emergencies"][0]
+        emergency["alertLevelInfoPrepared"] = {"level": "extreme", "text": ""}
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=sample_api_response_single
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        await coordinator._async_update_data()
+        assert len(coordinator._seen_incident_ids) == 1
+
+        extra = dict(emergency)
+        extra["id"] = "untiered-extreme-2"
+        sample_api_response_single["emergencies"].append(extra)
+        events, listener = event_listener()
+        hass.bus.async_listen("abc_emergency_new_incident", listener)
+        await coordinator._async_update_data()
+        await hass.async_block_till_done()
+
+        assert len(events) == 1
+        assert events[0].data["hazard_severity"] == "extreme"
+        assert events[0].data["alert_level"] == ""
+
 
 class TestNewIncidentDetection:
     """Test new incident detection logic (Issue #39)."""

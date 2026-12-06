@@ -661,6 +661,71 @@ automation:
 
 ---
 
+## Severe Hazard With No Official Tier
+
+Raw hazard severity can be `extreme` while no Australian Warning System tier is confirmed. This automation is high priority, gives source instructions, and makes no official-tier claim. It never says "Emergency Warning" and is not an all-clear.
+
+It uses one template trigger that becomes true only when hazard severity is `extreme`, `active_alert` is ON, both `emergency_warning` and `watch_and_act` are OFF, and at least one nearby incident has `extreme` hazard severity with no `official_warning_tier`. An extreme incident that carries an official tier, such as Advice, never fires it: that incident already has a confirmed warning level. That covers a new untiered extreme hazard and the withdrawal of an official Emergency Warning or Watch and Act while the hazard stays `extreme`. If the withdrawal and the hazard change arrive in the same poll, the template changes from false to true once, so one state change sends exactly one message.
+
+The message names the nearest incident (the list is sorted nearest first) in the `incidents` attribute of the Nearby Incidents sensor (`nearby_incidents`) that has `extreme` hazard severity and no official warning tier. An incident with an official tier, such as Advice, is never named here. If no incident qualifies, the message describes the hazard without a name.
+
+```yaml
+automation:
+  - id: abc_emergency_untiered_extreme
+    alias: "ABC Emergency - Severe Hazard, No Official Tier"
+    description: "Urgent notice for an extreme hazard with no confirmed AWS tier"
+    trigger:
+      # One trigger: true only while a nearby incident is extreme with no official tier.
+      # An extreme incident with an official tier (such as Advice) does not count.
+      # Arrival and tier withdrawal in the same poll fire it once, not twice.
+      - platform: template
+        value_template: >-
+          {{ is_state('sensor.abc_emergency_home_highest_hazard_severity', 'extreme')
+             and is_state('binary_sensor.abc_emergency_home_active_alert', 'on')
+             and is_state('binary_sensor.abc_emergency_home_emergency_warning', 'off')
+             and is_state('binary_sensor.abc_emergency_home_watch_and_act', 'off')
+             and (state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') or [])
+                 | selectattr('hazard_severity', 'eq', 'extreme')
+                 | rejectattr('official_warning_tier') | list | count > 0 }}
+    condition:
+      - condition: state
+        entity_id: sensor.abc_emergency_home_highest_hazard_severity
+        state: "extreme"
+      - condition: state
+        entity_id: binary_sensor.abc_emergency_home_active_alert
+        state: "on"
+      - condition: state
+        entity_id: binary_sensor.abc_emergency_home_emergency_warning
+        state: "off"
+      - condition: state
+        entity_id: binary_sensor.abc_emergency_home_watch_and_act
+        state: "off"
+      - condition: template
+        value_template: >-
+          {{ (state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') or [])
+             | selectattr('hazard_severity', 'eq', 'extreme')
+             | rejectattr('official_warning_tier') | list | count > 0 }}
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: "Extreme hazard nearby - check source"
+          message: >
+            {% set extreme = (state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') or [])
+               | selectattr('hazard_severity', 'eq', 'extreme')
+               | rejectattr('official_warning_tier') | list %}
+            An extreme hazard is reported near your location, but no official warning level
+            is confirmed. Check the source instructions now{% if extreme %}:
+            {{ extreme[0].headline }}{% if extreme[0].distance_km is not none %}
+            ({{ extreme[0].distance_km | round(1) }} km away){% endif %}{% endif %}.
+            Follow the issuing authority's advice.
+          data:
+            priority: high
+            ttl: 0
+            channel: emergency
+```
+
+---
+
 ## Containment-Based Automations
 
 When you're not just *near* an emergency, but actually **inside** the warning zone, that's a fundamentally different situation requiring different responses. The integration detects when your location is inside emergency polygon boundaries.
@@ -744,9 +809,10 @@ automation:
     action:
       - service: notify.mobile_app_your_phone
         data:
-          title: "Left Emergency Zone"
+          title: "Left monitored polygon - not an all-clear"
           message: >
-            You have left: {{ trigger.event.data.headline }}
+            You have left: {{ trigger.event.data.headline }}.
+            Other incidents may still be active. Check the source instructions.
 ```
 
 ### Filter Entered Events by Alert Level
@@ -949,8 +1015,8 @@ automation:
             sequence:
               - service: notify.mobile_app_your_phone
                 data:
-                  title: "Left Emergency Zone"
-                  message: "You have left {{ trigger.event.data.headline }}"
+                  title: "Left monitored polygon - not an all-clear"
+                  message: "You have left {{ trigger.event.data.headline }}. Other incidents may still be active."
           - conditions:
               - condition: trigger
                 id: severity_changed
@@ -1161,6 +1227,7 @@ All events include the following data fields:
 | `event_icon` | string | Icon identifier for the incident type |
 | `alert_level` | string | `"Emergency Warning"`, `"Watch and Act"`, `"Advice"`, or `"Information"` |
 | `alert_text` | string | Alert level display text |
+| `hazard_severity` | string \| null | Raw hazard severity (e.g. `"extreme"`). May be set while no AWS tier is confirmed; not an all-clear |
 | `latitude` | float | Incident latitude |
 | `longitude` | float | Incident longitude |
 | `distance_km` | float \| null | Distance from monitored location (zone/person mode only) |

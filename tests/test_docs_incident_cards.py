@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from unittest.mock import MagicMock
 
+import yaml
+from homeassistant.util import slugify
 from jinja2 import Environment
+
+from custom_components.abcemergency.const import (
+    CONF_INSTANCE_TYPE,
+    CONF_ZONE_NAME,
+    INSTANCE_TYPE_ZONE,
+)
+from custom_components.abcemergency.sensor import (
+    LOCATION_SENSOR_DESCRIPTIONS,
+    ABCEmergencySensor,
+)
 
 DOCS = Path(__file__).parents[1] / "docs"
 
@@ -54,3 +68,487 @@ def test_containment_card_renders_no_link_fallback_without_warning_url() -> None
     assert "No official link available" in rendered
     assert "Open ABC warning" not in rendered
     assert "**Issued by:** NSW RFS" in rendered
+
+
+def test_scripts_default_branch_is_only_reached_without_untiered_extreme() -> None:
+    """The 'No active emergencies' fallback must sit after an untiered-extreme guard.
+
+    The default announces 'No active emergencies'. For an untiered extreme
+    hazard that line must never be reached, so the guard branch must come
+    first and must match active_alert ON with hazard severity 'extreme'.
+    """
+    text = (DOCS / "scripts.md").read_text()
+    default_index = text.index("# No active alerts")
+    guard_index = text.index("Untiered extreme hazard")
+    assert guard_index < default_index
+    guard_block = text[guard_index:default_index]
+    assert "binary_sensor.abc_emergency_home_active_alert" in guard_block
+    assert '"extreme"' in guard_block
+    assert "Emergency Warning" not in guard_block
+    assert "all clear" not in guard_block.lower()
+
+
+def _automation_section(heading: str) -> str:
+    """Return the markdown body of one automations.md section."""
+    text = (DOCS / "automations.md").read_text()
+    return text.split(heading, 1)[1].split("\n## ", 1)[0]
+
+
+def _yaml_blocks(section: str) -> str:
+    """Return the concatenated YAML code blocks of a section (what users copy)."""
+    return "\n".join(part.split("```", 1)[0] for part in section.split("```yaml")[1:])
+
+
+def test_automations_untiered_extreme_automation_has_no_emergency_warning_wording() -> None:
+    """The untiered extreme automation gives source instructions, not an official tier."""
+    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    assert "highest_hazard_severity" in yaml_text
+    assert '"extreme"' in yaml_text
+    assert "priority: high" in yaml_text
+    assert "Emergency Warning" not in yaml_text
+    assert "all clear" not in yaml_text.lower()
+
+
+def test_automations_exit_zone_does_not_imply_all_clear() -> None:
+    """Leaving a polygon is not an all-clear; the exit automation must say so."""
+    yaml_text = _yaml_blocks(_automation_section("## Entered/Exited Polygon Events"))
+    assert "Left Emergency Zone" not in yaml_text
+    assert "all clear" not in yaml_text.lower()
+
+
+def test_entities_documents_highest_hazard_severity_untiered_extreme() -> None:
+    """entities.md documents the hazard severity sensor and the untiered extreme case."""
+    text = (DOCS / "entities.md").read_text()
+    assert "highest_hazard_severity" in text
+    assert "untiered" in text.lower() or "no official tier" in text.lower()
+    active_alert = text.split("### active_alert", 1)[1].split("### emergency_warning", 1)[0]
+    assert "untiered" in active_alert.lower() or "no official tier" in active_alert.lower()
+
+
+def test_entities_untiered_extreme_keeps_tier_binary_sensors_off() -> None:
+    """entities.md must say an untiered extreme leaves emergency_warning OFF.
+
+    Pins the hazard-sensor contract sentence, the emergency_warning description
+    and the hierarchy table row, so rewording any of them to claim
+    emergency_warning turns ON for an untiered extreme fails.
+    """
+    text = (DOCS / "entities.md").read_text()
+    hazard = text.split("#### highest_hazard_severity", 1)[1].split("\n#### ", 1)[0]
+    assert (
+        "`active_alert` stays ON and `emergency_warning`, `watch_and_act` and `advice` stay OFF"
+        in hazard
+    )
+    emergency = text.split("\n### emergency_warning\n", 1)[1].split("\n### ", 1)[0]
+    assert "An untiered extreme hazard does not turn this ON" in emergency
+    rows = [line for line in text.splitlines() if line.startswith("| Untiered extreme hazard")]
+    assert len(rows) == 1
+    cells = [cell.strip() for cell in rows[0].strip("|").split("|")]
+    assert cells[1:] == ["OFF", "OFF", "OFF", "ON"]
+
+
+def test_entities_minor_is_not_listed_as_confirmed_tier() -> None:
+    """warning_levels.py sets alert_level 'minor' with no official tier: hazard only."""
+    text = (DOCS / "entities.md").read_text()
+    tier_lines = [
+        line for line in text.splitlines() if "Confirmed Australian Warning System tier" in line
+    ]
+    assert len(tier_lines) >= 2
+    for line in tier_lines:
+        confirmed = line.split("tier (", 1)[1].split(")", 1)[0]
+        assert "minor" not in confirmed
+        assert "hazard only" in line.lower()
+
+
+def test_entities_alert_level_does_not_list_extreme_as_tier() -> None:
+    """Alert-level text must not present 'extreme' as an AWS tier in the incident list."""
+    text = (DOCS / "entities.md").read_text()
+    assert "alert_level` (string): Warning level (extreme, severe, moderate, minor)" not in text
+
+
+_HAZARD_SENSOR = "sensor.abc_emergency_home_highest_hazard_severity"
+_FORBIDDEN_UNTIERED_PHRASES = ("no active emergencies", "no danger", "all clear", "all-clear")
+
+
+def _assert_urgent_untiered_message(message: str) -> None:
+    """Untiered extreme wording must be urgent and must never imply safety."""
+    assert "Check the source instructions" in message
+    lowered = message.lower()
+    for phrase in _FORBIDDEN_UNTIERED_PHRASES:
+        assert phrase not in lowered, phrase
+    assert "Emergency Warning" not in message
+
+
+def _briefing_branches() -> list[dict[str, object]]:
+    """Return the parsed choose branches of the documented briefing script."""
+    text = (DOCS / "scripts.md").read_text()
+    section = text.split("## Emergency Briefing Script", 1)[1].split("\n## ", 1)[0]
+    parsed = yaml.safe_load(_yaml_blocks(section))
+    sequence = parsed["script"]["emergency_briefing"]["sequence"]
+    branches: list[dict[str, object]] = sequence[0]["choose"]
+    return branches
+
+
+def _condition_entities(branch: dict[str, object]) -> list[str]:
+    """Return the entity ids referenced by a branch's conditions."""
+    conditions = branch["conditions"]
+    assert isinstance(conditions, list)
+    return [str(condition["entity_id"]) for condition in conditions if "entity_id" in condition]
+
+
+def _branch_message(branch: dict[str, object]) -> str:
+    """Return the spoken message of a branch."""
+    sequence = branch["sequence"]
+    assert isinstance(sequence, list)
+    return str(sequence[0]["data"]["message"])
+
+
+def test_scripts_untiered_extreme_guard_reads_hazard_sensor_with_urgent_wording() -> None:
+    """The guard reads the hazard severity sensor and speaks urgent source instructions."""
+    guards = [
+        branch
+        for branch in _briefing_branches()
+        if any(
+            condition.get("state") == "extreme"
+            for condition in branch["conditions"]  # type: ignore[union-attr]
+        )
+    ]
+    assert len(guards) == 1
+    guard = guards[0]
+    extreme_conditions = [
+        condition
+        for condition in guard["conditions"]  # type: ignore[union-attr]
+        if condition.get("state") == "extreme"
+    ]
+    assert [condition["entity_id"] for condition in extreme_conditions] == [_HAZARD_SENSOR]
+    assert "binary_sensor.abc_emergency_home_active_alert" in _condition_entities(guard)
+    _assert_urgent_untiered_message(_branch_message(guard))
+
+
+def test_scripts_untiered_extreme_guard_runs_before_advice_branch() -> None:
+    """Advice plus untiered extreme must not announce 'Stay informed'."""
+    branches = _briefing_branches()
+    guard_index = next(
+        index
+        for index, branch in enumerate(branches)
+        if _HAZARD_SENSOR in _condition_entities(branch)
+    )
+    advice_index = next(
+        index
+        for index, branch in enumerate(branches)
+        if "binary_sensor.abc_emergency_home_advice" in _condition_entities(branch)
+    )
+    assert guard_index < advice_index
+
+
+def test_scripts_cite_issue_171_not_175() -> None:
+    """The in-file issue reference must point at the existing issue #171."""
+    text = (DOCS / "scripts.md").read_text()
+    assert "#175" not in text
+    assert "#171" in text
+
+
+def test_automations_untiered_extreme_reads_hazard_sensor_with_urgent_wording() -> None:
+    """The untiered automation triggers on the hazard sensor and gives source instructions."""
+    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    automation = yaml.safe_load(yaml_text)["automation"][0]
+    assert [trigger["platform"] for trigger in automation["trigger"]] == ["template"]
+    assert [
+        (condition["entity_id"], condition["state"])
+        for condition in automation["condition"]
+        if condition["condition"] == "state"
+    ] == [
+        (_HAZARD_SENSOR, "extreme"),
+        ("binary_sensor.abc_emergency_home_active_alert", "on"),
+        ("binary_sensor.abc_emergency_home_emergency_warning", "off"),
+        ("binary_sensor.abc_emergency_home_watch_and_act", "off"),
+    ]
+    message = automation["action"][0]["data"]["message"]
+    title = automation["action"][0]["data"]["title"]
+    _assert_urgent_untiered_message(message)
+    for phrase in _FORBIDDEN_UNTIERED_PHRASES:
+        assert phrase not in title.lower(), phrase
+
+
+def _nearby_incidents_entity_id() -> str:
+    """Return the entity id HA generates for the Home zone nearby-incidents sensor.
+
+    Built from the code, not a stub: the device name from entity.py, the
+    translated name of the sensor.py description keyed 'incidents_nearby',
+    and HA's has_entity_name slug rule.
+    """
+    description = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "incidents_nearby")
+    entry = MagicMock()
+    entry.entry_id = "entry"
+    entry.title = "Home"
+    entry.data = {CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE, CONF_ZONE_NAME: "Home"}
+    sensor = ABCEmergencySensor(MagicMock(), entry, description)
+    assert sensor.has_entity_name
+    device_name = sensor.device_info["name"] if sensor.device_info else ""
+    translations = json.loads(
+        (
+            Path(__file__).parents[1] / "custom_components/abcemergency/translations/en.json"
+        ).read_text()
+    )
+    entity_name = translations["entity"]["sensor"][str(description.translation_key)]["name"]
+    return f"sensor.{slugify(f'{device_name} {entity_name}')}"
+
+
+def test_automations_untiered_message_reads_real_nearby_incidents_entity() -> None:
+    """The documented entity id must be the one HA actually creates."""
+    entity_id = _nearby_incidents_entity_id()
+    assert entity_id == "sensor.abc_emergency_home_nearby_incidents"
+    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    assert f"state_attr('{entity_id}', 'incidents')" in yaml_text
+    assert "_incidents_nearby'" not in yaml_text
+
+
+def _render_untiered_message(incidents: list[dict[str, object]] | None) -> str:
+    """Render the untiered automation message with a stub incidents_nearby list."""
+    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    automation = yaml.safe_load(yaml_text)["automation"][0]
+    template = automation["action"][0]["data"]["message"]
+    env = Environment(autoescape=False)
+
+    def state_attr(entity_id: str, name: str) -> object:
+        if entity_id == _nearby_incidents_entity_id() and name == "incidents":
+            return incidents
+        return "Nearest Wrong Incident"
+
+    return str(env.from_string(template).render(state_attr=state_attr, states=lambda _e: "1"))
+
+
+def test_automations_untiered_message_names_the_extreme_incident() -> None:
+    """The message names the incident carrying the extreme hazard, not nearest_incident."""
+    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    assert "nearest_incident" not in yaml_text
+    rendered = _render_untiered_message(
+        [
+            {"headline": "Small Grass Fire", "hazard_severity": "minor", "distance_km": 2.0},
+            {"headline": "Milsons Gully", "hazard_severity": "extreme", "distance_km": 12.4},
+        ]
+    )
+    assert "Milsons Gully" in rendered
+    assert "12.4 km" in rendered
+    assert "Small Grass Fire" not in rendered
+    assert "Nearest Wrong Incident" not in rendered
+    _assert_urgent_untiered_message(rendered)
+
+
+def test_automations_untiered_message_without_named_incident() -> None:
+    """With no extreme incident in the list, the hazard is described without a name."""
+    for incidents in (None, [], [{"headline": "Other", "hazard_severity": "severe"}]):
+        rendered = _render_untiered_message(incidents)
+        assert "Other" not in rendered
+        assert "None" not in rendered
+        assert "km away" not in rendered
+        _assert_urgent_untiered_message(rendered)
+
+
+def _entities_sensor_sections() -> tuple[str, str]:
+    """Return the all-modes and zone/person-only sensor sections of entities.md."""
+    text = (DOCS / "entities.md").read_text()
+    sensors = text.split("### All Instance Types", 1)[1].split("### Alert-Level Count Sensors", 1)[
+        0
+    ]
+    all_modes, zone_only = sensors.split("### Zone/Person Mode Only", 1)
+    return all_modes, zone_only
+
+
+def test_entities_hazard_severity_sensor_is_documented_for_all_modes() -> None:
+    """sensor.py creates highest_hazard_severity for every mode, including State mode."""
+    all_modes, zone_only = _entities_sensor_sections()
+    assert "#### highest_hazard_severity" in all_modes
+    assert "#### highest_hazard_severity" not in zone_only
+    section = all_modes.split("#### highest_hazard_severity", 1)[1].split("\n#### ", 1)[0]
+    assert "`unclassified`" in section
+
+
+def test_entities_alert_level_none_does_not_claim_no_alerts() -> None:
+    """highest_alert_level 'none' can coexist with an untiered extreme hazard."""
+    all_modes, _ = _entities_sensor_sections()
+    section = all_modes.split("#### highest_alert_level", 1)[1].split("\n#### ", 1)[0]
+    none_row = next(line for line in section.splitlines() if line.startswith("| `none`"))
+    lowered = none_row.lower()
+    assert "no active alerts" not in lowered
+    assert "no warnings currently active" not in lowered
+    assert "all clear" not in lowered
+    assert "highest_hazard_severity" in none_row
+
+
+def test_automations_untiered_message_skips_extreme_incident_with_official_tier() -> None:
+    """A nearer Advice-tier extreme incident must not be named as untiered."""
+    rendered = _render_untiered_message(
+        [
+            {
+                "headline": "Nearer Advice Fire",
+                "hazard_severity": "extreme",
+                "official_warning_tier": "Advice",
+                "distance_km": 3.0,
+            },
+            {
+                "headline": "Farther Untiered Fire",
+                "hazard_severity": "extreme",
+                "official_warning_tier": None,
+                "distance_km": 18.5,
+            },
+        ]
+    )
+    assert "Farther Untiered Fire" in rendered
+    assert "18.5 km" in rendered
+    assert "Nearer Advice Fire" not in rendered
+    _assert_urgent_untiered_message(rendered)
+
+
+def _untiered_trigger_template() -> str:
+    """Return the single template trigger of the untiered automation."""
+    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    automation = yaml.safe_load(yaml_text)["automation"][0]
+    triggers = automation["trigger"]
+    assert len(triggers) == 1
+    assert triggers[0]["platform"] == "template"
+    return str(triggers[0]["value_template"])
+
+
+_UNTIERED_EXTREME = [
+    {"headline": "Untiered Fire", "hazard_severity": "extreme", "official_warning_tier": None}
+]
+_ADVICE_EXTREME = [
+    {"headline": "Advice Fire", "hazard_severity": "extreme", "official_warning_tier": "Advice"}
+]
+
+
+def _render_bool(
+    template_text: str, states: dict[str, str], incidents: list[dict[str, object]] | None
+) -> bool:
+    """Render a boolean template against stub entity states and a nearby incidents list."""
+
+    def state_attr(entity_id: str, name: str) -> object:
+        if entity_id == _nearby_incidents_entity_id() and name == "incidents":
+            return incidents
+        return None
+
+    rendered = (
+        Environment(autoescape=False)
+        .from_string(template_text)
+        .render(is_state=lambda e, s: states.get(e) == s, state_attr=state_attr)
+    )
+    return rendered.strip() == "True"
+
+
+def _trigger_rising_edges(
+    steps: list[dict[str, str]],
+    incidents: list[dict[str, object]] | None = None,
+) -> int:
+    """Count false -> true transitions of the trigger over successive state changes."""
+    template = _untiered_trigger_template()
+    nearby = _UNTIERED_EXTREME if incidents is None else incidents
+    states: dict[str, str] = dict(steps[0])
+    previous = _render_bool(template, states, nearby)
+    edges = 0
+    for change in steps[1:]:
+        states.update(change)
+        current = _render_bool(template, states, nearby)
+        if current and not previous:
+            edges += 1
+        previous = current
+    return edges
+
+
+_ACTIVE = "binary_sensor.abc_emergency_home_active_alert"
+_EMERGENCY = "binary_sensor.abc_emergency_home_emergency_warning"
+_WATCH = "binary_sensor.abc_emergency_home_watch_and_act"
+
+
+def test_automations_untiered_one_message_when_withdrawal_and_extreme_share_a_poll() -> None:
+    """Watch and Act off plus hazard extreme in one poll fires once, in either order."""
+    start = {_HAZARD_SENSOR: "severe", _ACTIVE: "on", _EMERGENCY: "off", _WATCH: "on"}
+    hazard_first = [start, {_HAZARD_SENSOR: "extreme"}, {_WATCH: "off"}]
+    withdrawal_first = [start, {_WATCH: "off"}, {_HAZARD_SENSOR: "extreme"}]
+    assert _trigger_rising_edges(hazard_first) == 1
+    assert _trigger_rising_edges(withdrawal_first) == 1
+
+
+def test_automations_untiered_fires_on_arrival_and_on_withdrawal() -> None:
+    """The single trigger still covers untiered arrival and tier withdrawal."""
+    quiet = {_HAZARD_SENSOR: "severe", _ACTIVE: "on", _EMERGENCY: "off", _WATCH: "off"}
+    assert _trigger_rising_edges([quiet, {_HAZARD_SENSOR: "extreme"}]) == 1
+    tiered = {_HAZARD_SENSOR: "extreme", _ACTIVE: "on", _EMERGENCY: "on", _WATCH: "on"}
+    assert _trigger_rising_edges([tiered, {_EMERGENCY: "off", _WATCH: "off"}]) == 1
+    assert _trigger_rising_edges([tiered, {_EMERGENCY: "off"}]) == 0
+    assert _trigger_rising_edges([quiet, {_ACTIVE: "off"}, {_HAZARD_SENSOR: "extreme"}]) == 0
+
+
+def test_automations_untiered_lone_advice_extreme_does_not_fire() -> None:
+    """A lone extreme incident with an official Advice tier is not untiered.
+
+    The advice sensor is ON, so 'no official warning level' would be false:
+    neither the trigger nor the conditions may let the untiered message fire.
+    """
+    quiet = {_HAZARD_SENSOR: "severe", _ACTIVE: "on", _EMERGENCY: "off", _WATCH: "off"}
+    assert _trigger_rising_edges([quiet, {_HAZARD_SENSOR: "extreme"}], _ADVICE_EXTREME) == 0
+    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    automation = yaml.safe_load(yaml_text)["automation"][0]
+    templates = [
+        str(condition["value_template"])
+        for condition in automation["condition"]
+        if condition["condition"] == "template"
+    ]
+    assert templates
+    states = {_HAZARD_SENSOR: "extreme", _ACTIVE: "on", _EMERGENCY: "off", _WATCH: "off"}
+    assert not all(_render_bool(t, states, _ADVICE_EXTREME) for t in templates)
+    assert all(_render_bool(t, states, _UNTIERED_EXTREME) for t in templates)
+
+
+def test_automations_untiered_message_rounds_distance() -> None:
+    """distance_km is spoken to one decimal place, not as a raw float."""
+    rendered = _render_untiered_message(
+        [
+            {
+                "headline": "Untiered Fire",
+                "hazard_severity": "extreme",
+                "official_warning_tier": None,
+                "distance_km": 7.698284524416595,
+            }
+        ]
+    )
+    assert "(7.7 km away)" in rendered
+    assert "7.698" not in rendered
+
+
+def _first_matching_briefing_branch(
+    states: dict[str, str], incidents: list[dict[str, object]] | None
+) -> int | None:
+    """Return the index of the first briefing branch whose conditions all hold."""
+    for index, branch in enumerate(_briefing_branches()):
+        conditions = branch["conditions"]
+        assert isinstance(conditions, list)
+        matched = True
+        for condition in conditions:
+            if condition["condition"] == "state":
+                matched = states.get(condition["entity_id"]) == condition["state"]
+            else:
+                assert condition["condition"] == "template"
+                matched = _render_bool(str(condition["value_template"]), states, incidents)
+            if not matched:
+                break
+        if matched:
+            return index
+    return None
+
+
+def test_scripts_lone_advice_extreme_keeps_advice_announcement() -> None:
+    """An official Advice incident with extreme hazard keeps its Advice announcement."""
+    states = {
+        _HAZARD_SENSOR: "extreme",
+        _ACTIVE: "on",
+        _EMERGENCY: "off",
+        _WATCH: "off",
+        "binary_sensor.abc_emergency_home_advice": "on",
+    }
+    branches = _briefing_branches()
+    chosen = _first_matching_briefing_branch(states, _ADVICE_EXTREME)
+    assert chosen is not None
+    assert "Emergency Advice in effect" in _branch_message(branches[chosen])
+    untiered = _first_matching_briefing_branch(states, _UNTIERED_EXTREME)
+    assert untiered is not None
+    _assert_urgent_untiered_message(_branch_message(branches[untiered]))

@@ -95,7 +95,7 @@ geo_location_sources:
 
 Each incident in the `incidents` list contains:
 - `headline` (string): Incident location description
-- `alert_level` (string): Warning level (extreme, severe, moderate, minor)
+- `alert_level` (string): Confirmed Australian Warning System tier (`extreme`, `severe`, `moderate`, or empty). `minor` is hazard only: it is set when the hazard severity is `minor` and no official tier is confirmed. Can be empty while `hazard_severity` is `extreme`; see `highest_hazard_severity`
 - `event_type` (string): Type of incident (Bushfire, Flood, Storm, etc.)
 - `distance_km` (float\|null): Distance from monitored location in km
 - `direction` (string\|null): Compass direction (N, NE, E, etc.)
@@ -148,9 +148,22 @@ incidents:
 | `Emergency` | Emergency Warning (Red) | Highest level - immediate danger |
 | `Watch and Act` | Watch and Act (Orange) | Heightened threat - prepare to act |
 | `Advice` | Advice (Yellow) | Incident occurring - stay informed |
-| `none` | No active alerts | No warnings currently active |
+| `none` | No official tier | No Advice, Watch and Act or Emergency Warning tier is confirmed. This is not an all-clear: an untiered hazard can still be active, so check `highest_hazard_severity` (for example `extreme`) and `active_alert` |
 
 **Example state:** `Watch and Act`
+
+---
+
+#### highest_hazard_severity
+
+| Property | Value |
+|----------|-------|
+| **Entity ID** | `sensor.abc_emergency_*_highest_hazard_severity` |
+| **State** | Highest raw hazard severity (`extreme`, `severe`, `moderate`, `minor`), `unclassified` (incidents present but none has a recognised severity), or `unknown` (no incidents) |
+
+**Description:** Available for all instance types (State, Zone and Person modes). The highest raw hazard severity across incidents in the monitored area. It is independent of the Australian Warning System tier. An incident can be `extreme` while no official tier is confirmed (the untiered extreme case).
+
+**Untiered extreme:** When this sensor is `extreme` but no official tier is confirmed, `active_alert` stays ON and `emergency_warning`, `watch_and_act` and `advice` stay OFF. Treat it as an urgent hazard: check the source instructions and follow the issuing authority. It is never an all-clear.
 
 ---
 
@@ -262,7 +275,7 @@ These sensors are only created for Zone and Person mode instances (not State mod
 
 Each incident in the `incidents` list contains:
 - `headline` (string): Incident location description
-- `alert_level` (string): Warning level (extreme, severe, moderate, minor)
+- `alert_level` (string): Confirmed Australian Warning System tier (`extreme`, `severe`, `moderate`, or empty). `minor` is hazard only: it is set when the hazard severity is `minor` and no official tier is confirmed. Can be empty while `hazard_severity` is `extreme`; see `highest_hazard_severity`
 - `event_type` (string): Type of incident (Bushfire, Flood, Storm, etc.)
 - `distance_km` (float): Distance from monitored location in km
 - `direction` (string): Compass direction (N, NE, E, etc.)
@@ -335,7 +348,7 @@ These sensors count incidents by Australian Warning System alert level. Availabl
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of incidents at Emergency Warning (red/extreme) level - the highest alert level indicating immediate danger.
+**Description:** Count of incidents with an official Emergency Warning (red) tier - the highest confirmed alert level indicating immediate danger. Incidents with raw `extreme` hazard severity but no official tier are not counted here; see `highest_hazard_severity`.
 
 **Example state:** `2`
 
@@ -423,7 +436,7 @@ Binary sensors are created for all instance types and are ideal for automations.
 | **Device Class** | `safety` |
 | **On when** | Any incident is active |
 
-**Description:** Indicates whether there are any active emergency incidents in your monitored area.
+**Description:** Indicates whether there are any active emergency incidents in your monitored area. It stays ON for an untiered extreme hazard (raw severity `extreme`, no official tier), so it is never a safe "no emergencies" signal.
 
 **Behavior by mode:**
 - **State mode:** On when `incidents_total > 0`
@@ -439,7 +452,7 @@ Binary sensors are created for all instance types and are ideal for automations.
 | **Device Class** | `safety` |
 | **On when** | Emergency Warning (red) level active |
 
-**Description:** Indicates the highest alert level - Emergency Warning. This means you may be in danger and should act immediately.
+**Description:** Indicates an official Emergency Warning (red) tier. This means you may be in danger and should act immediately. An untiered extreme hazard does not turn this ON; check `highest_hazard_severity` and `active_alert` as well.
 
 **Attributes (when on):**
 
@@ -504,6 +517,7 @@ emergency_warning: ON → watch_and_act: ON → advice: ON → active_alert: ON
 | Advice level | OFF | OFF | ON | ON |
 | Watch and Act | OFF | ON | ON | ON |
 | Emergency Warning | ON | ON | ON | ON |
+| Untiered extreme hazard (no official tier) | OFF | OFF | OFF | ON |
 
 ---
 
@@ -579,7 +593,7 @@ incidents:
 | **Device Class** | `safety` |
 | **On when** | Inside an Emergency Warning (red/extreme) polygon |
 
-**Description:** Indicates you are inside the highest warning level zone - Emergency Warning. This means you may be in immediate danger and should act now.
+**Description:** Indicates you are inside an official Emergency Warning zone. This means you may be in immediate danger and should act now. An untiered extreme hazard does not set this ON; check the source instructions.
 
 **Attributes:**
 

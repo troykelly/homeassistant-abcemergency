@@ -79,7 +79,8 @@
       "name_required": "Please enter a zone name",
       "person_required": "Please select a person entity",
       "no_locality_results": "No suburb or postcode matched. Try another name or enter the location on the map.",
-      "locality_timeout": "The locality search timed out. Try again or enter the location on the map."
+      "locality_timeout": "The locality search timed out. Try again or enter the location on the map.",
+      "unsupported_location": "The selected point is outside the ABC Emergency coverage area (Australia). Move the pin to a location within an Australian state or territory."
     },
     "abort": {
       "already_configured": "This configuration is already set up"

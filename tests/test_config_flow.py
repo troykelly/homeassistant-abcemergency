@@ -947,6 +947,69 @@ class TestConfigFlowZoneLocality:
         assert result["data"][CONF_LATITUDE] == -37.81
         assert result["data"][CONF_LONGITUDE] == 144.99
 
+    async def test_locality_map_point_outside_coverage_is_rejected(
+        self,
+        hass: HomeAssistant,
+        mock_api_client: AsyncMock,
+        mock_setup_entry: AsyncMock,
+    ) -> None:
+        """A locality map point outside Australia re-shows the map and creates no entry."""
+        hass.config.latitude = -33.8688
+        hass.config.longitude = 151.2093
+        mock_api_client.return_value.async_search_localities = AsyncMock(
+            return_value=[RICHMOND_NSW, RICHMOND_VIC]
+        )
+        flow_id = await self._reach_zone_name(hass)
+        await hass.config_entries.flow.async_configure(
+            flow_id,
+            {
+                CONF_ZONE_NAME: "Work",
+                "location": {"latitude": -33.8688, "longitude": 151.2093},
+                "locality_query": "Richmond",
+            },
+        )
+        result = await hass.config_entries.flow.async_configure(flow_id, {"locality": "1"})
+        assert result["step_id"] == "zone_locality_map"
+
+        result = await hass.config_entries.flow.async_configure(
+            flow_id,
+            {"location": {"latitude": 51.5074, "longitude": -0.1278}},
+        )
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "zone_locality_map"
+        assert result["errors"] == {"base": "unsupported_location"}
+        mock_setup_entry.assert_not_called()
+
+    async def test_locality_map_point_inside_coverage_reaches_radius(
+        self,
+        hass: HomeAssistant,
+        mock_api_client: AsyncMock,
+    ) -> None:
+        """A locality map point inside Australia still proceeds to zone_radius."""
+        hass.config.latitude = -33.8688
+        hass.config.longitude = 151.2093
+        mock_api_client.return_value.async_search_localities = AsyncMock(
+            return_value=[RICHMOND_NSW, RICHMOND_VIC]
+        )
+        flow_id = await self._reach_zone_name(hass)
+        await hass.config_entries.flow.async_configure(
+            flow_id,
+            {
+                CONF_ZONE_NAME: "Work",
+                "location": {"latitude": -33.8688, "longitude": 151.2093},
+                "locality_query": "Richmond",
+            },
+        )
+        await hass.config_entries.flow.async_configure(flow_id, {"locality": "1"})
+
+        result = await hass.config_entries.flow.async_configure(
+            flow_id,
+            {"location": {"latitude": -37.81, "longitude": 144.99}},
+        )
+
+        assert result["step_id"] == "zone_radius"
+
     async def test_no_locality_results_shows_error(
         self,
         hass: HomeAssistant,

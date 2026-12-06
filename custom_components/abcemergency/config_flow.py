@@ -71,6 +71,7 @@ from .const import (
     STATES,
 )
 from .exceptions import ABCEmergencyAPIError, ABCEmergencyConnectionError
+from .helpers import get_state_from_coordinates
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -300,13 +301,26 @@ class ABCEmergencyConfigFlow(ConfigFlow, domain=DOMAIN):
         user_input: dict[str, Any] | None = None,
     ) -> ConfigFlowResult:
         """Preview the selected locality point on the map; the user may adjust it."""
+        errors: dict[str, str] = {}
+        locality = self._selected_locality
+
         if user_input is not None:
             location = user_input["location"]
-            self._data[CONF_LATITUDE] = location["latitude"]
-            self._data[CONF_LONGITUDE] = location["longitude"]
-            return await self.async_step_zone_radius()
+            latitude = float(location["latitude"])
+            longitude = float(location["longitude"])
+            # Reject points outside supported coverage before creating the entry
+            if get_state_from_coordinates(latitude, longitude) is not None:
+                self._data[CONF_LATITUDE] = latitude
+                self._data[CONF_LONGITUDE] = longitude
+                return await self.async_step_zone_radius()
+            errors["base"] = "unsupported_location"
+            default_point: dict[str, float] = {"latitude": latitude, "longitude": longitude}
+        elif locality is not None:
+            default_point = {
+                "latitude": locality["latitude"],
+                "longitude": locality["longitude"],
+            }
 
-        locality = self._selected_locality
         if locality is None:  # pragma: no cover - set by async_step_zone_locality
             return await self.async_step_zone_locality()
 
@@ -316,10 +330,7 @@ class ABCEmergencyConfigFlow(ConfigFlow, domain=DOMAIN):
                 {
                     vol.Required(
                         "location",
-                        default={
-                            "latitude": locality["latitude"],
-                            "longitude": locality["longitude"],
-                        },
+                        default=default_point,
                     ): LocationSelector(
                         LocationSelectorConfig(radius=False, icon="mdi:map-marker")
                     ),
@@ -330,6 +341,7 @@ class ABCEmergencyConfigFlow(ConfigFlow, domain=DOMAIN):
                     f"{locality['suburb']}, {locality['state'].upper()} {locality['postcode']}"
                 ),
             },
+            errors=errors,
         )
 
     async def async_step_zone_radius(

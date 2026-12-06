@@ -1182,8 +1182,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if self._instance_type == INSTANCE_TYPE_STATE:
             return
 
-        # Build map of current incidents for lookup
+        # Build map of current incidents for lookup. Containing incidents are
+        # included even when their centroid is outside every radius (issue #127);
+        # data.incidents (nearby) is left untouched so counts keep their meaning.
         current_incident_map = {inc.id: inc for inc in data.incidents}
+        for inc in data.containing_incidents:
+            current_incident_map.setdefault(inc.id, inc)
 
         # Build set of currently containing incident IDs
         current_containing_ids = {inc.id for inc in data.containing_incidents}
@@ -1280,7 +1284,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Update tracking state for next cycle
         # Track state for ALL incidents we know about, marking whether they contain
         new_containment_state: dict[str, ContainmentState] = {}
-        for incident in data.incidents:
+        for incident in current_incident_map.values():
             is_containing = incident.id in current_containing_ids
             new_containment_state[incident.id] = ContainmentState(
                 was_containing=is_containing,

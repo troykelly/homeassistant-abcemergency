@@ -35,9 +35,11 @@ cards:
   - type: markdown
     content: |
       {% set sensor = 'sensor.abc_emergency_treehouse_nearest_incident' %}
-      {% set untiered_extreme = (state_attr('sensor.abc_emergency_treehouse_nearby_incidents', 'incidents') or [])
-         | selectattr('hazard_severity', 'eq', 'extreme')
-         | rejectattr('official_warning_tier') | list | count > 0 %}
+      {# Total Incidents exists in every mode; state mode has no Nearby Incidents sensor. #}
+      {% set incidents = state_attr('sensor.abc_emergency_treehouse_total_incidents', 'incidents') or [] %}
+      {% set extreme = incidents | selectattr('hazard_severity', 'eq', 'extreme') | list %}
+      {% set untiered_extreme = extreme | rejectattr('official_warning_tier') | list | count > 0
+         or extreme | selectattr('official_warning_tier') | list | count == 0 %}
       {% set ns = namespace(unavailable=false) %}
       {% for entity in ['binary_sensor.abc_emergency_treehouse_active_alert',
                         'binary_sensor.abc_emergency_treehouse_emergency_warning',
@@ -53,8 +55,9 @@ cards:
       **Immediate action required!**
       {% elif is_state('binary_sensor.abc_emergency_treehouse_active_alert', 'on')
          and is_state('sensor.abc_emergency_treehouse_highest_hazard_severity', 'extreme')
-         and (untiered_extreme or not is_state('binary_sensor.abc_emergency_treehouse_advice', 'on')) %}
-      {# Untiered extreme hazard (issue #174): urgent, never an all-clear. #}
+         and untiered_extreme %}
+      {# Untiered extreme hazard (issue #174): extreme with no official tier proven,
+         including when no incidents list is available. Urgent, never an all-clear. #}
       ## URGENT: EXTREME HAZARD
       **An extreme hazard is active, but no official warning level has been confirmed.
       Check the source instructions now and follow the issuing authority.**

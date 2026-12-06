@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -847,3 +847,180 @@ class TestIntegrationActiveAlertContainmentIssue177:
 
         assert hass.states.get(f"{prefix}_active_alert").state == "off"
         assert hass.states.get(f"{prefix}_emergency_warning").state == "off"
+
+
+class TestIntegrationFarCentroidContainingTransitionsIssue127:
+    """Issue #127: far-centroid containing polygons drive transitions and markers."""
+
+    INCIDENT_ID = "AUREMER-FAR-CENTROID-127"
+    # Sydney (-33.8688, 151.2093) is inside; centroid (~155.5, -33.75) is ~400 km away.
+    POLYGON: ClassVar[list[list[list[float]]]] = [
+        [
+            [150.0, -34.5],
+            [161.0, -34.5],
+            [161.0, -33.0],
+            [150.0, -33.0],
+            [150.0, -34.5],
+        ]
+    ]
+
+    @classmethod
+    def _response(cls, level: str | None) -> dict[str, Any]:
+        """Return a response with the far-centroid polygon at a tier, or no incidents."""
+        if level is None:
+            emergencies: list[dict[str, Any]] = []
+        else:
+            text = {"moderate": "Advice", "severe": "Watch and Act"}[level]
+            emergencies = [
+                {
+                    "id": cls.INCIDENT_ID,
+                    "headline": "Far Centroid Bushfire",
+                    "to": f"/emergency/warning/{cls.INCIDENT_ID}",
+                    "alertLevelInfoPrepared": {"text": text, "level": level, "style": level},
+                    "emergencyTimestampPrepared": {
+                        "date": datetime.now(UTC).isoformat(),
+                        "formattedTime": "12:00:00 pm AEDT",
+                        "prefix": "Effective from",
+                        "updatedTime": datetime.now(UTC).isoformat(),
+                    },
+                    "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+                    "cardBody": {
+                        "type": "Bush Fire",
+                        "size": "100000 ha",
+                        "status": "Going",
+                        "source": "NSW RFS",
+                    },
+                    "geometry": {"type": "Polygon", "coordinates": cls.POLYGON},
+                }
+            ]
+        return {
+            "emergencies": emergencies,
+            "features": [],
+            "mapBound": None,
+            "stateName": "nsw",
+            "incidentsNumber": len(emergencies),
+            "stateCount": len(emergencies),
+        }
+
+    async def _run_transitions(
+        self,
+        hass: HomeAssistant,
+        entry: MockConfigEntry,
+        inside_sensor: str,
+    ) -> None:
+        """Drive outside -> advice -> advice -> watch and act -> outside -> outside."""
+        entered: list[Any] = []
+        changed: list[Any] = []
+        exited: list[Any] = []
+
+        def recorder(sink: list[Any]) -> Any:
+            @callback
+            def record(event: Any) -> None:
+                sink.append(event)
+
+            return record
+
+        hass.bus.async_listen("abc_emergency_entered_polygon", recorder(entered))
+        hass.bus.async_listen("abc_emergency_containment_severity_changed", recorder(changed))
+        hass.bus.async_listen("abc_emergency_exited_polygon", recorder(exited))
+
+        entry.add_to_hass(hass)
+        with patch("custom_components.abcemergency.ABCEmergencyClient") as mock_client_class:
+            mock_client = mock_client_class.return_value
+            mock_client.async_get_emergencies_by_state = AsyncMock(
+                return_value=self._response(None)
+            )
+            await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+            coordinator = hass.data[DOMAIN][entry.entry_id]
+
+            async def refresh(level: str | None) -> None:
+                mock_client.async_get_emergencies_by_state = AsyncMock(
+                    return_value=self._response(level)
+                )
+                await coordinator.async_refresh()
+                await hass.async_block_till_done()
+
+            # Enter: covered by the polygon while the centroid is beyond every radius.
+            await refresh("moderate")
+            assert coordinator.data.nearby_count == 0
+            assert coordinator.data.incidents == []
+            assert [i.id for i in coordinator.data.containing_incidents] == [self.INCIDENT_ID]
+            distance = coordinator.data.containing_incidents[0].distance_km
+            assert distance is not None
+            assert distance > DEFAULT_RADIUS_BUSHFIRE
+            assert len(entered) == 1
+            assert entered[0].data["incident_id"] == self.INCIDENT_ID
+            assert entered[0].data["alert_level"] == "moderate"
+
+            # Every advertised containing entity ID resolves to a real entity.
+            inside_state = hass.states.get(inside_sensor)
+            assert inside_state is not None
+            assert inside_state.state == "on"
+            advertised = inside_state.attributes["containing_entity_ids"]
+            assert len(advertised) == 1
+            for entity_id in advertised:
+                geo_state = hass.states.get(entity_id)
+                assert geo_state is not None, entity_id
+                assert geo_state.attributes["geojson"]["type"] == "Polygon"
+
+            # Same level again: no duplicate entry, no severity change.
+            await refresh("moderate")
+            assert len(entered) == 1
+            assert changed == []
+
+            # Severity change while covered.
+            await refresh("severe")
+            assert coordinator.data.nearby_count == 0
+            assert len(entered) == 1
+            assert len(changed) == 1
+            assert changed[0].data["incident_id"] == self.INCIDENT_ID
+            assert changed[0].data["previous_alert_level"] == "moderate"
+            assert changed[0].data["new_alert_level"] == "severe"
+            assert changed[0].data["escalated"] is True
+            assert exited == []
+
+            # Exit when the warning is gone; repeated empty refresh fires nothing more.
+            await refresh(None)
+            await refresh(None)
+
+        assert len(entered) == 1
+        assert len(changed) == 1
+        assert len(exited) == 1
+        assert exited[0].data["incident_id"] == self.INCIDENT_ID
+        assert hass.states.get(inside_sensor).state == "off"
+        geo_ids = [
+            state.entity_id
+            for state in hass.states.async_all("geo_location")
+            if self.INCIDENT_ID.lower().replace("-", "_") in state.entity_id
+        ]
+        assert geo_ids == []
+
+    async def test_zone_far_centroid_containing_transitions(
+        self,
+        hass: HomeAssistant,
+        zone_config_entry: MockConfigEntry,
+    ) -> None:
+        """Zone mode: one entry, one severity change, one exit; nearby stays zero."""
+        await self._run_transitions(
+            hass,
+            zone_config_entry,
+            "binary_sensor.abc_emergency_home_zone_inside_emergency_zone",
+        )
+
+    async def test_person_far_centroid_containing_transitions(
+        self,
+        hass: HomeAssistant,
+        person_config_entry: MockConfigEntry,
+    ) -> None:
+        """Person mode: one entry, one severity change, one exit; nearby stays zero."""
+        hass.states.async_set(
+            "person.test_user",
+            "home",
+            {"latitude": -33.8688, "longitude": 151.2093},
+        )
+        await self._run_transitions(
+            hass,
+            person_config_entry,
+            "binary_sensor.abc_emergency_test_user_inside_emergency_zone",
+        )

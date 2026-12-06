@@ -532,9 +532,9 @@ class TestNewIncidentDetection:
 
         # Should have detected 1 new incident
         assert len(events) >= 1
-        # New ID should be in tracking set, old one should be removed
+        # New ID is tracked; the absent old ID is kept until retention expires
         assert "AUREMER-bushfire2" in coordinator._seen_incident_ids
-        assert "AUREMER-bushfire1" not in coordinator._seen_incident_ids
+        assert "AUREMER-bushfire1" in coordinator._seen_incident_ids
 
     async def test_no_events_on_first_refresh(
         self,
@@ -592,14 +592,14 @@ class TestNewIncidentDetection:
         await coordinator._async_update_data()
         assert len(coordinator._seen_incident_ids) == 3
 
-        # Now update with single incident (2 removed)
+        # Now update with single incident (2 absent)
         mock_client.async_get_emergencies_by_state = AsyncMock(
             return_value=sample_api_response_single
         )
 
         await coordinator._async_update_data()
-        # Only 1 incident should remain in tracking set
-        assert len(coordinator._seen_incident_ids) == 1
+        # Absent incidents stay in history until retention expires
+        assert len(coordinator._seen_incident_ids) == 3
         assert "AUREMER-bushfire1" in coordinator._seen_incident_ids
 
     async def test_detection_works_in_zone_mode(

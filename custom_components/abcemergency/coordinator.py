@@ -69,6 +69,7 @@ from .helpers import (
 )
 from .helpers_geo import point_in_incident
 from .models import Coordinate, CoordinatorData, EmergencyIncident
+from .notification import select_notification_incident
 from .warning_levels import (
     highest_hazard_severity,
     official_warning_url,
@@ -515,6 +516,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     self.data,
                     instance_type=INSTANCE_TYPE_PERSON,
                     location_available=False,
+                    # Never carry a stale winner for an unknown location.
+                    notification_incident=None,
                 )
             return CoordinatorData(
                 instance_type=INSTANCE_TYPE_PERSON,
@@ -696,6 +699,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             nearest_incident = all_incidents[0]
             nearest_distance = nearest_incident.distance_km
 
+        # One notification incident per update across containment OR proximity.
+        notification_incident = select_notification_incident(containing_incidents, nearby_incidents)
+
         # Determine compatibility alert level and explicit official AWS tier.
         highest_alert_level = self._get_highest_alert_level(nearby_incidents)
         highest_official_warning_tier = self._get_highest_official_warning_tier(nearby_incidents)
@@ -730,6 +736,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             highest_containing_official_warning_tier=containment_data[
                 "highest_containing_official_warning_tier"
             ],
+            notification_incident=notification_incident,
         )
 
     def _calculate_containment_summary(

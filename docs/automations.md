@@ -71,6 +71,8 @@ automation:
 
 Send different notification priorities based on the warning level.
 
+The messages render `notification_incident`, the single incident the integration selected for this location (official tier first). They do not use the nearest incident's headline, which may belong to an unrelated, lower-severity incident. The shipped Tiered Notifications blueprint triggers directly on that record's tier.
+
 ```yaml
 automation:
   # Advice level - informational, normal priority
@@ -91,10 +93,10 @@ automation:
         data:
           title: "Emergency Advice"
           message: >
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}:
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            ({{ states('sensor.abc_emergency_home_nearest_incident') }}km
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }})
+            {% set i = state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} %}
+            {{ i.get('official_warning_tier') }}:
+            {{ i.get('event_type') }} - {{ i.get('headline') or i.get('id') }}
+            {% if i.get('distance_km') is not none %}({{ i.get('distance_km') }} km away){% endif %}
 
   # Watch and Act - urgent, high priority
   - id: abc_emergency_watch_and_act_notification
@@ -115,10 +117,10 @@ automation:
           title: "WATCH AND ACT"
           message: >
             Take action now!
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}:
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            is {{ states('sensor.abc_emergency_home_nearest_incident') }}km to the
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
+            {% set i = state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} %}
+            {{ i.get('official_warning_tier') }}:
+            {{ i.get('event_type') }} - {{ i.get('headline') or i.get('id') }}
+            {% if i.get('distance_km') is not none %}({{ i.get('distance_km') }} km away){% endif %}
           data:
             priority: high
             ttl: 0
@@ -135,13 +137,15 @@ automation:
     action:
       - service: notify.mobile_app_your_phone
         data:
+          # notification_incident is the incident selected for this location
+          # (official tier first), not the nearest incident of any severity.
           title: "EMERGENCY WARNING"
           message: >
-            ACT IMMEDIATELY!
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}:
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            is {{ states('sensor.abc_emergency_home_nearest_incident') }}km to the
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
+            {% set i = state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} %}
+            ACT IMMEDIATELY! {{ i.get('official_warning_tier') }}:
+            {{ i.get('event_type') }} - {{ i.get('headline') or i.get('id') }}
+            {% if i.get('contains_point') %}(warning area includes your location){% endif %}
+            {% if i.get('distance_km') is not none %}{{ i.get('distance_km') }} km away{% endif %}
           data:
             priority: critical
             ttl: 0

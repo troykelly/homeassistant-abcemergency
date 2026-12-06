@@ -384,8 +384,9 @@ class EmergencyMonitor(hass.Hass):
         hazard = self.get_state("sensor.abc_emergency_home_highest_hazard_severity")
         active = self.get_state("binary_sensor.abc_emergency_home_active_alert")
 
-        if active == "on" and hazard == "extreme" and untiered_extreme:
-            # Untiered extreme hazard: keep the urgent state, never all clear.
+        if active == "on" and hazard == "extreme" and (untiered_extreme or not incidents):
+            # Untiered extreme hazard, or extreme with no incident data to prove
+            # a tier: keep the urgent state and the lights, never all clear.
             self.call_service(
                 "notify/mobile_app_phone",
                 title="Extreme hazard - no official warning level",

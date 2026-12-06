@@ -645,8 +645,8 @@ class _AppDaemonStub:
     def call_service(self, service: str, **data: object) -> None:
         self.services.append((service, data))
 
-    def turn_on(self, *_args: object, **_kwargs: object) -> None:
-        return None
+    def turn_on(self, *args: object, **kwargs: object) -> None:
+        self.services.append(("light/turn_on", {"args": args, **kwargs}))
 
     def turn_off(self, *_args: object, **_kwargs: object) -> None:
         return None
@@ -724,3 +724,65 @@ def test_appdaemon_withdrawn_tier_never_titled_all_clear() -> None:
         assert len(notes) == 1
         assert "all clear" not in str(notes[0]["title"]).lower()
         assert "all clear" not in str(notes[0]["message"]).lower()
+
+
+def test_alert_status_card_untiered_extreme_outranks_separate_watch_and_act() -> None:
+    """A separate Watch and Act incident must not mask an untiered extreme hazard."""
+    states = {
+        **_TH_UNTIERED,
+        f"binary_sensor.{_TH}_watch_and_act": "on",
+        f"binary_sensor.{_TH}_advice": "on",
+    }
+    watch_and_act = [
+        {
+            "headline": "W&A Fire",
+            "hazard_severity": "severe",
+            "official_warning_tier": "Watch and Act",
+        }
+    ]
+    rendered = _render_alert_status_card(states, [*_UNTIERED_EXTREME, *watch_and_act])
+    _assert_urgent_untiered_message(rendered)
+    assert "Be ready to act" not in rendered
+    assert "WATCH AND ACT" not in rendered
+    assert "Be ready to act" in _render_alert_status_card(states, watch_and_act)
+
+
+def test_alert_status_card_unavailable_sensors_never_say_no_active_alerts() -> None:
+    """Unavailable sensors (API failure, GPS loss) must not render as no active alerts."""
+    for value in ("unavailable", "unknown"):
+        states = dict.fromkeys(_TH_QUIET, value)
+        rendered = _render_alert_status_card(states, None)
+        assert "NO ACTIVE ALERTS" not in rendered
+        assert "no active alerts" not in rendered.lower()
+        assert "STATUS UNAVAILABLE" in rendered
+        assert "Check the source instructions" in rendered
+
+
+def test_appdaemon_extreme_without_incident_data_sends_critical_and_keeps_lights() -> None:
+    """Hazard extreme with no incident data is treated as untiered: critical, no relaxing."""
+    for incidents in (None, []):
+        states: dict[str, object] = {
+            _HAZARD_SENSOR: "extreme",
+            _ACTIVE: "on",
+            _EMERGENCY: "off",
+            _WATCH: "off",
+        }
+        if incidents is not None:
+            states[f"{_nearby_incidents_entity_id()}.incidents"] = incidents
+        services = _run_appdaemon_withdrawal(states)
+        notes = _notifications(services)
+        assert len(notes) == 1
+        _assert_urgent_untiered_message(str(notes[0]["message"]))
+        assert notes[0]["data"] == {"priority": "critical"}
+        assert "withdrawn" not in str(notes[0]["title"]).lower()
+        assert not [s for s, _ in services if s == "light/turn_on"]
+
+
+def test_alert_status_card_quiet_hazard_unknown_still_says_no_active_alerts() -> None:
+    """The hazard sensor reads 'unknown' with no incidents; that is quiet, not unavailable."""
+    states = {**_TH_QUIET, f"sensor.{_TH}_highest_hazard_severity": "unknown"}
+    rendered = _render_alert_status_card(states, [])
+    assert "NO ACTIVE ALERTS" in rendered
+    assert "STATUS UNAVAILABLE" not in rendered
+    hazard_down = {**_TH_QUIET, f"sensor.{_TH}_highest_hazard_severity": "unavailable"}
+    assert "STATUS UNAVAILABLE" in _render_alert_status_card(hazard_down, None)

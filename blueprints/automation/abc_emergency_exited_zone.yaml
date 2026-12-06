@@ -1,11 +1,18 @@
 blueprint:
   name: ABC Emergency - Exited Zone Alert
   description: >
-    Send a notification when you leave an emergency polygon zone.
-    This provides peace of mind that you've moved out of the affected area.
+    Send a notification when an emergency polygon no longer includes the
+    monitored location of one ABC Emergency entry. The notice reports a change
+    in the warning area. It does not show that you moved.
   domain: automation
   source_url: https://github.com/troykelly/homeassistant-abcemergency/blob/main/blueprints/automation/abc_emergency_exited_zone.yaml
   input:
+    monitored_entry:
+      name: Monitored Entry
+      description: The ABC Emergency entry whose exit events this automation uses
+      selector:
+        config_entry:
+          integration: abcemergency
     notify_device:
       name: Notification Device
       description: The mobile device to send notifications to
@@ -14,16 +21,24 @@ blueprint:
           filter:
             - integration: mobile_app
 
+variables:
+  monitored_entry: !input monitored_entry
+
 trigger:
   - platform: event
     event_type: abc_emergency_exited_polygon
+
+condition:
+  - condition: template
+    value_template: >
+      {{ trigger.event.data.config_entry_id == monitored_entry }}
 
 action:
   - device_id: !input notify_device
     domain: mobile_app
     type: notify
-    title: "Left Emergency Zone"
+    title: "No Longer Inside Warning Area"
     message: >
-      You have left: {{ trigger.event.data.headline }}
+      The warning area no longer includes {{ trigger.event.data.instance_name }}: {{ trigger.event.data.headline }}
 
-      Stay vigilant and continue to monitor conditions.
+      This notice does not confirm the hazard has ended. Check the official ABC Emergency warning.

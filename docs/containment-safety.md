@@ -49,6 +49,8 @@ One-click import these safety blueprints into your Home Assistant:
 |-----------|-------------|--------|
 | **Entered Zone Alert** | Notify when entering any emergency zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_entered_zone.yaml) |
 | **Exited Zone Alert** | Notify when leaving an emergency zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_exited_zone.yaml) |
+
+> **Upgrade note (#138):** The Exited Zone Alert now has a **Monitored Entry** input. Open each existing instance and choose the entry it should monitor. The message now says the warning area no longer includes your location. It does not say you left.
 | **Severity Escalation** | Critical alert when emergency escalates while you're inside | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_severity_escalation.yaml) |
 | **Inside Emergency Warning** | Maximum urgency when inside red-level zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_inside_emergency_warning.yaml) |
 | **Family Member Inside Zone** | Alert family when someone enters an emergency zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_family_inside_zone.yaml) |
@@ -93,7 +95,7 @@ The integration fires these events for containment state changes:
 | Event | When Fired |
 |-------|------------|
 | `abc_emergency_entered_polygon` | You enter an emergency zone |
-| `abc_emergency_exited_polygon` | You leave an emergency zone |
+| `abc_emergency_exited_polygon` | An emergency polygon stops including a monitored location (not proof of movement) |
 | `abc_emergency_inside_polygon` | Each update while inside (for reminders) |
 | `abc_emergency_containment_severity_changed` | Alert level changes while you're inside |
 
@@ -271,10 +273,10 @@ automation:
     action:
       - service: notify.mobile_app_your_phone
         data:
-          title: "Left Emergency Zone"
+          title: "No Longer Inside Warning Area"
           message: >
-            You have left: {{ trigger.event.data.headline }}
-            Stay vigilant and monitor conditions.
+            The warning area no longer includes {{ trigger.event.data.instance_name }}: {{ trigger.event.data.headline }}
+            This notice does not confirm the hazard has ended.
 ```
 
 ### Severity Escalation Alert
@@ -501,8 +503,8 @@ automation:
             sequence:
               - service: notify.mobile_app_your_phone
                 data:
-                  title: "Left Emergency Zone"
-                  message: "You have left {{ trigger.event.data.headline }}"
+                  title: "No Longer Inside Warning Area"
+                  message: "The warning area no longer includes {{ trigger.event.data.instance_name }}: {{ trigger.event.data.headline }}. This notice does not confirm the hazard has ended."
 
           # Handle severity changes
           - conditions:

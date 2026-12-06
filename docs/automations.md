@@ -806,17 +806,17 @@ automation:
 
   - id: abc_emergency_exited_polygon
     alias: "Exited Emergency Zone"
-    description: "Notify when leaving an emergency zone"
+    description: "Notify when an emergency polygon no longer includes a monitored location"
     trigger:
       - platform: event
         event_type: abc_emergency_exited_polygon
     action:
       - service: notify.mobile_app_your_phone
         data:
-          title: "Left monitored polygon - not an all-clear"
+          title: "No Longer Inside Warning Area"
           message: >
-            You have left: {{ trigger.event.data.headline }}.
-            Other incidents may still be active. Check the source instructions.
+            The warning area no longer includes {{ trigger.event.data.instance_name }}: {{ trigger.event.data.headline }}.
+            This notice does not confirm the hazard has ended. Check the official ABC Emergency warning.
 ```
 
 ### Filter Entered Events by Alert Level
@@ -1019,8 +1019,8 @@ automation:
             sequence:
               - service: notify.mobile_app_your_phone
                 data:
-                  title: "Left monitored polygon - not an all-clear"
-                  message: "You have left {{ trigger.event.data.headline }}. Other incidents may still be active."
+                  title: "No Longer Inside Warning Area"
+                  message: "The warning area no longer includes {{ trigger.event.data.instance_name }}: {{ trigger.event.data.headline }}. This notice does not confirm the hazard has ended."
           - conditions:
               - condition: trigger
                 id: severity_changed

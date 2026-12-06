@@ -1148,6 +1148,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 "size": incident.size,
                 "source": incident.source,
                 "updated": incident.updated.isoformat(),
+                "warning_url": incident.warning_url,
             }
 
             # Fire generic event

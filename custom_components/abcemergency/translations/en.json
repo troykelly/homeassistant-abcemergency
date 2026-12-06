@@ -156,5 +156,21 @@
         "name": "Inside Advice Zone"
       }
     }
+  },
+  "triggers": {
+    "warning_entered": {
+      "name": "Warning area started covering this location",
+      "description": "Fires when a warning area starts covering the monitored location of the selected ABC Emergency entry."
+    },
+    "warning_escalated": {
+      "name": "Warning escalated while covering this location",
+      "description": "Fires when a warning covering the monitored location of the selected ABC Emergency entry escalates."
+    }
+  },
+  "conditions": {
+    "currently_covered": {
+      "name": "Currently covered by a warning",
+      "description": "True while a warning covers the monitored location of the selected ABC Emergency entry, from the latest snapshot."
+    }
   }
 }

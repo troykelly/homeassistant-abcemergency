@@ -211,6 +211,38 @@ def _get_incidents_list_by_alert_level_attrs(
     return result
 
 
+def _get_warnings_by_level_attrs(data: CoordinatorData) -> dict[str, int]:
+    """Return exact disjoint per-tier counts for the warnings-by-level chart (issue #150).
+
+    Counts only explicit official tiers. Information and unclassified incidents
+    are reported separately and never enter the warning total.
+    """
+    tiers = [i.official_warning_tier for i in data.incidents]
+    return {
+        "advice": tiers.count("Advice"),
+        "watch_and_act": tiers.count("Watch and Act"),
+        "emergency_warning": tiers.count("Emergency Warning"),
+        "information": sum(1 for t in tiers if t is None),
+    }
+
+
+def _warnings_by_level_total(data: CoordinatorData) -> int:
+    """Return the sum of official-tier warnings, excluding information incidents."""
+    counts = _get_warnings_by_level_attrs(data)
+    return counts["advice"] + counts["watch_and_act"] + counts["emergency_warning"]
+
+
+WARNINGS_BY_LEVEL_DESCRIPTION: ABCEmergencySensorEntityDescription = (
+    ABCEmergencySensorEntityDescription(
+        key="warnings_by_level",
+        translation_key="warnings_by_level",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=_warnings_by_level_total,
+        attr_fn=_get_warnings_by_level_attrs,
+    )
+)
+
+
 # Sensors for all instance types
 COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
     ABCEmergencySensorEntityDescription(
@@ -278,6 +310,7 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
             data, AlertLevel.WATCH_AND_ACT
         ),
     ),
+    WARNINGS_BY_LEVEL_DESCRIPTION,
     ABCEmergencySensorEntityDescription(
         key="advices",
         translation_key="advices",

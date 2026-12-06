@@ -41,7 +41,7 @@ class TestSensorDescriptions:
     def test_common_sensor_descriptions_exist(self) -> None:
         """Test that common sensor descriptions are defined."""
         # 5 original + 3 compatibility buckets + separate official tier/severity sensors.
-        assert len(COMMON_SENSOR_DESCRIPTIONS) == 10
+        assert len(COMMON_SENSOR_DESCRIPTIONS) == 11
 
     def test_location_sensor_descriptions_exist(self) -> None:
         """Test that location sensor descriptions are defined."""
@@ -573,7 +573,7 @@ class TestAsyncSetupEntry:
         await async_setup_entry(hass, entry, mock_add_entities)
 
         # State instances get the legacy sensor set plus separated tier/severity.
-        assert len(entities_added) == 10
+        assert len(entities_added) == 11
         assert all(isinstance(e, ABCEmergencySensor) for e in entities_added)
 
     async def test_setup_creates_all_sensors_for_zone_instance(
@@ -605,7 +605,7 @@ class TestAsyncSetupEntry:
         await async_setup_entry(hass, entry, mock_add_entities)
 
         # Zone instances get common (10) + location (2) = 12 sensors.
-        assert len(entities_added) == 12
+        assert len(entities_added) == 13
         assert all(isinstance(e, ABCEmergencySensor) for e in entities_added)
 
 

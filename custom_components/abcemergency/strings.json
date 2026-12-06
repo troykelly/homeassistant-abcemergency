@@ -128,6 +128,9 @@
       },
       "advices": {
         "name": "Advices"
+      },
+      "warnings_by_level": {
+        "name": "Warnings by level"
       }
     },
     "binary_sensor": {

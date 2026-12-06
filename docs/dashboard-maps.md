@@ -149,7 +149,7 @@ cards:
   - type: horizontal-stack
     cards:
       - type: entity
-        entity: sensor.abc_emergency_home_incidents_nearby
+        entity: sensor.abc_emergency_home_nearby_incidents
         name: Nearby
       - type: entity
         entity: sensor.abc_emergency_home_bushfires
@@ -288,10 +288,10 @@ automation:
   - alias: "Show Emergency Map"
     trigger:
       - platform: state
-        entity_id: sensor.abc_emergency_home_incidents_nearby
+        entity_id: sensor.abc_emergency_home_nearby_incidents
     condition:
       - condition: numeric_state
-        entity_id: sensor.abc_emergency_home_incidents_nearby
+        entity_id: sensor.abc_emergency_home_nearby_incidents
         above: 0
     action:
       - service: browser_mod.popup

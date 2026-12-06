@@ -319,7 +319,7 @@ Each instance creates a device with these entities:
 | Entity | Description |
 |--------|-------------|
 | `sensor.abc_emergency_*_incidents_total` | Total active incidents |
-| `sensor.abc_emergency_*_incidents_nearby` | Incidents within your configured radii |
+| `sensor.abc_emergency_*_nearby_incidents` | Incidents within your configured radii |
 | `sensor.abc_emergency_*_nearest_incident` | Distance (km) to nearest incident |
 | `sensor.abc_emergency_*_highest_alert_level` | Highest warning level active |
 | `sensor.abc_emergency_*_bushfires` | Active bushfire count |

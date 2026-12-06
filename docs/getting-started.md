@@ -178,7 +178,7 @@ Navigate to **Developer Tools** → **States** and search for `abc_emergency`. Y
 - `sensor.abc_emergency_[name]_storms` - Active storm count
 
 **For Zone/Person modes only:**
-- `sensor.abc_emergency_[name]_incidents_nearby` - Incidents within your radii
+- `sensor.abc_emergency_[name]_nearby_incidents` - Incidents within your radii
 - `sensor.abc_emergency_[name]_nearest_incident` - Distance to nearest incident
 
 **Binary Sensors:**

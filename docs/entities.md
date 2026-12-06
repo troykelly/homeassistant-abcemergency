@@ -257,7 +257,7 @@ These sensors are only created for Zone and Person mode instances (not State mod
 
 | Property | Value |
 |----------|-------|
-| **Entity ID** | `sensor.abc_emergency_*_incidents_nearby` |
+| **Entity ID** | `sensor.abc_emergency_*_nearby_incidents` |
 | **State** | Integer count |
 | **State Class** | `measurement` |
 | **Unit** | None |
@@ -934,7 +934,7 @@ action:
     data:
       title: "Emergency Update"
       message: >
-        {% set incidents = state_attr('sensor.abc_emergency_home_incidents_nearby', 'incidents') %}
+        {% set incidents = state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') %}
         {{ incidents | length }} incidents nearby:
         {% for inc in incidents %}
         - {{ inc.event_type }}: {{ inc.headline }} ({{ inc.distance_km }}km)

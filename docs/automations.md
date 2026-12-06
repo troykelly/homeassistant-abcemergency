@@ -576,9 +576,9 @@ automation:
           title: "Morning Emergency Summary"
           message: >
             Active emergencies:
-            Home: {{ states('sensor.abc_emergency_home_incidents_nearby') }} nearby
-            Office: {{ states('sensor.abc_emergency_office_incidents_nearby') }} nearby
-            Beach House: {{ states('sensor.abc_emergency_beach_house_incidents_nearby') }} nearby
+            Home: {{ states('sensor.abc_emergency_home_nearby_incidents') }} nearby
+            Office: {{ states('sensor.abc_emergency_office_nearby_incidents') }} nearby
+            Beach House: {{ states('sensor.abc_emergency_beach_house_nearby_incidents') }} nearby
 ```
 
 ---
@@ -669,7 +669,7 @@ automation:
 
 Raw hazard severity can be `extreme` while no Australian Warning System tier is confirmed. This automation is high priority, gives source instructions, and makes no official-tier claim. It never says "Emergency Warning" and is not an all-clear.
 
-It uses one template trigger that becomes true only when hazard severity is `extreme`, `active_alert` is ON, both `emergency_warning` and `watch_and_act` are OFF, and at least one nearby incident has `extreme` hazard severity with no `official_warning_tier`. An extreme incident that carries an official tier, such as Advice, never fires it: that incident already has a confirmed warning level. That covers a new untiered extreme hazard and the withdrawal of an official Emergency Warning or Watch and Act while the hazard stays `extreme`. If the withdrawal and the hazard change arrive in the same poll, the template changes from false to true once, so one state change sends exactly one message.
+It uses one template trigger that becomes true only when hazard severity is `extreme`, `active_alert` is ON, both `emergency_warning` and `watch_and_act` are OFF, and at least one nearby incident has `extreme` hazard severity with no `official_warning_tier`. An extreme incident that carries an official tier, such as Advice, never fires it: that incident already has a confirmed warning level. The trigger fires only when it changes to true. It covers a new untiered extreme hazard, and the withdrawal of an official Emergency Warning or Watch and Act while the hazard stays `extreme`. It sends no message when another untiered extreme incident is already present and the trigger stays true. It is delayed while another incident holds Watch and Act, because Watch and Act must be OFF. If the withdrawal and the hazard change arrive in the same poll, the template changes from false to true once, so one state change sends exactly one message.
 
 The message names the nearest incident (the list is sorted nearest first) in the `incidents` attribute of the Nearby Incidents sensor (`nearby_incidents`) that has `extreme` hazard severity and no official warning tier. An incident with an official tier, such as Advice, is never named here. If no incident qualifies, the message describes the hazard without a name.
 

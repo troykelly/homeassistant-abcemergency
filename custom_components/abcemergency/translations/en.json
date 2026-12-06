@@ -156,5 +156,11 @@
         "name": "Inside Advice Zone"
       }
     }
+  },
+  "issues": {
+    "legacy_v2_restore": {
+      "title": "ABC Emergency setup needs restoring",
+      "description": "A migrated ABC Emergency entry could not keep every monitored area. Re-add these before relying on it: {restore}."
+    }
   }
 }

@@ -21,13 +21,16 @@ from homeassistant.const import (
     Platform,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.util import slugify
 
 from .api import ABCEmergencyClient
 from .const import (
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
     CONF_STATE,
+    CONF_ZONE_NAME,
     DOMAIN,
     INSTANCE_TYPE_PERSON,
     INSTANCE_TYPE_STATE,
@@ -158,23 +161,61 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER.info("Migration from v1 to v3 successful")
 
     if entry.version == 2:
-        # V2 had multi-state support with zone, needs split into separate instances
-        # For migration, we convert to a state instance for the first state
+        # V2 had multi-state support with an optional zone. Keep the first state
+        # when states exist, otherwise keep an enabled zone. Anything dropped is
+        # recorded as a repair issue so the user can restore it (issue #134).
         old_data = dict(entry.data)
-        v2_data: dict[str, object] = {
-            CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE,
-        }
+        states = cast(list[str], old_data.get("states", []))
+        zone_enabled = (
+            CONF_LATITUDE in old_data
+            and CONF_LONGITUDE in old_data
+            and bool(
+                old_data.get("enable_zone_sensors", True) or old_data.get("enable_zone_geo", True)
+            )
+        )
+        v2_data: dict[str, object] = {}
+        dropped_states: list[str] = []
+        restore_zone = False
 
-        # Get the first state from the states list
-        states = old_data.get("states", [])
         if states:
-            v2_data[CONF_STATE] = cast(list[str], states)[0]
+            v2_data[CONF_INSTANCE_TYPE] = INSTANCE_TYPE_STATE
+            v2_data[CONF_STATE] = states[0]
+            dropped_states = states[1:]
+            restore_zone = zone_enabled
+            unique_id = f"abc_emergency_state_{states[0]}"
+        elif zone_enabled:
+            zone_name = str(old_data.get(CONF_ZONE_NAME, "Zone"))
+            v2_data[CONF_INSTANCE_TYPE] = INSTANCE_TYPE_ZONE
+            v2_data[CONF_ZONE_NAME] = zone_name
+            v2_data[CONF_LATITUDE] = old_data[CONF_LATITUDE]
+            v2_data[CONF_LONGITUDE] = old_data[CONF_LONGITUDE]
+            v2_data["enable_zone_sensors"] = old_data.get("enable_zone_sensors", True)
+            v2_data["enable_zone_geo"] = old_data.get("enable_zone_geo", True)
+            unique_id = f"abc_emergency_zone_{slugify(zone_name)}"
         else:
-            # No states configured, can't migrate
-            _LOGGER.error("Cannot migrate v2 entry: no states configured")
+            _LOGGER.error("Cannot migrate v2 entry: no states or enabled zone configured")
             return False
 
-        hass.config_entries.async_update_entry(entry, data=v2_data, version=3)
-        _LOGGER.info("Migration from v2 to v3 successful (first state only)")
+        hass.config_entries.async_update_entry(entry, data=v2_data, unique_id=unique_id, version=3)
+
+        restore_parts: list[str] = []
+        if dropped_states:
+            restore_parts.append("states: " + ", ".join(dropped_states))
+        if restore_zone:
+            restore_parts.append(f"zone: {old_data.get(CONF_ZONE_NAME, 'Zone')}")
+        if restore_parts:
+            ir.async_create_issue(
+                hass,
+                DOMAIN,
+                f"legacy_v2_restore_{entry.entry_id}",
+                is_fixable=False,
+                is_persistent=True,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="legacy_v2_restore",
+                translation_placeholders={"restore": "; ".join(restore_parts)},
+            )
+            _LOGGER.warning("Migrated v2 entry; restore required: %s", "; ".join(restore_parts))
+
+        _LOGGER.info("Migration from v2 to v3 successful")
 
     return True

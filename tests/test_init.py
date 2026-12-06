@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency import (
@@ -17,10 +18,13 @@ from custom_components.abcemergency import (
     async_update_options,
 )
 from custom_components.abcemergency.const import (
+    CONF_ENABLE_ZONE_GEO,
+    CONF_ENABLE_ZONE_SENSORS,
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
     CONF_PERSON_NAME,
     CONF_STATE,
+    CONF_STATES,
     CONF_ZONE_NAME,
     DOMAIN,
     INSTANCE_TYPE_PERSON,
@@ -360,6 +364,143 @@ class TestAsyncMigrateEntry:
         result = await async_migrate_entry(hass, entry)
 
         assert result is False
+
+
+class TestLegacyV2Migration:
+    """Test v2 migration keeps coverage or records what must be restored (issue #134)."""
+
+    async def test_zone_only_v2_migrates_to_zone_instance(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """A v2 entry with no states but an enabled zone keeps the zone."""
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={
+                CONF_STATES: [],
+                CONF_ZONE_NAME: "Home",
+                CONF_LATITUDE: -33.8688,
+                CONF_LONGITUDE: 151.2093,
+                CONF_ENABLE_ZONE_SENSORS: True,
+                CONF_ENABLE_ZONE_GEO: True,
+            },
+            unique_id="abc_emergency_zone_home_legacy",
+            version=2,
+        )
+        entry.add_to_hass(hass)
+        entry_id = entry.entry_id
+
+        result = await async_migrate_entry(hass, entry)
+
+        assert result is True
+        assert entry.entry_id == entry_id
+        assert entry.version == 3
+        assert entry.data[CONF_INSTANCE_TYPE] == INSTANCE_TYPE_ZONE
+        assert entry.data[CONF_LATITUDE] == -33.8688
+        assert entry.data[CONF_LONGITUDE] == 151.2093
+        assert entry.data[CONF_ZONE_NAME] == "Home"
+        assert entry.unique_id == "abc_emergency_zone_home"
+        assert ir.async_get(hass).async_get_issue(DOMAIN, f"legacy_v2_restore_{entry_id}") is None
+
+    async def test_multi_state_with_zone_records_restore_issue(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """Dropped states and zone are named in a durable repair, not coordinates."""
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={
+                CONF_STATES: ["nsw", "vic"],
+                CONF_ZONE_NAME: "Farm",
+                CONF_LATITUDE: -37.123456,
+                CONF_LONGITUDE: 144.987654,
+                CONF_ENABLE_ZONE_SENSORS: True,
+                CONF_ENABLE_ZONE_GEO: False,
+            },
+            unique_id="abc_emergency_nsw_vic",
+            version=2,
+        )
+        entry.add_to_hass(hass)
+        entry_id = entry.entry_id
+
+        result = await async_migrate_entry(hass, entry)
+
+        assert result is True
+        assert entry.data[CONF_INSTANCE_TYPE] == INSTANCE_TYPE_STATE
+        assert entry.data[CONF_STATE] == "nsw"
+        assert entry.unique_id == "abc_emergency_state_nsw"
+        issue = ir.async_get(hass).async_get_issue(DOMAIN, f"legacy_v2_restore_{entry_id}")
+        assert issue is not None
+        restore = str(issue.translation_placeholders["restore"])
+        assert "vic" in restore
+        assert "Farm" in restore
+        assert "-37.12" not in restore
+        assert "144.98" not in restore
+
+    async def test_state_only_v2_keeps_coverage_without_issue(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """A single-state v2 entry migrates with no repair issue."""
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={
+                CONF_STATES: ["nsw"],
+                CONF_ENABLE_ZONE_SENSORS: False,
+                CONF_ENABLE_ZONE_GEO: False,
+            },
+            unique_id="abc_emergency_nsw",
+            version=2,
+        )
+        entry.add_to_hass(hass)
+        entry_id = entry.entry_id
+
+        result = await async_migrate_entry(hass, entry)
+
+        assert result is True
+        assert entry.data[CONF_STATE] == "nsw"
+        assert entry.unique_id == "abc_emergency_state_nsw"
+        assert ir.async_get(hass).async_get_issue(DOMAIN, f"legacy_v2_restore_{entry_id}") is None
+
+    async def test_migration_is_idempotent_after_restart(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """Running migration again on a migrated entry changes nothing."""
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={
+                CONF_STATES: ["nsw", "vic"],
+                CONF_ZONE_NAME: "Farm",
+                CONF_LATITUDE: -37.1,
+                CONF_LONGITUDE: 144.9,
+            },
+            unique_id="abc_emergency_nsw_vic",
+            version=2,
+        )
+        entry.add_to_hass(hass)
+
+        assert await async_migrate_entry(hass, entry) is True
+        migrated = dict(entry.data)
+
+        assert await async_migrate_entry(hass, entry) is True
+        assert dict(entry.data) == migrated
+        assert entry.version == 3
+
+    async def test_empty_states_without_zone_still_fails(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """A v2 entry with neither states nor an enabled zone cannot migrate."""
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={CONF_STATES: [], CONF_ENABLE_ZONE_SENSORS: False, CONF_ENABLE_ZONE_GEO: False},
+            unique_id="abc_emergency_none",
+            version=2,
+        )
+        entry.add_to_hass(hass)
+
+        assert await async_migrate_entry(hass, entry) is False
 
 
 class TestAsyncSetupEntryErrors:

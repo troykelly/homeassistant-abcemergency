@@ -37,10 +37,10 @@ class TestGetInstanceSource:
         """Test source returns the entry title directly."""
         entry = MockConfigEntry(
             domain=DOMAIN,
-            title="ABC Emergency (Treehouse)",
+            title="ABC Emergency (Your Zone)",
             data={},
         )
-        assert _get_instance_source(entry) == "ABC Emergency (Treehouse)"
+        assert _get_instance_source(entry) == "ABC Emergency (Your Zone)"
 
     def test_title_with_state(self) -> None:
         """Test source for state-style title."""

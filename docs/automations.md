@@ -577,8 +577,8 @@ automation:
           message: >
             Active emergencies:
             Home: {{ states('sensor.abc_emergency_home_nearby_incidents') }} nearby
-            Office: {{ states('sensor.abc_emergency_office_incidents_nearby') }} nearby
-            Beach House: {{ states('sensor.abc_emergency_beach_house_incidents_nearby') }} nearby
+            Office: {{ states('sensor.abc_emergency_office_nearby_incidents') }} nearby
+            Beach House: {{ states('sensor.abc_emergency_beach_house_nearby_incidents') }} nearby
 ```
 
 ---

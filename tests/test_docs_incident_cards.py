@@ -908,3 +908,24 @@ def test_automations_untiered_coverage_is_qualified() -> None:
     assert "already present" in section
     assert "delayed" in section
     assert "Watch and Act" in section
+
+
+def test_docs_have_no_stale_nearby_incidents_entity_ids() -> None:
+    """No doc may name a stale nearby-incidents entity ID (issue #175).
+
+    The entity name is "Nearby Incidents", so HA creates
+    sensor.abc_emergency_<zone>_nearby_incidents. The old
+    *_incidents_nearby form does not exist.
+    """
+    stale = (
+        "sensor.abc_emergency_office_incidents_nearby",
+        "sensor.abc_emergency_beach_house_incidents_nearby",
+        "abc_emergency_*_incidents_nearby",
+    )
+    offenders = [
+        f"{path.relative_to(DOCS.parent).as_posix()}: {needle}"
+        for path in sorted(DOCS.glob("*.md"))
+        for needle in stale
+        if needle in path.read_text()
+    ]
+    assert offenders == []

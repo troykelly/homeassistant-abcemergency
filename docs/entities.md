@@ -257,7 +257,7 @@ These sensors are only created for Zone and Person mode instances (not State mod
 
 | Property | Value |
 |----------|-------|
-| **Entity ID** | `sensor.abc_emergency_*_incidents_nearby` |
+| **Entity ID** | `sensor.abc_emergency_*_nearby_incidents` |
 | **State** | Integer count |
 | **State Class** | `measurement` |
 | **Unit** | None |

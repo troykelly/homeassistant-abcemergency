@@ -329,7 +329,7 @@ class EmergencyMonitor(hass.Hass):
         if new == "on":
             self.handle_emergency_warning()
         elif new == "off" and old == "on":
-            self.handle_all_clear()
+            self.handle_warning_withdrawn()
 
     def handle_emergency_warning(self):
         """React to emergency warning."""
@@ -365,14 +365,50 @@ class EmergencyMonitor(hass.Hass):
             message=f"Emergency Warning! {event_type} is {nearest} kilometres away. Take action immediately!",
         )
 
-    def handle_all_clear(self):
-        """Handle when emergency warning clears."""
+    def handle_warning_withdrawn(self):
+        """Handle the official Emergency Warning tier being withdrawn.
+
+        A withdrawn tier is not an all-clear. The hazard severity can stay
+        extreme with no official tier (an untiered extreme hazard), so check
+        it before relaxing anything (issue #174).
+        """
+        incidents = (
+            self.get_state("sensor.abc_emergency_home_nearby_incidents", attribute="incidents")
+            or []
+        )
+        untiered_extreme = any(
+            incident.get("hazard_severity") == "extreme"
+            and not incident.get("official_warning_tier")
+            for incident in incidents
+        )
+        hazard = self.get_state("sensor.abc_emergency_home_highest_hazard_severity")
+        active = self.get_state("binary_sensor.abc_emergency_home_active_alert")
+
+        if active == "on" and hazard == "extreme" and (untiered_extreme or not incidents):
+            # Untiered extreme hazard, or extreme with no incident data to prove
+            # a tier: keep the urgent state and the lights, never all clear.
+            self.call_service(
+                "notify/mobile_app_phone",
+                title="Extreme hazard - no official warning level",
+                message=(
+                    "The official warning was withdrawn, but an extreme hazard is "
+                    "still active near you with no official warning level confirmed. "
+                    "Check the source instructions now "
+                    "and follow the issuing authority."
+                ),
+                data={"priority": "critical"},
+            )
+            return
+
         self.turn_on("light.living_room", color_temp_kelvin=3000, brightness=128)
 
         self.call_service(
             "notify/mobile_app_phone",
-            title="All Clear",
-            message="Emergency warning has been cleared. Stay vigilant.",
+            title="Emergency Warning withdrawn",
+            message=(
+                "The Emergency Warning tier has been withdrawn. Other incidents may "
+                "still be active. Check ABC Emergency and stay vigilant."
+            ),
         )
 
     def distance_changed(self, entity, attribute, old, new, kwargs):

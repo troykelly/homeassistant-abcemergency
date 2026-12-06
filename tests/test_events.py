@@ -1572,3 +1572,49 @@ class TestStorageCleanup:
             new_timestamp = datetime.fromisoformat(saved_data["seen_incidents"][incident_id])
             # New timestamp should be more recent than old one
             assert new_timestamp > old_time
+
+
+class TestNewIncidentWarningUrl:
+    """New-incident events carry the exact ABC warning link (#140)."""
+
+    async def test_new_incident_event_carries_warning_url(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        sample_api_response_single: dict[str, Any],
+        event_listener: Callable[[], tuple[list[Any], Callable[[Any], None]]],
+    ) -> None:
+        """The new-incident payload includes the validated official URL."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={
+                "emergencies": [],
+                "features": [],
+                "mapBound": [],
+                "stateName": "nsw",
+                "incidentsNumber": 0,
+                "stateCount": 0,
+            }
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        await coordinator._async_update_data()
+
+        events, listener = event_listener()
+        hass.bus.async_listen("abc_emergency_new_incident", listener)
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=sample_api_response_single
+        )
+        await coordinator._async_update_data()
+        await hass.async_block_till_done()
+
+        assert len(events) == 1
+        assert events[0].data["warning_url"] == (
+            "https://www.abc.net.au/emergency/warning/AUREMER-bushfire1"
+        )

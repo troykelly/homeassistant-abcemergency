@@ -434,13 +434,16 @@ Binary sensors are created for all instance types and are ideal for automations.
 |----------|-------|
 | **Entity ID** | `binary_sensor.abc_emergency_*_active_alert` |
 | **Device Class** | `safety` |
-| **On when** | Any incident is active |
+| **On when** | Any incident affects the monitored area |
 
-**Description:** Indicates whether there are any active emergency incidents in your monitored area. It stays ON for an untiered extreme hazard (raw severity `extreme`, no official tier), so it is never a safe "no emergencies" signal.
+**Description:** Indicates whether there are any active emergency incidents in your monitored area. In zone mode the monitored area means the monitored point is inside an incident polygon or an incident centroid is within your configured radius. It stays ON for an untiered extreme hazard (raw severity `extreme`, no official tier), so it is never a safe "no emergencies" signal.
 
 **Behavior by mode:**
 - **State mode:** On when `incidents_total > 0`
-- **Zone/Person mode:** On when `incidents_nearby > 0` (within your radii)
+- **Zone mode:** On when the monitored point is inside any incident polygon (`inside_polygon` is ON, containing count > 0) or `incidents_nearby > 0` (an incident centroid within your radii). A large polygon whose centroid is outside your radius still turns this ON while it contains your location, even though `incidents_nearby` stays `0`.
+- **Person mode:** On when `incidents_nearby > 0` (within your radii)
+
+`incidents_nearby` and the per-level `containing_count` attributes keep their own meanings: `incidents_nearby` counts only incidents whose centroid is within your radii, and `containing_count` counts only incidents whose polygon contains your location. Polygon containment does not raise the warning tiers: `emergency_warning`, `watch_and_act` and `advice` are unchanged.
 
 ---
 

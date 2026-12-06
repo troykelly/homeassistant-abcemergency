@@ -89,10 +89,20 @@ def _get_emergency_attrs(
 
 
 def _is_active_alert(data: CoordinatorData) -> bool:
-    """Check if there's an active alert."""
+    """Check if there's an active alert in the monitored area.
+
+    State mode: any incident in the state.
+    Zone mode (issue #177): the monitored point is inside any incident polygon
+    (containing_count > 0) or any incident centroid is within its radius
+    (nearby_count > 0).
+    Person mode: incidents within the radius only (unchanged).
+    """
     if data.instance_type == INSTANCE_TYPE_STATE:
         return data.total_count > 0
-    return data.nearby_count is not None and data.nearby_count > 0
+    nearby = data.nearby_count is not None and data.nearby_count > 0
+    if data.instance_type == INSTANCE_TYPE_ZONE:
+        return nearby or len(data.containing_incidents) > 0
+    return nearby
 
 
 # Sensors for all instance types (based on highest_alert_level which works for all)

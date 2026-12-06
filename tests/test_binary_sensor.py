@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
@@ -1045,3 +1046,112 @@ def test_inside_polygon_incidents_expose_authority_and_status() -> None:
     assert entry["source"] == "NSW RFS"
     assert entry["warning_age_text"] == "2 hours ago"
     assert entry["warning_status"] == "last known; current validity unknown"
+
+
+def _issue177_incident(*, contains_point: bool, distance_km: float) -> EmergencyIncident:
+    """Build an untiered extreme incident for the issue #177 active_alert tests."""
+    return EmergencyIncident(
+        id="AUREMER-177",
+        headline="Extreme heat across the region",
+        alert_level="",
+        alert_text="",
+        event_type="Extreme Heat",
+        event_icon="heat",
+        status=None,
+        size=None,
+        source="Australian Government Bureau of Meteorology",
+        location=Coordinate(latitude=-33.8, longitude=155.5),
+        updated=datetime(2026, 12, 4, 6, 33, tzinfo=UTC),
+        distance_km=distance_km,
+        bearing=90.0,
+        direction="E",
+        has_polygon=True,
+        contains_point=contains_point,
+        hazard_severity="extreme",
+    )
+
+
+def _issue177_data(
+    instance_type: str,
+    *,
+    containing: bool,
+    nearby: bool,
+) -> CoordinatorData:
+    """Build coordinator data with independent containment and radius results."""
+    far = _issue177_incident(contains_point=True, distance_km=400.0)
+    near = _issue177_incident(contains_point=False, distance_km=5.0)
+    nearby_incidents = [near] if nearby else []
+    containing_incidents = [far] if containing else []
+    return CoordinatorData(
+        incidents=nearby_incidents,
+        total_count=len(nearby_incidents) + len(containing_incidents),
+        nearby_count=len(nearby_incidents),
+        instance_type=instance_type,
+        containing_incidents=containing_incidents,
+        inside_polygon=containing,
+        highest_hazard_severity="extreme" if nearby else "",
+    )
+
+
+def _issue177_states(data: CoordinatorData) -> dict[str, bool]:
+    """Evaluate every always-present binary sensor against the data."""
+    return {desc.key: desc.is_on_fn(data) for desc in BINARY_SENSOR_DESCRIPTIONS}
+
+
+class TestActiveAlertContainmentIssue177:
+    """Issue #177 ruling C: zone active_alert = containing_count > 0 or nearby_count > 0."""
+
+    def test_zone_far_centroid_containing_untiered_extreme_is_on(self) -> None:
+        """Containing polygon with a far centroid turns active_alert ON, tiers stay OFF."""
+        data = _issue177_data(INSTANCE_TYPE_ZONE, containing=True, nearby=False)
+        assert data.nearby_count == 0
+        assert _issue177_states(data) == {
+            "active_alert": True,
+            "emergency_warning": False,
+            "watch_and_act": False,
+            "advice": False,
+        }
+
+    def test_zone_nearby_only_is_on(self) -> None:
+        """A nearby incident without containment keeps active_alert ON."""
+        data = _issue177_data(INSTANCE_TYPE_ZONE, containing=False, nearby=True)
+        assert _issue177_states(data)["active_alert"] is True
+
+    def test_zone_containing_and_nearby_is_on(self) -> None:
+        """Containment plus a nearby incident turns active_alert ON."""
+        data = _issue177_data(INSTANCE_TYPE_ZONE, containing=True, nearby=True)
+        assert _issue177_states(data)["active_alert"] is True
+
+    def test_zone_neither_is_off(self) -> None:
+        """No containment and nothing nearby keeps active_alert OFF."""
+        data = _issue177_data(INSTANCE_TYPE_ZONE, containing=False, nearby=False)
+        assert _issue177_states(data)["active_alert"] is False
+
+    def test_zone_removing_containing_incident_restores_prior_value(self) -> None:
+        """Dropping the containing incident returns active_alert to its prior value."""
+        for nearby in (False, True):
+            before = _issue177_data(INSTANCE_TYPE_ZONE, containing=False, nearby=nearby)
+            during = _issue177_data(INSTANCE_TYPE_ZONE, containing=True, nearby=nearby)
+            after = _issue177_data(INSTANCE_TYPE_ZONE, containing=False, nearby=nearby)
+            prior = _issue177_states(before)["active_alert"]
+            assert _issue177_states(during)["active_alert"] is True
+            assert _issue177_states(after)["active_alert"] is prior
+
+    def test_state_mode_unchanged(self) -> None:
+        """State mode still follows total_count only."""
+        on = CoordinatorData(total_count=1, nearby_count=None, instance_type=INSTANCE_TYPE_STATE)
+        off = CoordinatorData(total_count=0, nearby_count=None, instance_type=INSTANCE_TYPE_STATE)
+        assert _issue177_states(on)["active_alert"] is True
+        assert _issue177_states(off)["active_alert"] is False
+
+    def test_person_mode_unchanged(self) -> None:
+        """Person mode still follows nearby_count only (pinned existing values)."""
+        cases = {
+            (False, False): False,
+            (False, True): True,
+            (True, True): True,
+            (True, False): False,
+        }
+        for (containing, nearby), expected in cases.items():
+            data = _issue177_data(INSTANCE_TYPE_PERSON, containing=containing, nearby=nearby)
+            assert _issue177_states(data)["active_alert"] is expected

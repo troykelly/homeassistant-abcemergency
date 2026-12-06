@@ -140,10 +140,21 @@ variables:
       {# inside_* lists carry no tier; they are filtered to the sensor's own
          level, so that level is the floor. The incident's explicit tier comes
          from the device's inside_polygon list (matched by id) when present. #}
-      {% set suffix = warning_entity.split('.')[-1] %}
-      {% set floor = 'Emergency Warning' if suffix.endswith('inside_emergency_warning')
-                     else 'Watch and Act' if suffix.endswith('inside_watch_and_act')
-                     else 'Advice' if suffix.endswith('inside_advice') else none %}
+      {# Registered ids carry the key followed by the name suffix, for example
+         binary_sensor.abc_emergency_home_inside_emergency_warning_zone; the
+         friendly name ("Inside Emergency Warning Zone") covers a renamed id. #}
+      {% set object_id = warning_entity.split('.')[-1] %}
+      {% set label = (state_attr(warning_entity, 'friendly_name') or '') | lower %}
+      {% set floor = 'Emergency Warning'
+                       if object_id is search('inside_emergency_warning(_zone)?(_\\d+)?$')
+                          or 'inside emergency warning zone' in label
+                     else 'Watch and Act'
+                       if object_id is search('inside_watch_and_act(_zone)?(_\\d+)?$')
+                          or 'inside watch and act zone' in label
+                     else 'Advice'
+                       if object_id is search('inside_advice(_zone)?(_\\d+)?$')
+                          or 'inside advice zone' in label
+                     else none %}
       {% set items = namespace(official=[], hazards=[], pick=none) %}
       {% for incident in state_attr(warning_entity, 'incidents') or [] %}
         {% if incident is mapping %}

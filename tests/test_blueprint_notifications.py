@@ -706,3 +706,82 @@ async def test_family_tier_sensor_neutral_headline_names_correct_tier(
     message = calls[0].data["message"]
     _assert_named_tier(message, tier, "Flood")
     assert f"Flood: {headline} Distance: {_flood_distance()}km" in message, message
+
+
+def _disable_inside_polygon(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Register the inside_polygon sensor as user-disabled before setup."""
+    er.async_get(hass).async_get_or_create(
+        "binary_sensor",
+        DOMAIN,
+        f"{entry.entry_id}_inside_polygon",
+        disabled_by=er.RegistryEntryDisabler.USER,
+    )
+
+
+@pytest.mark.parametrize("mode", ["queued", SHIPPED_MODE])
+@pytest.mark.parametrize(
+    "warning_key", ["inside_emergency_warning", "inside_watch_and_act", "inside_advice"]
+)
+async def test_family_inside_sensor_blank_headline_without_inside_polygon_names_tier(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, warning_key: str, mode: str | None
+) -> None:
+    """With inside_polygon disabled the tier comes from the sensor's level floor.
+
+    The real entity ids end in ``_zone`` (for example
+    ``binary_sensor.abc_emergency_home_inside_emergency_warning_zone``), so the
+    floor must match those ids; a blank tier is never acceptable.
+    """
+    _disable_inside_polygon(hass, zone_entry)
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, warning_key, mode)
+
+        await feed.poll(_response(_containing_warning("Emergency Warning", "")))
+
+    sensor = _entity(hass, zone_entry, "binary_sensor", warning_key)
+    assert sensor.endswith(f"{warning_key}_zone"), sensor
+    assert hass.states.get("binary_sensor.abc_emergency_home_inside_emergency_zone") is None
+    assert len(calls) == 1, [c.data for c in calls]
+    message = calls[0].data["message"]
+    floor = SENSOR_MIN_TIER[warning_key]
+    assert f"{floor} - Bushfire: {floor} (no headline provided)" in message, message
+    assert "Official warning" not in message, message
+    assert "Distance: 0km (inside the warning area)" in message
+    if warning_key == "inside_emergency_warning":
+        _assert_named_tier(message, "Emergency Warning", "Bushfire")
+
+
+@pytest.mark.parametrize("mode", ["queued", SHIPPED_MODE])
+@pytest.mark.parametrize(
+    ("warning_key", "tier"),
+    [
+        (key, tier)
+        for key in ("inside_emergency_warning", "inside_watch_and_act", "inside_advice")
+        for tier in TIER_RANK
+        if TIER_RANK.index(tier) >= TIER_RANK.index(SENSOR_MIN_TIER[key])
+    ],
+)
+async def test_family_inside_sensor_floor_fallback_never_below_selected_level(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, warning_key: str, tier: str, mode: str | None
+) -> None:
+    """Floor fallback path: inside_polygon absent, tier from the selected sensor.
+
+    The rendered tier is never blank and never below the selected level.
+    """
+    _disable_inside_polygon(hass, zone_entry)
+    headline = "Fire near Katoomba"
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, warning_key, mode)
+
+        await feed.poll(_response(_containing_warning(tier, headline)))
+
+    assert len(calls) == 1, [c.data for c in calls]
+    message = calls[0].data["message"]
+    assert "Official warning" not in message, message
+    named = [t for t in TIER_RANK if f"{t} - Bushfire: {headline}" in message]
+    assert len(named) == 1, message
+    floor = SENSOR_MIN_TIER[warning_key]
+    assert TIER_RANK.index(named[0]) >= TIER_RANK.index(floor), message
+    assert TIER_RANK.index(named[0]) <= TIER_RANK.index(tier), message
+    assert "Distance: 0km (inside the warning area)" in message

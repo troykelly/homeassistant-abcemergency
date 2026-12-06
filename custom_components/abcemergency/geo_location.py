@@ -16,7 +16,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import slugify
 
-from .const import DOMAIN, GeoJSONMultiPolygon, GeoJSONPolygon
+from .const import DOMAIN, INSTANCE_TYPE_PERSON, GeoJSONMultiPolygon, GeoJSONPolygon
 from .coordinator import ABCEmergencyCoordinator
 from .models import CoordinatorData, EmergencyIncident
 
@@ -110,8 +110,29 @@ class ABCEmergencyGeolocationEvent(
         return self._incident.location.longitude
 
     @property
+    def _person_location_unknown(self) -> bool:
+        """Return True when a person-mode monitored location is currently unknown.
+
+        Issue #162: while GPS is lost, distance and direction describe the last
+        known position, so the marker must not present them as current.
+        """
+        if self.coordinator.instance_type != INSTANCE_TYPE_PERSON:
+            return False
+        data = self.coordinator.data
+        return data is not None and not data.location_available
+
+    @property
+    def available(self) -> bool:
+        """Return False for person-mode markers while the person location is unknown."""
+        if not super().available:
+            return False
+        return not self._person_location_unknown
+
+    @property
     def distance(self) -> float | None:
-        """Return distance from home in km."""
+        """Return distance from home in km, or None while person location is unknown."""
+        if self._person_location_unknown:
+            return None
         return self._incident.distance_km
 
     @property
@@ -128,9 +149,10 @@ class ABCEmergencyGeolocationEvent(
             "event_icon": self._incident.event_icon,
             "status": self._incident.status,
             "agency": self._incident.source,  # Renamed from 'source' to avoid conflict with geo_location source property
-            "direction": self._incident.direction,
             "updated": self._incident.updated.isoformat(),
         }
+        if not self._person_location_unknown:
+            attrs["direction"] = self._incident.direction
         if self._incident.size:
             attrs["size"] = self._incident.size
 

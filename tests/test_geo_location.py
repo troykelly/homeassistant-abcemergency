@@ -884,3 +884,105 @@ class TestAsyncSetupEntry:
         # Should have registered listener
         mock_coordinator.async_add_listener.assert_called_once()
         entry.async_on_unload.assert_called_once()
+
+
+class TestPersonModeMarkerAvailability:
+    """Issue #162: person-mode markers must not imply location while GPS is lost."""
+
+    @staticmethod
+    def _coordinator(
+        instance_type: str,
+        location_available: bool,
+        incident: EmergencyIncident,
+    ) -> MagicMock:
+        """Build a coordinator mock with the given mode and location state."""
+        coordinator = MagicMock()
+        coordinator.instance_type = instance_type
+        coordinator.last_update_success = True
+        coordinator.data = CoordinatorData(
+            incidents=[incident],
+            total_count=1,
+            nearby_count=1,
+            instance_type=instance_type,
+            location_available=location_available,
+        )
+        return coordinator
+
+    def test_person_marker_unavailable_while_location_lost(
+        self, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """Person marker is unavailable when the person has no coordinates."""
+        coordinator = self._coordinator("person", False, mock_incident_bushfire)
+        event = ABCEmergencyGeolocationEvent(coordinator, mock_incident_bushfire)
+
+        assert event.available is False
+
+    def test_person_marker_hides_stale_distance_while_location_lost(
+        self, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """Person marker must not expose distance from the last known position."""
+        coordinator = self._coordinator("person", False, mock_incident_bushfire)
+        event = ABCEmergencyGeolocationEvent(coordinator, mock_incident_bushfire)
+
+        assert event.distance is None
+        assert "direction" not in event.extra_state_attributes
+
+    def test_person_marker_available_with_fresh_location(
+        self, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """Person marker is available with valid coordinates and keeps distance."""
+        coordinator = self._coordinator("person", True, mock_incident_bushfire)
+        event = ABCEmergencyGeolocationEvent(coordinator, mock_incident_bushfire)
+
+        assert event.available is True
+        assert event.distance == mock_incident_bushfire.distance_km
+        assert event.latitude == mock_incident_bushfire.location.latitude
+        assert event.longitude == mock_incident_bushfire.location.longitude
+
+    def test_person_marker_recovers_when_location_returns(
+        self, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """Person marker becomes available again when coordinates return."""
+        coordinator = self._coordinator("person", False, mock_incident_bushfire)
+        event = ABCEmergencyGeolocationEvent(coordinator, mock_incident_bushfire)
+        assert event.available is False
+
+        coordinator.data = CoordinatorData(
+            incidents=[mock_incident_bushfire],
+            total_count=1,
+            nearby_count=1,
+            instance_type="person",
+            location_available=True,
+        )
+
+        assert event.available is True
+        assert event.distance == mock_incident_bushfire.distance_km
+
+    def test_zone_marker_unaffected_by_location_flag(
+        self, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """Zone markers stay available as before."""
+        coordinator = self._coordinator("zone", False, mock_incident_bushfire)
+        event = ABCEmergencyGeolocationEvent(coordinator, mock_incident_bushfire)
+
+        assert event.available is True
+        assert event.distance == mock_incident_bushfire.distance_km
+
+    def test_state_marker_unaffected_by_location_flag(
+        self, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """State markers stay available as before."""
+        coordinator = self._coordinator("state", False, mock_incident_bushfire)
+        event = ABCEmergencyGeolocationEvent(coordinator, mock_incident_bushfire)
+
+        assert event.available is True
+
+    def test_marker_unavailable_when_coordinator_update_failed(
+        self, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """Marker stays unavailable when the last coordinator update failed."""
+        coordinator = self._coordinator("zone", True, mock_incident_bushfire)
+        coordinator.last_update_success = False
+        event = ABCEmergencyGeolocationEvent(coordinator, mock_incident_bushfire)
+
+        assert event.available is False

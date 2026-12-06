@@ -205,17 +205,17 @@ script:
           message: |
             Current emergency status for family:
 
-            🏠 Home: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') else 'Clear' }}
+            🏠 Home: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') else ('Clear' if is_state('binary_sensor.abc_emergency_home_active_alert', 'off') else 'Unknown') }}
             {% if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') %}
             Nearest: {{ states('sensor.abc_emergency_home_nearest_incident') }}km
             {% endif %}
 
-            👨 Dad: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') else 'Clear' }}
+            👨 Dad: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') else ('Clear' if is_state('binary_sensor.abc_emergency_dad_active_alert', 'off') else 'Unknown') }}
             {% if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') %}
             Nearest: {{ states('sensor.abc_emergency_dad_nearest_incident') }}km
             {% endif %}
 
-            👩 Mum: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') else 'Clear' }}
+            👩 Mum: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') else ('Clear' if is_state('binary_sensor.abc_emergency_mum_active_alert', 'off') else 'Unknown') }}
             {% if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') %}
             Nearest: {{ states('sensor.abc_emergency_mum_nearest_incident') }}km
             {% endif %}

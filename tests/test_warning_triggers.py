@@ -85,6 +85,21 @@ class TestWarningTriggerRegistration:
         assert validated["options"] == {"config_entry_id": "entry-a", "event_type": "Bushfire"}
 
 
+class TestCurrentlyCoveredRegistration:
+    """The picker must offer the currently-covered condition with validated options."""
+
+    async def test_lists_currently_covered_condition(self, hass: HomeAssistant) -> None:
+        conditions = await condition_module.async_get_conditions(hass)
+        assert set(conditions) == {"currently_covered"}
+
+    async def test_options_accept_entry_and_optional_hazard(self, hass: HomeAssistant) -> None:
+        condition_cls = (await condition_module.async_get_conditions(hass))["currently_covered"]
+        validated = await condition_cls.async_validate_config(
+            hass, {"options": {"config_entry_id": "entry-a", "event_type": "Bushfire"}}
+        )
+        assert validated["options"] == {"config_entry_id": "entry-a", "event_type": "Bushfire"}
+
+
 class TestWarningEnteredTrigger:
     """Entered trigger fires only for the selected entry and hazard."""
 

@@ -1,0 +1,6 @@
+# Declared minimum Home Assistant Core lane (#133); keep in step with hacs.json.
+# pytest-homeassistant-custom-component 0.13.190 pins homeassistant==2024.12.0.
+pytest-homeassistant-custom-component==0.13.190
+shapely==2.0.6
+# Newer pycares starts a shutdown thread that the 2024.12 test harness flags as lingering.
+pycares==4.4.0

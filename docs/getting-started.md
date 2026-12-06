@@ -13,7 +13,7 @@ This guide walks you through installing and configuring ABC Emergency for Home A
 
 Before installing, ensure you have:
 
-- **Home Assistant** 2024.1.0 or newer
+- **Home Assistant** 2024.12.0 or newer
 - **HACS** (Home Assistant Community Store) installed - [Install HACS](https://hacs.xyz/docs/setup/download)
 - An Australian location configured in Home Assistant (for Zone/Person modes)
 

@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **Minimum Home Assistant Core raised to 2024.12.0** - The previously declared 2024.1.0 could not load the config flow (`ConfigFlowResult` arrived in 2024.4.0) and the options flow relies on `OptionsFlow.config_entry`, which Core provides only from 2024.12.0. HACS metadata, README and docs now declare 2024.12.0, and CI installs the release zip on that Core and on the current pinned Core (#133)
+
 - **`emergency_warning` no longer fires from raw hazard severity alone** - An incident with hazard severity `extreme` but no explicit Australian Warning System tier (empty prepared text, no matched AWS level) now leaves `binary_sensor.*_emergency_warning` off (#145)
   - Only an explicitly issued Emergency Warning tier turns the sensor on; `watch_and_act` and `advice` stay off for the same incident
   - `active_alert` still turns on because the incident is present in the monitored area

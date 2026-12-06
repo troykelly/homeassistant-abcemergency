@@ -148,9 +148,22 @@ incidents:
 | `Emergency` | Emergency Warning (Red) | Highest level - immediate danger |
 | `Watch and Act` | Watch and Act (Orange) | Heightened threat - prepare to act |
 | `Advice` | Advice (Yellow) | Incident occurring - stay informed |
-| `none` | No active alerts | No warnings currently active |
+| `none` | No official tier | No Advice, Watch and Act or Emergency Warning tier is confirmed. This is not an all-clear: an untiered hazard can still be active, so check `highest_hazard_severity` (for example `extreme`) and `active_alert` |
 
 **Example state:** `Watch and Act`
+
+---
+
+#### highest_hazard_severity
+
+| Property | Value |
+|----------|-------|
+| **Entity ID** | `sensor.abc_emergency_*_highest_hazard_severity` |
+| **State** | Highest raw hazard severity (`extreme`, `severe`, `moderate`, `minor`), `unclassified` (incidents present but none has a recognised severity), or `unknown` (no incidents) |
+
+**Description:** Available for all instance types (State, Zone and Person modes). The highest raw hazard severity across incidents in the monitored area. It is independent of the Australian Warning System tier. An incident can be `extreme` while no official tier is confirmed (the untiered extreme case).
+
+**Untiered extreme:** When this sensor is `extreme` but no official tier is confirmed, `active_alert` stays ON and `emergency_warning`, `watch_and_act` and `advice` stay OFF. Treat it as an urgent hazard: check the source instructions and follow the issuing authority. It is never an all-clear.
 
 ---
 
@@ -319,19 +332,6 @@ alert_level: "Emergency"
 event_type: "Bushfire"
 direction: "NW"
 ```
-
----
-
-#### highest_hazard_severity
-
-| Property | Value |
-|----------|-------|
-| **Entity ID** | `sensor.abc_emergency_*_highest_hazard_severity` |
-| **State** | Highest raw hazard severity (`extreme`, `severe`, `moderate`, `minor`), or `unknown` |
-
-**Description:** The highest raw hazard severity across incidents in the monitored area. It is independent of the Australian Warning System tier. An incident can be `extreme` while no official tier is confirmed (the untiered extreme case).
-
-**Untiered extreme:** When this sensor is `extreme` but no official tier is confirmed, `active_alert` stays ON and `emergency_warning`, `watch_and_act` and `advice` stay OFF. Treat it as an urgent hazard: check the source instructions and follow the issuing authority. It is never an all-clear.
 
 ---
 

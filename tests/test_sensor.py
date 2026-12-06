@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
+import pytest
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, UnitOfLength
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -290,6 +292,43 @@ class TestSensorValueFunctions:
         """Test nearest_incident returns distance."""
         desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
         assert desc.value_fn(mock_coordinator_data) == 10.5
+
+    @pytest.mark.parametrize(
+        ("distance_km", "expected"),
+        [
+            (0.0, 0.0),
+            (0.04, 0.04),
+            (1.234, 1.234),
+        ],
+    )
+    def test_nearest_incident_value_keeps_native_precision(
+        self,
+        mock_coordinator_data: CoordinatorData,
+        distance_km: float,
+        expected: float,
+    ) -> None:
+        """Nearest distance is not rounded away before Home Assistant sees it."""
+        desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
+        data = dataclasses.replace(mock_coordinator_data, nearest_distance_km=distance_km)
+        assert desc.value_fn(data) == expected
+
+    def test_nearest_incident_raw_states_stay_distinct(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """Sub-100 m distances stay distinct and numerically comparable."""
+        desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
+        near = desc.value_fn(dataclasses.replace(mock_coordinator_data, nearest_distance_km=0.04))
+        zero = desc.value_fn(dataclasses.replace(mock_coordinator_data, nearest_distance_km=0.0))
+        assert near is not None
+        assert zero is not None
+        assert zero != near
+        assert near < 0.1
+
+    def test_nearest_incident_suggests_display_precision(self) -> None:
+        """Display precision is a suggestion, not a value rounding."""
+        desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
+        assert desc.suggested_display_precision == 1
 
     def test_nearest_incident_value_none(
         self,

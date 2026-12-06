@@ -408,6 +408,164 @@ class ABCEmergencyConfigFlow(ConfigFlow, domain=DOMAIN):
             ),
         )
 
+    async def async_step_reconfigure(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Replace the monitored target of an existing entry in place."""
+        entry = self._get_reconfigure_entry()
+        instance_type = entry.data.get(CONF_INSTANCE_TYPE, INSTANCE_TYPE_STATE)
+        if instance_type == INSTANCE_TYPE_ZONE:
+            return await self._async_reconfigure_zone(entry, user_input)
+        if instance_type == INSTANCE_TYPE_PERSON:
+            return await self._async_reconfigure_person(entry, user_input)
+        return await self._async_reconfigure_state(entry, user_input)
+
+    def _async_other_entry_ids(self, entry: ConfigEntry) -> set[str | None]:
+        """Return unique ids of every other entry for this integration."""
+        return {
+            other.unique_id
+            for other in self._async_current_entries(include_ignore=False)
+            if other.entry_id != entry.entry_id
+        }
+
+    async def _async_reconfigure_state(
+        self,
+        entry: ConfigEntry,
+        user_input: dict[str, Any] | None,
+    ) -> ConfigFlowResult:
+        """Reconfigure the monitored state/territory."""
+        errors: dict[str, str] = {}
+        current_state = str(entry.data[CONF_STATE])
+
+        if user_input is not None:
+            state = user_input[CONF_STATE]
+            unique_id = f"abc_emergency_state_{state}"
+            if unique_id in self._async_other_entry_ids(entry):
+                errors["base"] = "already_configured"
+            else:
+                try:
+                    session = async_get_clientsession(self.hass)
+                    client = ABCEmergencyClient(session)
+                    await client.async_get_emergencies_by_state(state)
+                except ABCEmergencyConnectionError:
+                    errors["base"] = "cannot_connect"
+                except ABCEmergencyAPIError:
+                    errors["base"] = "api_error"
+                except Exception:
+                    _LOGGER.exception("Unexpected error during API test")
+                    errors["base"] = "unknown"
+
+            if not errors:
+                state_name = STATE_NAMES.get(state, state.upper())
+                return self.async_update_reload_and_abort(
+                    entry,
+                    unique_id=unique_id,
+                    title=f"ABC Emergency ({state_name})",
+                    data_updates={CONF_STATE: state},
+                    reason="reconfigure_successful",
+                )
+
+        state_options = [
+            SelectOptionDict(value=code, label=STATE_NAMES.get(code, code.upper()))
+            for code in STATES
+        ]
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_STATE, default=current_state): SelectSelector(
+                        SelectSelectorConfig(
+                            options=state_options,
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                }
+            ),
+            errors=errors,
+        )
+
+    async def _async_reconfigure_zone(
+        self,
+        entry: ConfigEntry,
+        user_input: dict[str, Any] | None,
+    ) -> ConfigFlowResult:
+        """Move the monitored zone location, keeping its name and radii."""
+        if user_input is not None:
+            location = user_input.get("location", {})
+            return self.async_update_reload_and_abort(
+                entry,
+                data_updates={
+                    CONF_LATITUDE: location.get("latitude"),
+                    CONF_LONGITUDE: location.get("longitude"),
+                },
+                reason="reconfigure_successful",
+            )
+
+        default_location = {
+            "latitude": entry.data[CONF_LATITUDE],
+            "longitude": entry.data[CONF_LONGITUDE],
+        }
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("location", default=default_location): LocationSelector(
+                        LocationSelectorConfig(radius=False, icon="mdi:map-marker")
+                    ),
+                }
+            ),
+        )
+
+    async def _async_reconfigure_person(
+        self,
+        entry: ConfigEntry,
+        user_input: dict[str, Any] | None,
+    ) -> ConfigFlowResult:
+        """Replace the monitored person entity, keeping radii."""
+        errors: dict[str, str] = {}
+        current_person = str(entry.data[CONF_PERSON_ENTITY_ID])
+
+        if user_input is not None:
+            person_entity_id = user_input[CONF_PERSON_ENTITY_ID]
+            entity_slug = slugify(person_entity_id.replace(".", "_"))
+            unique_id = f"abc_emergency_person_{entity_slug}"
+            if unique_id in self._async_other_entry_ids(entry):
+                errors["base"] = "already_configured"
+            else:
+                ent_reg = er.async_get(self.hass)
+                entity_entry = ent_reg.async_get(person_entity_id)
+                if entity_entry and entity_entry.name:
+                    person_name = entity_entry.name
+                else:
+                    state = self.hass.states.get(person_entity_id)
+                    if state and state.attributes.get("friendly_name"):
+                        person_name = state.attributes["friendly_name"]
+                    else:
+                        person_name = person_entity_id.split(".")[-1].replace("_", " ").title()
+                return self.async_update_reload_and_abort(
+                    entry,
+                    unique_id=unique_id,
+                    title=f"ABC Emergency ({person_name})",
+                    data_updates={
+                        CONF_PERSON_ENTITY_ID: person_entity_id,
+                        CONF_PERSON_NAME: person_name,
+                    },
+                    reason="reconfigure_successful",
+                )
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_PERSON_ENTITY_ID, default=current_person): EntitySelector(
+                        EntitySelectorConfig(domain="person")
+                    ),
+                }
+            ),
+            errors=errors,
+        )
+
     @staticmethod
     @callback
     def async_get_options_flow(

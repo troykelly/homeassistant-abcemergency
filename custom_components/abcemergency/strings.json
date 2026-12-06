@@ -55,6 +55,15 @@
           "radius_heat": "Extreme heat radius",
           "radius_other": "Other incidents radius"
         }
+      },
+      "reconfigure": {
+        "title": "Reconfigure ABC Emergency",
+        "description": "Choose the new monitored target. The entry, its entities and their radii are kept.",
+        "data": {
+          "state": "State/Territory",
+          "location": "Location",
+          "person_entity_id": "Person"
+        }
       }
     },
     "error": {
@@ -62,10 +71,12 @@
       "api_error": "ABC Emergency API returned an error. Please try again later.",
       "unknown": "Unexpected error occurred. Check logs for details.",
       "name_required": "Please enter a zone name",
-      "person_required": "Please select a person entity"
+      "person_required": "Please select a person entity",
+      "already_configured": "This target is already monitored by another entry"
     },
     "abort": {
-      "already_configured": "This configuration is already set up"
+      "already_configured": "This configuration is already set up",
+      "reconfigure_successful": "Configuration updated"
     }
   },
   "options": {

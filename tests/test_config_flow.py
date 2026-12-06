@@ -847,3 +847,231 @@ class TestOptionsFlow:
 
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert result["data"][CONF_RADIUS_BUSHFIRE] == 75
+
+
+async def _create_entry(
+    hass: HomeAssistant,
+    steps: list[dict[str, object]],
+) -> ConfigEntry:
+    """Create a config entry through the user flow and return it."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    for step in steps:
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], step)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    return result["result"]
+
+
+async def _start_reconfigure(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, object]:
+    """Start the reconfigure flow for an existing entry."""
+    return await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+    )
+
+
+class TestReconfigureFlow:
+    """Test reconfiguring an existing entry without deleting it."""
+
+    async def test_reconfigure_state_changes_monitored_state(
+        self,
+        hass: HomeAssistant,
+        mock_api_client: AsyncMock,
+        mock_setup_entry: AsyncMock,
+    ) -> None:
+        """Reconfigure replaces the state, keeping entry id and title stable."""
+        entry = await _create_entry(
+            hass,
+            [
+                {CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE},
+                {CONF_STATE: "nsw"},
+            ],
+        )
+        entry_id = entry.entry_id
+
+        result = await _start_reconfigure(hass, entry)
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "reconfigure"
+
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_STATE: "vic"}
+        )
+
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "reconfigure_successful"
+        updated = hass.config_entries.async_get_entry(entry_id)
+        assert updated is not None
+        assert updated.data[CONF_STATE] == "vic"
+        assert updated.unique_id == "abc_emergency_state_vic"
+
+    async def test_reconfigure_state_invalid_target_changes_nothing(
+        self,
+        hass: HomeAssistant,
+        mock_api_client: AsyncMock,
+        mock_setup_entry: AsyncMock,
+    ) -> None:
+        """A failing API check for the new state shows an error and keeps the entry."""
+        entry = await _create_entry(
+            hass,
+            [
+                {CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE},
+                {CONF_STATE: "nsw"},
+            ],
+        )
+        mock_api_client.return_value.async_get_emergencies_by_state = AsyncMock(
+            side_effect=ABCEmergencyConnectionError("down")
+        )
+
+        result = await _start_reconfigure(hass, entry)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_STATE: "vic"}
+        )
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {"base": "cannot_connect"}
+        unchanged = hass.config_entries.async_get_entry(entry.entry_id)
+        assert unchanged is not None
+        assert unchanged.data[CONF_STATE] == "nsw"
+        assert unchanged.unique_id == "abc_emergency_state_nsw"
+
+    async def test_reconfigure_state_duplicate_target_changes_nothing(
+        self,
+        hass: HomeAssistant,
+        mock_api_client: AsyncMock,
+        mock_setup_entry: AsyncMock,
+    ) -> None:
+        """Choosing a state another entry already monitors shows an error."""
+        entry = await _create_entry(
+            hass,
+            [
+                {CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE},
+                {CONF_STATE: "nsw"},
+            ],
+        )
+        await _create_entry(
+            hass,
+            [
+                {CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE},
+                {CONF_STATE: "vic"},
+            ],
+        )
+
+        result = await _start_reconfigure(hass, entry)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_STATE: "vic"}
+        )
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {"base": "already_configured"}
+        unchanged = hass.config_entries.async_get_entry(entry.entry_id)
+        assert unchanged is not None
+        assert unchanged.data[CONF_STATE] == "nsw"
+
+    async def test_reconfigure_zone_moves_location_keeps_radii(
+        self,
+        hass: HomeAssistant,
+        mock_setup_entry: AsyncMock,
+    ) -> None:
+        """Reconfigure moves a zone and keeps its name, radii and entry id."""
+        hass.config.latitude = -33.8688
+        hass.config.longitude = 151.2093
+        entry = await _create_entry(
+            hass,
+            [
+                {CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE},
+                {
+                    CONF_ZONE_NAME: "Home",
+                    "location": {"latitude": -33.8688, "longitude": 151.2093},
+                },
+                {CONF_RADIUS_BUSHFIRE: 77},
+            ],
+        )
+        entry_id = entry.entry_id
+
+        result = await _start_reconfigure(hass, entry)
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "reconfigure"
+
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {"location": {"latitude": -37.8136, "longitude": 144.9631}},
+        )
+
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "reconfigure_successful"
+        updated = hass.config_entries.async_get_entry(entry_id)
+        assert updated is not None
+        assert updated.data[CONF_LATITUDE] == -37.8136
+        assert updated.data[CONF_LONGITUDE] == 144.9631
+        assert updated.data[CONF_ZONE_NAME] == "Home"
+        assert updated.data[CONF_RADIUS_BUSHFIRE] == 77
+        assert updated.title == "ABC Emergency (Home)"
+
+    async def test_reconfigure_person_replaces_person_entity(
+        self,
+        hass: HomeAssistant,
+        mock_setup_entry: AsyncMock,
+    ) -> None:
+        """Reconfigure swaps the monitored person and keeps entry id and radii."""
+        entry = await _create_entry(
+            hass,
+            [
+                {CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON},
+                {CONF_PERSON_ENTITY_ID: "person.dad"},
+                {CONF_RADIUS_BUSHFIRE: 66},
+            ],
+        )
+        entry_id = entry.entry_id
+
+        result = await _start_reconfigure(hass, entry)
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "reconfigure"
+
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_PERSON_ENTITY_ID: "person.mum"}
+        )
+
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "reconfigure_successful"
+        updated = hass.config_entries.async_get_entry(entry_id)
+        assert updated is not None
+        assert updated.data[CONF_PERSON_ENTITY_ID] == "person.mum"
+        assert updated.data[CONF_PERSON_NAME] == "Mum"
+        assert updated.data[CONF_RADIUS_BUSHFIRE] == 66
+        assert updated.unique_id == "abc_emergency_person_person_mum"
+
+    async def test_reconfigure_person_duplicate_target_changes_nothing(
+        self,
+        hass: HomeAssistant,
+        mock_setup_entry: AsyncMock,
+    ) -> None:
+        """Choosing a person another entry already monitors shows an error."""
+        entry = await _create_entry(
+            hass,
+            [
+                {CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON},
+                {CONF_PERSON_ENTITY_ID: "person.dad"},
+                {},
+            ],
+        )
+        await _create_entry(
+            hass,
+            [
+                {CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON},
+                {CONF_PERSON_ENTITY_ID: "person.mum"},
+                {},
+            ],
+        )
+
+        result = await _start_reconfigure(hass, entry)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_PERSON_ENTITY_ID: "person.mum"}
+        )
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {"base": "already_configured"}
+        unchanged = hass.config_entries.async_get_entry(entry.entry_id)
+        assert unchanged is not None
+        assert unchanged.data[CONF_PERSON_ENTITY_ID] == "person.dad"
+        assert unchanged.unique_id == "abc_emergency_person_person_dad"

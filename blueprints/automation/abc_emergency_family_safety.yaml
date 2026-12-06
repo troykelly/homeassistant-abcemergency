@@ -87,22 +87,54 @@ variables:
   #   the notification always names that incident (its explicit tier is looked
   #   up by headline and distance), even when its headline is blank;
   # - containment sensors (inside_*) list the incidents whose polygons contain
-  #   the location, already filtered to their level (inside_polygon prefers
-  #   official tiers);
-  # - advice / active_alert fall back to explicit official AWS tiers (Advice or above).
-  # Where no official tier exists (active_alert / inside_polygon), the incident is
-  # reported as a hazard with no official warning level confirmed.
+  #   the location, already filtered to their level; the highest-tier one is named;
+  # - advice / active_alert name a containing official warning first, then the
+  #   nearest explicit official AWS tier (Advice or above), then a hazard.
+  # A tier is stated exactly only when a list carries it (inside_polygon or the
+  # incident lists) or the containment lists prove it; otherwise it is stated as
+  # a floor ("Watch and Act or higher"). Where no official tier exists the
+  # incident is reported as a hazard with no official warning level confirmed.
   warning_incident: >-
     {% set tiers = ['Emergency Warning', 'Watch and Act', 'Advice'] %}
     {% set severities = ['extreme', 'severe', 'moderate', 'minor'] %}
     {% set device = device_id(nearest_sensor) %}
-    {% set ns = namespace(official=[], hazards=[], match=none, pick=none, tier_by_id={}) %}
+    {% set ns = namespace(official=[], hazards=[], match=none, pick=none, tier_by_id={},
+                          floor_by_id={}, present=[], contain={}) %}
     {% for entity in (device_entities(device) if device else []) %}
-      {% for incident in state_attr(entity, 'incidents') or [] %}
-        {% if incident is mapping and incident.get('id')
-              and incident.get('official_warning_tier') in tiers %}
-          {% set ns.tier_by_id = dict(ns.tier_by_id,
-                                      **{incident.id: incident.official_warning_tier}) %}
+      {# Containment level lists: registered ids end in _zone (for example
+         binary_sensor.abc_emergency_home_inside_emergency_warning_zone); the
+         friendly name ("Inside Emergency Warning Zone") covers a renamed id. #}
+      {% set oid = entity.split('.')[-1] %}
+      {% set lbl = (state_attr(entity, 'friendly_name') or '') | lower %}
+      {% set efloor = 'Emergency Warning'
+                        if oid is search('inside_emergency_warning(_zone)?(_\\d+)?$')
+                           or 'inside emergency warning zone' in lbl
+                      else 'Watch and Act'
+                        if oid is search('inside_watch_and_act(_zone)?(_\\d+)?$')
+                           or 'inside watch and act zone' in lbl
+                      else 'Advice'
+                        if oid is search('inside_advice(_zone)?(_\\d+)?$')
+                           or 'inside advice zone' in lbl
+                      else none %}
+      {% set listed = state_attr(entity, 'incidents') %}
+      {% if efloor and listed is not none %}
+        {% set ns.present = ns.present + [efloor] %}
+      {% endif %}
+      {% for incident in listed or [] %}
+        {% if incident is mapping and incident.get('id') %}
+          {% if incident.get('official_warning_tier') in tiers %}
+            {% set ns.tier_by_id = dict(ns.tier_by_id,
+                                        **{incident.id: incident.official_warning_tier}) %}
+          {% endif %}
+          {% if efloor and (incident.id not in ns.floor_by_id
+                            or tiers.index(efloor) < tiers.index(ns.floor_by_id[incident.id])) %}
+            {% set ns.floor_by_id = dict(ns.floor_by_id, **{incident.id: efloor}) %}
+          {% endif %}
+          {% if entity.startswith('binary_sensor.') or incident.get('contains_point') %}
+            {% set ns.contain = dict(ns.contain,
+                                     **{incident.id: dict(ns.contain.get(incident.id, {}),
+                                                          **incident)}) %}
+          {% endif %}
         {% endif %}
         {% if incident is mapping and incident.get('distance_km') is number %}
           {% if incident.get('official_warning_tier') in tiers %}
@@ -113,6 +145,38 @@ variables:
         {% endif %}
       {% endfor %}
     {% endfor %}
+    {# Tier of each containing incident: exact from a tier-carrying list, else
+       the highest containment list holding it, exact only when every higher
+       list is present (so the incident is proven absent from them). #}
+    {% set rs = namespace(tier={}, official=[], hazards=[], pick=none) %}
+    {% for id in ns.floor_by_id.keys() | list + ns.tier_by_id.keys() | list %}
+      {% set fl = ns.floor_by_id.get(id) %}
+      {% set label = ns.tier_by_id.get(id)
+                     or (fl if fl == 'Emergency Warning'
+                         or tiers[:tiers.index(fl)] | reject('in', ns.present) | list | length == 0
+                         else fl ~ ' or higher') %}
+      {% set rs.tier = dict(rs.tier, **{id: [ns.tier_by_id.get(id) or fl, label]}) %}
+    {% endfor %}
+    {% for id, incident in ns.contain.items() %}
+      {% if id in rs.tier %}
+        {% set rs.official = rs.official + [dict(incident, rank=rs.tier[id][0],
+                                                 official_warning_tier=rs.tier[id][1])] %}
+      {% elif 'official_warning_tier' in incident and not incident.official_warning_tier %}
+        {% set rs.hazards = rs.hazards + [incident] %}
+      {% endif %}
+    {% endfor %}
+    {% if not rs.official and not rs.hazards
+          and state_attr(nearest_sensor, 'contains_point') is true %}
+      {% set near = {'headline': state_attr(nearest_sensor, 'headline'),
+                     'event_type': state_attr(nearest_sensor, 'event_type'),
+                     'hazard_severity': state_attr(nearest_sensor, 'hazard_severity')} %}
+      {% set near_tier = state_attr(nearest_sensor, 'official_warning_tier') %}
+      {% if near_tier in tiers %}
+        {% set rs.official = [dict(near, rank=near_tier, official_warning_tier=near_tier)] %}
+      {% elif not near_tier %}
+        {% set rs.hazards = [near] %}
+      {% endif %}
+    {% endif %}
     {% if not check_warnings or warning_entity is not string or warning_entity == '' %}
       {{ {} }}
     {% elif state_attr(warning_entity, 'nearest_headline') is not none
@@ -137,33 +201,18 @@ variables:
           'tier': ns.match.official_warning_tier if ns.match is not none else none,
           'event_type': ns.match.get('event_type') if ns.match is not none else none} }}
     {% elif state_attr(warning_entity, 'incidents') is not none %}
-      {# inside_* lists carry no tier; they are filtered to the sensor's own
-         level, so that level is the floor. The incident's explicit tier comes
-         from the device's inside_polygon list (matched by id) when present. #}
-      {# Registered ids carry the key followed by the name suffix, for example
-         binary_sensor.abc_emergency_home_inside_emergency_warning_zone; the
-         friendly name ("Inside Emergency Warning Zone") covers a renamed id. #}
-      {% set object_id = warning_entity.split('.')[-1] %}
-      {% set label = (state_attr(warning_entity, 'friendly_name') or '') | lower %}
-      {% set floor = 'Emergency Warning'
-                       if object_id is search('inside_emergency_warning(_zone)?(_\\d+)?$')
-                          or 'inside emergency warning zone' in label
-                     else 'Watch and Act'
-                       if object_id is search('inside_watch_and_act(_zone)?(_\\d+)?$')
-                          or 'inside watch and act zone' in label
-                     else 'Advice'
-                       if object_id is search('inside_advice(_zone)?(_\\d+)?$')
-                          or 'inside advice zone' in label
-                     else none %}
+      {# inside_* lists carry no tier and are filtered to the sensor's own level;
+         the highest resolved tier among the listed incidents is named, so a
+         co-containing lower incident never replaces a higher one. #}
       {% set items = namespace(official=[], hazards=[], pick=none) %}
       {% for incident in state_attr(warning_entity, 'incidents') or [] %}
         {% if incident is mapping %}
-          {% if 'official_warning_tier' not in incident
-                or incident.get('official_warning_tier') in tiers %}
-            {% set tier = incident.get('official_warning_tier')
-                          or ns.tier_by_id.get(incident.get('id')) or floor %}
+          {% if incident.get('id') in rs.tier %}
             {% set items.official = items.official
-                                    + [dict(incident, official_warning_tier=tier)] %}
+                                    + [dict(incident, rank=rs.tier[incident.id][0],
+                                            official_warning_tier=rs.tier[incident.id][1])] %}
+          {% elif 'official_warning_tier' not in incident %}
+            {% set items.official = items.official + [dict(incident, rank=none)] %}
           {% elif not incident.get('official_warning_tier') %}
             {% set items.hazards = items.hazards + [incident] %}
           {% endif %}
@@ -171,7 +220,7 @@ variables:
       {% endfor %}
       {% for tier in tiers %}
         {% for incident in items.official %}
-          {% if items.pick is none and incident.official_warning_tier == tier %}
+          {% if items.pick is none and incident.rank == tier %}
             {% set items.pick = incident %}
           {% endif %}
         {% endfor %}
@@ -180,7 +229,7 @@ variables:
         {% set first = items.pick if items.pick is not none else items.official[0] %}
         {{ {'kind': 'official',
             'headline': first.get('headline') or '',
-            'tier': first.official_warning_tier,
+            'tier': first.get('official_warning_tier'),
             'event_type': first.get('event_type'),
             'inside': true} }}
       {% elif items.hazards %}
@@ -194,6 +243,19 @@ variables:
       {% else %}
         {{ {} }}
       {% endif %}
+    {% elif rs.official %}
+      {% for tier in tiers %}
+        {% for incident in rs.official %}
+          {% if rs.pick is none and incident.rank == tier %}
+            {% set rs.pick = incident %}
+          {% endif %}
+        {% endfor %}
+      {% endfor %}
+      {{ {'kind': 'official',
+          'headline': rs.pick.get('headline') or '',
+          'tier': rs.pick.official_warning_tier,
+          'event_type': rs.pick.get('event_type'),
+          'inside': true} }}
     {% elif ns.official %}
       {% set first = (ns.official | sort(attribute='distance_km'))[0] %}
       {{ {'kind': 'official',
@@ -201,6 +263,21 @@ variables:
           'tier': first.official_warning_tier,
           'event_type': first.get('event_type'),
           'distance_km': first.distance_km} }}
+    {% elif rs.hazards %}
+      {% for level in severities %}
+        {% for incident in rs.hazards %}
+          {% if rs.pick is none and incident.get('hazard_severity') == level %}
+            {% set rs.pick = incident %}
+          {% endif %}
+        {% endfor %}
+      {% endfor %}
+      {% set first = rs.pick if rs.pick is not none else rs.hazards[0] %}
+      {{ {'kind': 'hazard',
+          'headline': first.get('headline') or '',
+          'event_type': first.get('event_type'),
+          'instructions': first.get('instructions'),
+          'warning_url': first.get('warning_url'),
+          'inside': true} }}
     {% elif ns.hazards %}
       {% for level in severities %}
         {% set ranked = ns.hazards | selectattr('hazard_severity', 'eq', level)
@@ -235,17 +312,17 @@ variables:
     {%- elif w.get('kind') == 'hazard' %}{{ (w.get('headline') or 'Unnamed hazard') ~ '. '
        ~ ('Source instructions: ' ~ w.instructions if w.get('instructions')
           else 'Follow the source instructions at ' ~ w.warning_url if w.get('warning_url')
-          else 'Follow the source instructions on ABC Emergency') }}
+          else 'Follow the source instructions at https://www.abc.net.au/emergency') }}
     {%- elif w.get('kind') == 'official' %}{{ w.get('headline')
        or ((w.tier ~ ' (no headline provided)') if w.get('tier') else 'Official warning') }}
-    {%- else %}Check ABC Emergency for current details{% endif %}
+    {%- else %}Check ABC Emergency for current details at https://www.abc.net.au/emergency{% endif %}
   incident_distance: >-
     {% set w = warning_incident if warning_incident is mapping else {} %}
     {% if not check_warnings %}{{ states(nearest_sensor) }}km
     {%- elif w.get('inside') %}{{ '0km (inside the hazard area)' if w.get('kind') == 'hazard'
        else '0km (inside the warning area)' }}
     {%- elif w.get('distance_km') is number %}{{ (w.distance_km | round(1)) ~ 'km' }}
-    {%- else %}unknown{% endif %}
+    {%- else %}unknown (not reported){% endif %}
 
 condition:
   # Official-only mode notifies on the warning transition; otherwise on the

@@ -134,6 +134,33 @@ def _containing_emergency_warning() -> dict[str, Any]:
     return record
 
 
+def _containing_untiered_hazard() -> dict[str, Any]:
+    """Extreme storm hazard with no official AWS tier whose polygon contains home."""
+    record = _emergency(
+        "AUREMER-STORM", "Storm hazard Hornsby", "Storm", "extreme", "", HOME_LAT + 0.01
+    )
+    record["cardBody"]["instructions"] = "Stay indoors away from windows"
+    record["geometry"] = {
+        "type": "GeometryCollection",
+        "geometries": [
+            {"type": "Point", "coordinates": [HOME_LON, HOME_LAT + 0.01]},
+            {
+                "type": "Polygon",
+                "coordinates": [
+                    [
+                        [HOME_LON - 0.05, HOME_LAT - 0.05],
+                        [HOME_LON + 0.05, HOME_LAT - 0.05],
+                        [HOME_LON + 0.05, HOME_LAT + 0.05],
+                        [HOME_LON - 0.05, HOME_LAT + 0.05],
+                        [HOME_LON - 0.05, HOME_LAT - 0.05],
+                    ]
+                ],
+            },
+        ],
+    }
+    return record
+
+
 def _response(*emergencies: dict[str, Any]) -> dict[str, Any]:
     """Wrap records in an emergencySearch response."""
     return {
@@ -445,30 +472,97 @@ async def test_family_advice_sensor_shipped_mode_matches_queued(
 
 
 @pytest.mark.parametrize("mode", ["queued", SHIPPED_MODE])
-async def test_family_inside_emergency_warning_never_names_lower_advice(
-    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+@pytest.mark.parametrize(
+    "warning_key", ["inside_emergency_warning", "inside_watch_and_act", "inside_advice"]
+)
+async def test_family_inside_level_sensor_never_names_lower_incident(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, warning_key: str, mode: str | None
 ) -> None:
     """Containment sensor selected: the notification names the containing warning.
 
-    An official Emergency Warning polygon contains home and an Advice flood is
-    3 km away. No notification may name the Advice flood.
+    An official Emergency Warning polygon and an untiered extreme hazard polygon
+    contain home, an Advice flood is 3 km away and a minor fire 1 km away. No
+    notification may name an incident that is not a containing warning at or
+    above the selected sensor's level.
     """
     with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
         feed = await _start(hass, zone_entry, client_class.return_value, _response())
-        calls = await _setup_family(hass, zone_entry, "inside_emergency_warning", mode)
+        calls = await _setup_family(hass, zone_entry, warning_key, mode)
 
-        await feed.poll(_response(_containing_emergency_warning(), NEAR_ADVICE_FLOOD))
+        await feed.poll(
+            _response(
+                _containing_untiered_hazard(),
+                _containing_emergency_warning(),
+                NEAR_ADVICE_FLOOD,
+                MINOR_FIRE,
+            )
+        )
 
-    assert (
-        hass.states.get(
-            _entity(hass, zone_entry, "binary_sensor", "inside_emergency_warning")
-        ).state
-        == "on"
-    )
-    assert calls, "inside_emergency_warning turning on must notify"
+    assert hass.states.get(_entity(hass, zone_entry, "binary_sensor", warning_key)).state == "on"
+    assert calls, f"{warning_key} turning on must notify"
     for call in calls:
         assert "Neutral Bay" not in call.data["message"], call.data
+        assert "Minor grass fire" not in call.data["message"], call.data
+        assert "Storm hazard Hornsby" not in call.data["message"], call.data
     assert len(calls) == 1
     message = calls[0].data["message"]
     assert "Emergency Warning Blue Mountains fire" in message
     assert "inside the warning area" in message
+
+
+@pytest.mark.parametrize("mode", ["queued", SHIPPED_MODE])
+async def test_family_emergency_warning_blank_headline_never_names_other_incident(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """A blank official headline must not fall through to a different incident.
+
+    The official Emergency Warning 8 km away has no headline; an Advice flood
+    is 3 km away. The notification names the Emergency Warning by its tier and
+    distance, never the Advice flood.
+    """
+    blank_warning = dict(EXTREME_FLOOD, headline="")
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, "emergency_warning", mode)
+
+        await feed.poll(_response(blank_warning, NEAR_ADVICE_FLOOD))
+
+    assert len(calls) == 1, [c.data for c in calls]
+    message = calls[0].data["message"]
+    assert "Neutral Bay" not in message
+    assert "Advice" not in message
+    assert "Emergency Warning" in message
+    assert "Official warning" in message
+    assert f"Distance: {_flood_distance()}km" in message
+
+
+@pytest.mark.parametrize("mode", ["queued", SHIPPED_MODE])
+@pytest.mark.parametrize("warning_key", ["active_alert", "inside_polygon"])
+async def test_family_untiered_extreme_is_not_called_official_warning(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, warning_key: str, mode: str | None
+) -> None:
+    """An untiered extreme alone is a hazard with no confirmed official level.
+
+    The notification must not claim an official warning, must say no official
+    warning level is confirmed, and must point to the source's instructions.
+    """
+    hazard = _containing_untiered_hazard()
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, warning_key, mode)
+
+        await feed.poll(_response(hazard))
+
+    for key in ("emergency_warning", "inside_emergency_warning"):
+        assert hass.states.get(_entity(hass, zone_entry, "binary_sensor", key)).state == "off"
+    assert len(calls) == 1, [c.data for c in calls]
+    message = calls[0].data["message"]
+    assert "Official warning" not in message
+    assert "official warning" not in message.replace("no official warning level", "")
+    assert "Emergency Warning" not in message
+    assert "no official warning level confirmed" in message
+    assert "Storm hazard Hornsby" in message
+    if warning_key == "inside_polygon":
+        assert "Stay indoors away from windows" in message
+    else:
+        assert "https://www.abc.net.au/emergency/warning/AUREMER-STORM" in message

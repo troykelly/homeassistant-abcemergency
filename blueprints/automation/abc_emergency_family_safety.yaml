@@ -50,6 +50,9 @@ blueprint:
       description: >-
         The warning binary sensor for the family member (e.g., binary_sensor.abc_emergency_dad_advice).
         Required when the above option is enabled; notifications trigger when it turns on.
+        Tier sensors (advice, watch_and_act, emergency_warning) and containment sensors
+        (inside_advice, inside_watch_and_act, inside_emergency_warning) are supported; the
+        notification names an incident at or above the selected sensor's level.
       default: {}
       selector:
         entity:
@@ -78,18 +81,38 @@ variables:
   nearest_sensor: !input family_member_nearest_sensor
   check_warnings: !input only_warn_for_warnings
   warning_entity: !input warning_sensor
-  # Nearest incident at or above the selected warning level. The watch and act
-  # and emergency warning sensors publish their own nearest matching incident;
-  # otherwise use incidents with an explicit official AWS tier (Advice or above).
+  # Incident at or above the selected warning sensor's own level, so the
+  # notification never names an incident below that level:
+  # - emergency_warning / watch_and_act publish their nearest matching incident;
+  # - containment sensors (inside_*) list the incidents whose polygons contain
+  #   the location, already filtered to their level (inside_polygon is limited
+  #   to official tiers here);
+  # - advice / active_alert fall back to explicit official AWS tiers (Advice or above).
   warning_incident: >-
+    {% set tiers = ['Emergency Warning', 'Watch and Act', 'Advice'] %}
     {% if not check_warnings or warning_entity is not string or warning_entity == '' %}
       {{ {} }}
     {% elif state_attr(warning_entity, 'nearest_headline') %}
       {{ {'headline': state_attr(warning_entity, 'nearest_headline'),
           'distance_km': state_attr(warning_entity, 'nearest_distance_km'),
           'event_type': none} }}
+    {% elif state_attr(warning_entity, 'incidents') is not none %}
+      {% set ns = namespace(items=[]) %}
+      {% for incident in state_attr(warning_entity, 'incidents') or [] %}
+        {% if incident is mapping and incident.get('headline')
+              and ('official_warning_tier' not in incident
+                   or incident.get('official_warning_tier') in tiers) %}
+          {% set ns.items = ns.items + [incident] %}
+        {% endif %}
+      {% endfor %}
+      {% if ns.items %}
+        {{ {'headline': ns.items[0].headline,
+            'event_type': ns.items[0].get('event_type'),
+            'inside': true} }}
+      {% else %}
+        {{ {} }}
+      {% endif %}
     {% else %}
-      {% set tiers = ['Emergency Warning', 'Watch and Act', 'Advice'] %}
       {% set ns = namespace(items=[]) %}
       {% set device = device_id(nearest_sensor) %}
       {% for entity in (device_entities(device) if device else []) %}
@@ -113,10 +136,12 @@ variables:
        else 'Check ABC Emergency for the official warning' }}
     {%- else %}{{ state_attr(nearest_sensor, 'headline') or 'Unknown location' }}{% endif %}
   incident_distance: >-
-    {% if check_warnings %}{{ warning_incident.distance_km | round(1)
+    {% if check_warnings %}{{ '0km (inside the warning area)'
+       if warning_incident.inside is defined and warning_incident.inside
+       else (warning_incident.distance_km | round(1)) ~ 'km'
        if warning_incident.distance_km is defined and warning_incident.distance_km is number
        else 'unknown' }}
-    {%- else %}{{ states(nearest_sensor) }}{% endif %}
+    {%- else %}{{ states(nearest_sensor) }}km{% endif %}
 
 condition:
   # Official-only mode notifies on the warning transition; otherwise on the
@@ -134,6 +159,6 @@ action:
       There's an active emergency near {{ member_name }}'s location.
       {{ incident_type }}:
       {{ incident_headline }}
-      Distance: {{ incident_distance }}km
+      Distance: {{ incident_distance }}
     data:
       priority: high

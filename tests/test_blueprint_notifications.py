@@ -93,6 +93,47 @@ ADVICE_FLOOD = _emergency(
 )
 
 
+# 3 km north of home, inside the default 30 km flood radius.
+NEAR_ADVICE_FLOOD = _emergency(
+    "AUREMER-NB", "Flood Advice Neutral Bay", "Flood", "moderate", "Advice", HOME_LAT + 0.027
+)
+
+
+def _containing_emergency_warning() -> dict[str, Any]:
+    """Official Emergency Warning whose polygon contains home.
+
+    Its reported point is about 67 km away, beyond the bushfire radius, so it is
+    not a nearby incident and only the containment sensors see it.
+    """
+    record = _emergency(
+        "AUREMER-EW",
+        "Emergency Warning Blue Mountains fire",
+        "Bushfire",
+        "extreme",
+        "Emergency",
+        HOME_LAT + 0.6,
+    )
+    record["geometry"] = {
+        "type": "GeometryCollection",
+        "geometries": [
+            {"type": "Point", "coordinates": [HOME_LON, HOME_LAT + 0.6]},
+            {
+                "type": "Polygon",
+                "coordinates": [
+                    [
+                        [HOME_LON - 0.1, HOME_LAT - 0.1],
+                        [HOME_LON + 0.1, HOME_LAT - 0.1],
+                        [HOME_LON + 0.1, HOME_LAT + 0.7],
+                        [HOME_LON - 0.1, HOME_LAT + 0.7],
+                        [HOME_LON - 0.1, HOME_LAT - 0.1],
+                    ]
+                ],
+            },
+        ],
+    }
+    return record
+
+
 def _response(*emergencies: dict[str, Any]) -> dict[str, Any]:
     """Wrap records in an emergencySearch response."""
     return {
@@ -124,7 +165,13 @@ def _capture_device_notify(node: Any) -> Any:
     return node
 
 
-def _automation_from_blueprint(name: str, inputs: dict[str, Any]) -> dict[str, Any]:
+# Tests run queued by default; ``SHIPPED_MODE`` keeps the blueprint's own mode.
+SHIPPED_MODE = None
+
+
+def _automation_from_blueprint(
+    name: str, inputs: dict[str, Any], mode: str | None = "queued"
+) -> dict[str, Any]:
     """Load a shipped blueprint and substitute inputs, as Home Assistant does."""
     blueprint = yaml_util.load_yaml_dict(BLUEPRINTS / name)
     for key, spec in blueprint["blueprint"]["input"].items():
@@ -134,7 +181,8 @@ def _automation_from_blueprint(name: str, inputs: dict[str, Any]) -> dict[str, A
     config.pop("blueprint")
     config["id"] = name
     config["alias"] = name
-    config["mode"] = "queued"
+    if mode is not None:
+        config["mode"] = mode
     return dict(_capture_device_notify(config))
 
 
@@ -211,7 +259,12 @@ async def _setup_tiered(hass: HomeAssistant, entry: MockConfigEntry) -> list[Ser
     return calls
 
 
-async def _setup_family(hass: HomeAssistant, entry: MockConfigEntry) -> list[ServiceCall]:
+async def _setup_family(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    warning_key: str = "advice",
+    mode: str | None = "queued",
+) -> list[ServiceCall]:
     calls = async_mock_service(hass, "test", "notify")
     config = _automation_from_blueprint(
         "abc_emergency_family_safety.yaml",
@@ -221,8 +274,9 @@ async def _setup_family(hass: HomeAssistant, entry: MockConfigEntry) -> list[Ser
             "family_member_name": "Dad",
             "notify_device": "test-device",
             "only_warn_for_warnings": True,
-            "warning_sensor": _entity(hass, entry, "binary_sensor", "advice"),
+            "warning_sensor": _entity(hass, entry, "binary_sensor", warning_key),
         },
+        mode,
     )
     assert await async_setup_component(hass, "automation", {"automation": [config]})
     await hass.async_block_till_done()
@@ -333,6 +387,7 @@ async def test_family_any_incident_mode_still_notifies_on_first_incident(
 
     assert len(calls) == 1
     assert "Minor grass fire Kirribilli" in calls[0].data["message"]
+    assert "Distance: 1.0km" in calls[0].data["message"]
 
 
 async def test_family_emergency_warning_sensor_names_official_emergency(
@@ -368,3 +423,52 @@ async def test_family_emergency_warning_sensor_names_official_emergency(
     message = calls[0].data["message"]
     assert "Flash flooding Chatswood" in message
     assert f"{_flood_distance()}km" in message
+
+
+@pytest.mark.parametrize("mode", ["queued", SHIPPED_MODE])
+async def test_family_advice_sensor_shipped_mode_matches_queued(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """The shipped default mode notifies exactly as the queued test mode does."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode=mode)
+
+        await feed.poll(_response(MINOR_FIRE))
+        await feed.poll(_response(MINOR_FIRE, ADVICE_FLOOD))
+        await feed.poll(_response(MINOR_FIRE, ADVICE_FLOOD))
+
+    assert len(calls) == 1, [c.data for c in calls]
+    message = calls[0].data["message"]
+    assert "Flood Advice Chatswood" in message
+    assert "Minor grass fire" not in message
+
+
+@pytest.mark.parametrize("mode", ["queued", SHIPPED_MODE])
+async def test_family_inside_emergency_warning_never_names_lower_advice(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """Containment sensor selected: the notification names the containing warning.
+
+    An official Emergency Warning polygon contains home and an Advice flood is
+    3 km away. No notification may name the Advice flood.
+    """
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, "inside_emergency_warning", mode)
+
+        await feed.poll(_response(_containing_emergency_warning(), NEAR_ADVICE_FLOOD))
+
+    assert (
+        hass.states.get(
+            _entity(hass, zone_entry, "binary_sensor", "inside_emergency_warning")
+        ).state
+        == "on"
+    )
+    assert calls, "inside_emergency_warning turning on must notify"
+    for call in calls:
+        assert "Neutral Bay" not in call.data["message"], call.data
+    assert len(calls) == 1
+    message = calls[0].data["message"]
+    assert "Emergency Warning Blue Mountains fire" in message
+    assert "inside the warning area" in message

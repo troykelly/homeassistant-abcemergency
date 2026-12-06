@@ -73,7 +73,7 @@ RUN sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master
 # Add useful aliases and PATH configuration
 RUN echo '\n# Home Assistant Development\n\
 export PATH="${HA_VENV}/bin:$PATH"\n\
-alias ha="hass -c /workspaces/homeassistant-abcemergency/config"\n\
+alias ha="/workspaces/homeassistant-abcemergency/.devcontainer/ha-dev.sh run"\n\
 alias halog="tail -f /workspaces/homeassistant-abcemergency/config/home-assistant.log"\n\
 alias pytest="python -m pytest"\n\
 alias ruff-check="ruff check ."\n\
@@ -85,7 +85,7 @@ export UV_LINK_MODE=copy\n\
 # Add to bashrc as fallback
 RUN echo '\n# Home Assistant Development\n\
 export PATH="${HA_VENV}/bin:$PATH"\n\
-alias ha="hass -c /workspaces/homeassistant-abcemergency/config"\n\
+alias ha="/workspaces/homeassistant-abcemergency/.devcontainer/ha-dev.sh run"\n\
 alias halog="tail -f /workspaces/homeassistant-abcemergency/config/home-assistant.log"\n\
 alias pytest="python -m pytest"\n\
 export UV_LINK_MODE=copy\n\

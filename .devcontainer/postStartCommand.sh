@@ -54,15 +54,12 @@ elif command -v gh &>/dev/null; then
     export GITHUB_TOKEN
 fi
 
-# Ensure custom_components symlink is up to date
-if [ -d "/workspaces/homeassistant-abcemergency/custom_components" ]; then
-    mkdir -p /workspaces/homeassistant-abcemergency/config/custom_components
-    ln -sf /workspaces/homeassistant-abcemergency/custom_components/* /workspaces/homeassistant-abcemergency/config/custom_components/ 2>/dev/null || true
-fi
+# Point config/custom_components/abcemergency at this checkout (or $ABC_DEV_SOURCE)
+.devcontainer/ha-dev.sh link || true
 
 # Update development dependencies if requirements changed
 if [ -f "pyproject.toml" ]; then
     uv pip install -e ".[dev]" 2>/dev/null || uv pip install -e . 2>/dev/null || true
 fi
 
-echo "Dev container started. Use 'ha' to start Home Assistant or 'pytest' to run tests."
+echo "Dev container started. Use 'ha' (synthetic data; see .devcontainer/README.md) to start Home Assistant or 'pytest' to run tests."

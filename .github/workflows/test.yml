@@ -52,3 +52,57 @@ jobs:
           files: ./coverage.xml
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
+
+  release-artefact:
+    name: Release artefact on Core ${{ matrix.core }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Declared minimum from hacs.json (#133).
+          - core: minimum
+            python-version: "3.12"
+            lock: requirements_min_core.lock
+          - core: current
+            python-version: "3.13"
+            lock: requirements_test.lock
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip==26.3
+          python -m pip install --require-hashes -r "${{ matrix.lock }}"
+
+      - name: Build release zip as release.yml does
+        run: |
+          cd custom_components/abcemergency
+          zip -r "$RUNNER_TEMP/abcemergency.zip" . -x '__pycache__/*'
+
+      - name: Install release zip into a clean tree
+        run: |
+          ROOT="$RUNNER_TEMP/artefact"
+          mkdir -p "$ROOT/custom_components/abcemergency" "$ROOT/tests"
+          unzip -q "$RUNNER_TEMP/abcemergency.zip" -d "$ROOT/custom_components/abcemergency"
+          touch "$ROOT/custom_components/__init__.py"
+          cp tests/__init__.py tests/conftest.py tests/test_min_core_acceptance.py "$ROOT/tests/"
+          cp pyproject.toml "$ROOT/"
+
+      - name: Check installed Core against hacs.json minimum
+        if: matrix.core == 'minimum'
+        run: |
+          DECLARED="$(jq -r '.homeassistant' hacs.json)"
+          INSTALLED="$(python -c 'from homeassistant.const import __version__; print(__version__)')"
+          echo "declared=$DECLARED installed=$INSTALLED"
+          test "$DECLARED" = "$INSTALLED"
+
+      - name: Import flow, create entry, first refresh, unload
+        working-directory: ${{ runner.temp }}/artefact
+        run: pytest tests/test_min_core_acceptance.py -p no:cacheprovider

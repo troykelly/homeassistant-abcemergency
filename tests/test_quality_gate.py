@@ -79,7 +79,7 @@ def test_python_314_lock_setup_is_separate_and_supported_core_unchanged() -> Non
 
     assert "python3.14 -m venv .venv314" in guide
     assert "python -m pip install --require-hashes -r requirements_test-3.14.lock" in guide
-    assert '"homeassistant": "2024.1.0"' in hacs
+    assert '"homeassistant": "2024.12.0"' in hacs
     assert project["requires-python"] == ">=3.12"
     assert "Programming Language :: Python :: 3.13" in project["classifiers"]
 
@@ -94,3 +94,26 @@ def test_experimental_lock_uses_python_314_toolchain() -> None:
     assert "pytest==9.0.0" in lock
     assert "pytest-homeassistant-custom-component==0.13.317" in lock
     assert "--hash=sha256:" in lock
+
+
+MIN_CORE = "2024.12.0"
+
+
+def test_declared_minimum_core_agrees_everywhere() -> None:
+    """README, docs, HACS metadata and the CI floor lane must name one Core floor (#133)."""
+    import json
+
+    hacs = json.loads((ROOT / "hacs.json").read_text())
+    readme = (ROOT / "README.md").read_text()
+    guide = (ROOT / "docs/getting-started.md").read_text()
+    floor_lock = (ROOT / "requirements_min_core.lock").read_text()
+    workflow = (ROOT / ".github/workflows/test.yml").read_text()
+
+    assert hacs["homeassistant"] == MIN_CORE
+    assert f"Home%20Assistant-{MIN_CORE}+-blue" in readme
+    assert f"**Home Assistant** {MIN_CORE} or newer" in guide
+    assert f"homeassistant=={MIN_CORE} " in floor_lock
+    assert "--hash=sha256:" in floor_lock
+    assert "requirements_min_core.lock" in workflow
+    assert "tests/test_min_core_acceptance.py" in workflow
+    assert ".homeassistant" in workflow and "hacs.json" in workflow

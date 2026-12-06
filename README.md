@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.home-assistant.io/"><img src="https://img.shields.io/badge/Home%20Assistant-2024.1+-blue?style=flat-square&logo=home-assistant" alt="Home Assistant"></a>
+  <a href="https://www.home-assistant.io/"><img src="https://img.shields.io/badge/Home%20Assistant-2024.12.0+-blue?style=flat-square&logo=home-assistant" alt="Home Assistant"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.12+-blue?style=flat-square&logo=python" alt="Python"></a>
   <a href="https://github.com/troykelly/homeassistant-abcemergency/actions"><img src="https://img.shields.io/github/actions/workflow/status/troykelly/homeassistant-abcemergency/ci.yml?style=flat-square&logo=github" alt="CI"></a>
   <a href="#advanced-polygon-mapping"><img src="https://img.shields.io/badge/Polygon%20Mapping-Supported-green?style=flat-square" alt="Polygon Mapping"></a>

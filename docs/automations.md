@@ -1263,3 +1263,15 @@ The `abc_emergency_containment_severity_changed` event includes all standard fie
 - [Scripts Guide](scripts.md) - Emergency scripts and sequences
 - [Entities Reference](entities.md) - Complete entity documentation
 - [Troubleshooting](troubleshooting.md) - Common issues and solutions
+
+## Entry-scoped warning triggers and condition (#154)
+
+The visual automation editor offers these choices for one ABC Emergency entry:
+
+- **Warning area started covering this location** (`warning_entered`): an incident polygon starts covering the monitored location.
+- **Warning escalated while covering this location** (`warning_escalated`): a covering warning moves to a higher alert level.
+- **Currently covered by a warning** (`currently_covered`): true while the latest snapshot shows a covering warning. It never fetches the feed. It raises an explicit error when the data is unavailable.
+
+Each option takes a config entry and an optional hazard (`event_type`).
+
+Decision: the minimum Home Assistant Core is the repository floor 2024.12.0 (set by #133), because the floor is already the supported minimum. Where that Core lacks the class-based trigger and condition API, the module does not import, nothing is registered, and the blueprints remain the fallback.

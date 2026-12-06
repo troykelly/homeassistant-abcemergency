@@ -934,7 +934,7 @@ action:
     data:
       title: "Emergency Update"
       message: >
-        {% set incidents = state_attr('sensor.abc_emergency_home_incidents_nearby', 'incidents') %}
+        {% set incidents = state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') %}
         {{ incidents | length }} incidents nearby:
         {% for inc in incidents %}
         - {{ inc.event_type }}: {{ inc.headline }} ({{ inc.distance_km }}km)

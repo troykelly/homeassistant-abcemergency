@@ -33,7 +33,7 @@ script:
                     at {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
                     is {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres
                     to the {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}.
-                    Total incidents nearby: {{ states('sensor.abc_emergency_home_incidents_nearby') }}.
+                    Total incidents nearby: {{ states('sensor.abc_emergency_home_nearby_incidents') }}.
                     You may need to act immediately.
 
           # Watch and Act active
@@ -51,7 +51,7 @@ script:
                     {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
                     is {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres away.
                     Stay alert and prepare to take action.
-                    Total incidents nearby: {{ states('sensor.abc_emergency_home_incidents_nearby') }}.
+                    Total incidents nearby: {{ states('sensor.abc_emergency_home_nearby_incidents') }}.
 
           # Untiered extreme hazard: a nearby incident is extreme with no official AWS tier.
           # Never announce "no active emergencies" here (issue #171).

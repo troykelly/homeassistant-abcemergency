@@ -880,3 +880,31 @@ def test_api_reference_documents_live_variants() -> None:
     assert "38 lacked top-level `id`" in text
     assert "is not an all-clear" in text
     assert "not a geohash list" in text
+
+
+def test_docs_use_real_nearby_incidents_entity_name() -> None:
+    """No doc may name the stale entity 'home_incidents_nearby' (issue #175).
+
+    The entity HA creates is sensor.abc_emergency_home_nearby_incidents.
+    """
+    stale = "abc_emergency_home_incidents_nearby"
+    offenders = [
+        path.relative_to(DOCS.parent).as_posix()
+        for path in sorted(DOCS.glob("*.md"))
+        if stale in path.read_text()
+    ]
+    assert offenders == []
+
+
+def test_automations_untiered_coverage_is_qualified() -> None:
+    """The untiered section must not state coverage as unconditional (issue #175).
+
+    The trigger fires on a rising edge only, so an untiered extreme already
+    present does not fire it, and another incident holding Watch and Act or
+    Emergency Warning delays it. The text must say so.
+    """
+    section = _automation_section("## Severe Hazard With No Official Tier")
+    assert "That covers a new untiered extreme hazard" not in section
+    assert "already present" in section
+    assert "delayed" in section
+    assert "Watch and Act" in section

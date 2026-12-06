@@ -778,3 +778,72 @@ class TestIntegrationSplitFieldExtreme:
         highest = hass.states.get("sensor.abc_emergency_home_zone_highest_hazard_severity")
         assert highest is not None
         assert highest.state == "extreme"
+
+
+class TestIntegrationActiveAlertContainmentIssue177:
+    """Issue #177 ruling C: zone active_alert covers polygon containment as well."""
+
+    @staticmethod
+    def _far_centroid_untiered_extreme_response() -> dict[str, object]:
+        """Untiered extreme heat polygon containing Sydney; centroid ~294.5 km away."""
+        fixture_path = Path(__file__).parent / "fixtures" / "issue145_split_fields.json"
+        emergency: dict[str, object] = json.loads(fixture_path.read_text(encoding="utf-8"))
+        emergency["geometry"] = {
+            "type": "Polygon",
+            "coordinates": [
+                [
+                    [150.0, -34.5],
+                    [161.0, -34.5],
+                    [161.0, -33.0],
+                    [150.0, -33.0],
+                    [150.0, -34.5],
+                ]
+            ],
+        }
+        return {
+            "emergencies": [emergency],
+            "features": [],
+            "mapBound": None,
+            "stateName": "nsw",
+            "incidentsNumber": 1,
+            "stateCount": 1,
+        }
+
+    async def test_far_centroid_containing_untiered_extreme_turns_active_alert_on(
+        self,
+        hass: HomeAssistant,
+        zone_config_entry: MockConfigEntry,
+        api_response_empty: dict[str, Any],
+    ) -> None:
+        """active_alert is ON with nearby_count 0; tiers stay OFF; removal restores OFF."""
+        zone_config_entry.add_to_hass(hass)
+        prefix = "binary_sensor.abc_emergency_home_zone"
+
+        with patch("custom_components.abcemergency.ABCEmergencyClient") as mock_client_class:
+            mock_client = mock_client_class.return_value
+            mock_client.async_get_emergencies_by_state = AsyncMock(
+                return_value=self._far_centroid_untiered_extreme_response()
+            )
+
+            await hass.config_entries.async_setup(zone_config_entry.entry_id)
+            await hass.async_block_till_done()
+
+            coordinator = hass.data[DOMAIN][zone_config_entry.entry_id]
+            assert coordinator.data.nearby_count == 0
+            assert len(coordinator.data.containing_incidents) == 1
+            centroid_distance = coordinator.data.containing_incidents[0].distance_km
+            assert centroid_distance is not None
+            assert centroid_distance == pytest.approx(294.5, abs=0.5)
+            assert centroid_distance > DEFAULT_RADIUS_HEAT
+            assert hass.states.get(f"{prefix}_inside_emergency_zone").state == "on"
+            assert hass.states.get(f"{prefix}_active_alert").state == "on"
+            assert hass.states.get(f"{prefix}_emergency_warning").state == "off"
+            assert hass.states.get(f"{prefix}_watch_and_act").state == "off"
+            assert hass.states.get(f"{prefix}_advice").state == "off"
+
+            mock_client.async_get_emergencies_by_state = AsyncMock(return_value=api_response_empty)
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+
+        assert hass.states.get(f"{prefix}_active_alert").state == "off"
+        assert hass.states.get(f"{prefix}_emergency_warning").state == "off"

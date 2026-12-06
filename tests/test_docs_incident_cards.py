@@ -922,9 +922,10 @@ def test_docs_have_no_stale_nearby_incidents_entity_ids() -> None:
         "sensor.abc_emergency_beach_house_incidents_nearby",
         "abc_emergency_*_incidents_nearby",
     )
+    scanned = [*sorted(DOCS.glob("*.md")), DOCS.parent / "README.md"]
     offenders = [
         f"{path.relative_to(DOCS.parent).as_posix()}: {needle}"
-        for path in sorted(DOCS.glob("*.md"))
+        for path in scanned
         for needle in stale
         if needle in path.read_text()
     ]

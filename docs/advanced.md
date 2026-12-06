@@ -60,8 +60,10 @@ template:
             {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
             {{ states('sensor.abc_emergency_home_nearest_incident') }}km
             {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
-          {% else %}
+          {% elif is_state('binary_sensor.abc_emergency_home_active_alert', 'off') %}
             No active alerts
+          {% else %}
+            Alert status unknown
           {% endif %}
         attributes:
           headline: >
@@ -92,7 +94,16 @@ template:
             {% set alerts.count = alerts.count + 1 %}
           {% endif %}
 
-          {% if alerts.count == 0 %}
+          {% set unknown = namespace(count=0) %}
+          {% for entity in ['mum', 'dad', 'child'] %}
+            {% if states('binary_sensor.abc_emergency_' ~ entity ~ '_active_alert') in ['unknown', 'unavailable'] %}
+              {% set unknown.count = unknown.count + 1 %}
+            {% endif %}
+          {% endfor %}
+
+          {% if alerts.count == 0 and unknown.count > 0 %}
+            Status unknown
+          {% elif alerts.count == 0 %}
             All Clear
           {% elif alerts.count == 1 %}
             1 Member in Alert Zone
@@ -101,11 +112,11 @@ template:
           {% endif %}
         attributes:
           mum_status: >
-            {{ 'Alert' if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') else 'Clear' }}
+            {% if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') %}Alert{% elif is_state('binary_sensor.abc_emergency_mum_active_alert', 'off') %}Clear{% else %}Unknown{% endif %}
           dad_status: >
-            {{ 'Alert' if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') else 'Clear' }}
+            {% if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') %}Alert{% elif is_state('binary_sensor.abc_emergency_dad_active_alert', 'off') %}Clear{% else %}Unknown{% endif %}
           child_status: >
-            {{ 'Alert' if is_state('binary_sensor.abc_emergency_child_active_alert', 'on') else 'Clear' }}
+            {% if is_state('binary_sensor.abc_emergency_child_active_alert', 'on') %}Alert{% elif is_state('binary_sensor.abc_emergency_child_active_alert', 'off') %}Clear{% else %}Unknown{% endif %}
 ```
 
 ---
@@ -133,8 +144,10 @@ cards:
       | Distance | {{ states('sensor.abc_emergency_home_nearest_incident') }} km |
       | Direction | {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }} |
       | Level | {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'alert_level') }} |
-      {% else %}
+      {% elif is_state('binary_sensor.abc_emergency_home_active_alert', 'off') %}
       ✅ No active emergencies near your location.
+      {% else %}
+      ❔ Alert status unknown. Check your official sources.
       {% endif %}
 
   - type: entities

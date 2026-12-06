@@ -209,7 +209,7 @@ Only `person.*` entities with location tracking appear in the dropdown. If your 
 - Person Mode uses existing Home Assistant location data
 - No additional tracking is introduced
 - Location data stays within your Home Assistant instance
-- The integration only reads location; it doesn't track or store history
+- The integration only reads location. It stores only the IDs of current incidents, for new-incident detection; see [Alert History When Reconfiguring](#alert-history-when-reconfiguring)
 
 ### Best Use Cases
 
@@ -303,6 +303,14 @@ Navigate to your ABC Emergency integration, or manually:
 | State | State selection |
 | Zone | Alert radii (not location) |
 | Person | Alert radii, person entity |
+
+### Alert History When Reconfiguring
+
+Each entry keeps a record of the incident IDs it has seen, used to detect new incidents. The record is stored under the entry, not under the monitored target.
+
+- **Reconfiguring keeps the entry's history.** The entry keeps its ID, so the stored record is loaded again after the change.
+- **Retention is 30 days.** When the stored record loads, IDs last seen more than 30 days ago are removed.
+- **Each refresh rebuilds the record.** After every poll, the record holds only the incidents in the current data. An incident that has left the data is dropped at the next poll, before the 30-day limit.
 
 ### What Requires Reconfiguration
 

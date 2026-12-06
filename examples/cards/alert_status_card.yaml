@@ -12,25 +12,33 @@
 type: vertical-stack
 title: Alert Status
 cards:
-  - type: horizontal-stack
-    cards:
-      - type: tile
-        entity: binary_sensor.abc_emergency_treehouse_emergency_warning
-        name: Emergency
-        icon: mdi:alert-octagon
-        color: red
+  # Issue #179: the tile row shows only when no alert is active. Tiles read
+  # Safe when off, so they must not sit above an untiered extreme hazard.
+  # The markdown card below carries the status text for every active state.
+  - type: conditional
+    conditions:
+      - entity: binary_sensor.abc_emergency_treehouse_active_alert
+        state_not: "on"
+    card:
+      type: horizontal-stack
+      cards:
+        - type: tile
+          entity: binary_sensor.abc_emergency_treehouse_emergency_warning
+          name: Emergency
+          icon: mdi:alert-octagon
+          color: red
 
-      - type: tile
-        entity: binary_sensor.abc_emergency_treehouse_watch_and_act
-        name: Watch & Act
-        icon: mdi:alert
-        color: orange
+        - type: tile
+          entity: binary_sensor.abc_emergency_treehouse_watch_and_act
+          name: Watch & Act
+          icon: mdi:alert
+          color: orange
 
-      - type: tile
-        entity: binary_sensor.abc_emergency_treehouse_advice
-        name: Advice
-        icon: mdi:information
-        color: amber
+        - type: tile
+          entity: binary_sensor.abc_emergency_treehouse_advice
+          name: Advice
+          icon: mdi:information
+          color: amber
 
   - type: markdown
     content: |

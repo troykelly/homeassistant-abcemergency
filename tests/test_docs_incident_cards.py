@@ -869,3 +869,43 @@ def test_appdaemon_untiered_extreme_title_and_message_claim_no_official_tier() -
         notes = _notifications(_run_appdaemon_withdrawal(states))
         assert len(notes) == 1
         _assert_no_official_tier_claim(notes[0])
+
+
+# Issue #179: the tile row above the status text must not show Safe tiles
+# while an extreme hazard is active. The status text carries the message.
+
+
+def _tile_row_conditions() -> list[dict[str, str]]:
+    """Return the conditions of the conditional card that wraps the tile row."""
+    card = yaml.safe_load(_CARD.read_text())
+    conditionals = [
+        c
+        for c in card["cards"]
+        if c.get("type") == "conditional"
+        and any(inner.get("type") == "tile" for inner in c["card"].get("cards", []))
+    ]
+    assert len(conditionals) == 1
+    return conditionals[0]["conditions"]
+
+
+def _tile_row_visible(states: dict[str, str]) -> bool:
+    """Evaluate the tile row conditions the way Home Assistant does (AND)."""
+    for condition in _tile_row_conditions():
+        current = states.get(condition["entity"], "unknown")
+        if "state_not" in condition:
+            if current == condition["state_not"]:
+                return False
+        elif current != condition["state"]:
+            return False
+    return True
+
+
+def test_alert_status_card_tile_row_hidden_for_untiered_extreme() -> None:
+    """Safe tiles must not sit above an untiered extreme hazard."""
+    assert _tile_row_visible(_TH_UNTIERED) is False
+
+
+def test_alert_status_card_tile_row_shown_when_quiet_or_unknown() -> None:
+    """The tile row stays visible when there is no extreme hazard."""
+    assert _tile_row_visible(_TH_QUIET) is True
+    assert _tile_row_visible({}) is True

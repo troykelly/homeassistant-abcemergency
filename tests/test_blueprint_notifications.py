@@ -531,8 +531,8 @@ async def test_family_emergency_warning_blank_headline_never_names_other_inciden
     message = calls[0].data["message"]
     assert "Neutral Bay" not in message
     assert "Advice" not in message
-    assert "Emergency Warning" in message
-    assert "Official warning" in message
+    assert "Emergency Warning - Flood: Emergency Warning (no headline provided)" in message
+    assert "Official warning" not in message
     assert f"Distance: {_flood_distance()}km" in message
 
 
@@ -566,3 +566,143 @@ async def test_family_untiered_extreme_is_not_called_official_warning(
         assert "Stay indoors away from windows" in message
     else:
         assert "https://www.abc.net.au/emergency/warning/AUREMER-STORM" in message
+
+
+TIER_TEXT = {"Emergency Warning": "Emergency", "Watch and Act": "Watch and Act", "Advice": "Advice"}
+TIER_LEVEL = {"Emergency Warning": "extreme", "Watch and Act": "severe", "Advice": "moderate"}
+SENSOR_MIN_TIER = {
+    "emergency_warning": "Emergency Warning",
+    "watch_and_act": "Watch and Act",
+    "advice": "Advice",
+    "inside_emergency_warning": "Emergency Warning",
+    "inside_watch_and_act": "Watch and Act",
+    "inside_advice": "Advice",
+}
+TIER_RANK = ["Advice", "Watch and Act", "Emergency Warning"]
+
+
+def _containing_warning(tier: str, headline: str) -> dict[str, Any]:
+    """Official warning of ``tier`` whose polygon contains home, beyond any radius."""
+    record = _containing_emergency_warning()
+    record["id"] = f"AUREMER-IN-{TIER_LEVEL[tier]}"
+    record["to"] = f"/emergency/warning/{record['id']}"
+    record["headline"] = headline
+    record["alertLevelInfoPrepared"] = {
+        "text": TIER_TEXT[tier],
+        "level": TIER_LEVEL[tier],
+        "style": TIER_LEVEL[tier],
+    }
+    return record
+
+
+def _assert_named_tier(message: str, tier: str, event: str) -> None:
+    """The message names exactly ``tier`` for ``event`` and no other tier."""
+    assert f"{tier} - {event}:" in message, message
+    for other in TIER_RANK:
+        if other != tier:
+            assert other not in message, message
+    assert "Official warning" not in message, message
+
+
+@pytest.mark.parametrize("mode", ["queued", SHIPPED_MODE])
+@pytest.mark.parametrize("warning_key", ["emergency_warning", "watch_and_act"])
+async def test_family_same_headline_and_distance_names_highest_tier(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, warning_key: str, mode: str | None
+) -> None:
+    """Advice and Emergency Warning share a headline and rounded distance.
+
+    The tier lookup must prefer the highest official tier, so the notification
+    never labels the warning below the selected sensor's level.
+    """
+    shared = "Hawkesbury River"
+    advice = _emergency("AUREMER-HK-A", shared, "Flood", "moderate", "Advice", FLOOD_LAT)
+    warning = _emergency("AUREMER-HK-E", shared, "Flood", "extreme", "Emergency", FLOOD_LAT)
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, warning_key, mode)
+
+        await feed.poll(_response(advice, warning))
+
+    assert len(calls) == 1, [c.data for c in calls]
+    message = calls[0].data["message"]
+    assert f"Emergency Warning - Flood: {shared}" in message, message
+    assert "Advice" not in message, message
+    assert f"Distance: {_flood_distance()}km" in message
+
+
+@pytest.mark.parametrize("mode", ["queued", SHIPPED_MODE])
+@pytest.mark.parametrize(
+    "warning_key", ["inside_emergency_warning", "inside_watch_and_act", "inside_advice"]
+)
+async def test_family_inside_sensor_blank_headline_names_tier(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, warning_key: str, mode: str | None
+) -> None:
+    """A blank-headline containing Emergency Warning is named by its tier."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, warning_key, mode)
+
+        await feed.poll(_response(_containing_warning("Emergency Warning", "")))
+
+    assert len(calls) == 1, [c.data for c in calls]
+    message = calls[0].data["message"]
+    _assert_named_tier(message, "Emergency Warning", "Bushfire")
+    assert "Bushfire: Emergency Warning (no headline provided)" in message, message
+    assert "Distance: 0km (inside the warning area)" in message
+
+
+@pytest.mark.parametrize("mode", ["queued", SHIPPED_MODE])
+@pytest.mark.parametrize(
+    ("warning_key", "tier"),
+    [
+        (key, tier)
+        for key in ("inside_emergency_warning", "inside_watch_and_act", "inside_advice")
+        for tier in TIER_RANK
+        if TIER_RANK.index(tier) >= TIER_RANK.index(SENSOR_MIN_TIER[key])
+    ],
+)
+async def test_family_inside_sensor_neutral_headline_names_correct_tier(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, warning_key: str, tier: str, mode: str | None
+) -> None:
+    """A neutral headline (no tier words) still gets the containing warning's tier."""
+    headline = "Fire near Katoomba"
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, warning_key, mode)
+
+        await feed.poll(_response(_containing_warning(tier, headline)))
+
+    assert len(calls) == 1, [c.data for c in calls]
+    message = calls[0].data["message"]
+    _assert_named_tier(message, tier, "Bushfire")
+    assert f"Bushfire: {headline} Distance: 0km (inside the warning area)" in message, message
+
+
+@pytest.mark.parametrize("mode", ["queued", SHIPPED_MODE])
+@pytest.mark.parametrize(
+    ("warning_key", "tier"),
+    [
+        (key, tier)
+        for key in ("emergency_warning", "watch_and_act", "advice")
+        for tier in TIER_RANK
+        if TIER_RANK.index(tier) >= TIER_RANK.index(SENSOR_MIN_TIER[key])
+    ],
+)
+async def test_family_tier_sensor_neutral_headline_names_correct_tier(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, warning_key: str, tier: str, mode: str | None
+) -> None:
+    """A neutral headline on a nearby warning is named with its own tier."""
+    headline = "Flooding Chatswood"
+    record = _emergency(
+        "AUREMER-NEUTRAL", headline, "Flood", TIER_LEVEL[tier], TIER_TEXT[tier], FLOOD_LAT
+    )
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, warning_key, mode)
+
+        await feed.poll(_response(record))
+
+    assert len(calls) == 1, [c.data for c in calls]
+    message = calls[0].data["message"]
+    _assert_named_tier(message, tier, "Flood")
+    assert f"Flood: {headline} Distance: {_flood_distance()}km" in message, message

@@ -195,6 +195,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         return self._instance_type
 
+    @property
+    def selected_state(self) -> str | None:
+        """Return the configured state code, or None when not in state mode.
+
+        Returns:
+            The state/territory code used for state mode, otherwise None.
+        """
+        return self._state
+
     def _load_radii(self) -> dict[str, int]:
         """Load radius configuration from entry data/options."""
 

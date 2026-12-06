@@ -2,6 +2,8 @@
 #
 # Displays the current alert level with color-coded tiles.
 # Shows emergency warning (red), watch and act (orange), or advice (yellow).
+# An extreme hazard with no official warning level (untiered extreme) is shown
+# as urgent with source instructions. It is never shown as an all-clear.
 #
 # Replace "treehouse" with your zone name (lowercase, underscores for spaces)
 
@@ -31,18 +33,31 @@ cards:
   - type: markdown
     content: |
       {% set sensor = 'sensor.abc_emergency_treehouse_nearest_incident' %}
+      {% set untiered_extreme = (state_attr('sensor.abc_emergency_treehouse_nearby_incidents', 'incidents') or [])
+         | selectattr('hazard_severity', 'eq', 'extreme')
+         | rejectattr('official_warning_tier') | list | count > 0 %}
       {% if is_state('binary_sensor.abc_emergency_treehouse_emergency_warning', 'on') %}
       ## EMERGENCY WARNING
       **Immediate action required!**
       {% elif is_state('binary_sensor.abc_emergency_treehouse_watch_and_act', 'on') %}
       ## WATCH AND ACT
       **Conditions are changing. Be ready to act.**
+      {% elif is_state('binary_sensor.abc_emergency_treehouse_active_alert', 'on')
+         and is_state('sensor.abc_emergency_treehouse_highest_hazard_severity', 'extreme')
+         and (untiered_extreme or not is_state('binary_sensor.abc_emergency_treehouse_advice', 'on')) %}
+      {# Untiered extreme hazard (issue #174): urgent, never an all-clear. #}
+      ## URGENT: EXTREME HAZARD
+      **An extreme hazard is active, but no official warning level has been confirmed.
+      Check the source instructions now and follow the issuing authority.**
       {% elif is_state('binary_sensor.abc_emergency_treehouse_advice', 'on') %}
       ## ADVICE
       **An incident has started. Stay informed.**
+      {% elif is_state('binary_sensor.abc_emergency_treehouse_active_alert', 'on') %}
+      ## ACTIVE INCIDENT
+      **No official warning level has been confirmed. Check the source instructions.**
       {% else %}
-      ## ALL CLEAR
-      No active alerts in your monitored area.
+      ## NO ACTIVE ALERTS
+      No active alerts in your monitored area. Keep monitoring official sources.
       {% endif %}
 
       {% if states(sensor) != 'unknown' and states(sensor) != 'unavailable' %}

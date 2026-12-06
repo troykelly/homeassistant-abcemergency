@@ -552,3 +552,175 @@ def test_scripts_lone_advice_extreme_keeps_advice_announcement() -> None:
     untiered = _first_matching_briefing_branch(states, _UNTIERED_EXTREME)
     assert untiered is not None
     _assert_urgent_untiered_message(_branch_message(branches[untiered]))
+
+
+# Issue #174: the alert status card and the AppDaemon example must never
+# present an untiered extreme hazard as all clear.
+
+_CARD = Path(__file__).parents[1] / "examples" / "cards" / "alert_status_card.yaml"
+_TH = "abc_emergency_treehouse"
+_TH_INCIDENTS = f"sensor.{_TH}_nearby_incidents"
+_TH_QUIET = {
+    f"binary_sensor.{_TH}_emergency_warning": "off",
+    f"binary_sensor.{_TH}_watch_and_act": "off",
+    f"binary_sensor.{_TH}_advice": "off",
+    f"binary_sensor.{_TH}_active_alert": "off",
+    f"sensor.{_TH}_highest_hazard_severity": "minor",
+    f"sensor.{_TH}_nearest_incident": "unknown",
+}
+_TH_UNTIERED = {
+    **_TH_QUIET,
+    f"binary_sensor.{_TH}_active_alert": "on",
+    f"sensor.{_TH}_highest_hazard_severity": "extreme",
+}
+
+
+def _render_alert_status_card(
+    states: dict[str, str], incidents: list[dict[str, object]] | None
+) -> str:
+    """Render the markdown content of the example alert status card."""
+    card = yaml.safe_load(_CARD.read_text())
+    markdown = [c for c in card["cards"] if c["type"] == "markdown"]
+    assert len(markdown) == 1
+
+    def state_attr(entity_id: str, name: str) -> object:
+        if entity_id == _TH_INCIDENTS and name == "incidents":
+            return incidents
+        return None
+
+    return str(
+        Environment(autoescape=False)
+        .from_string(markdown[0]["content"])
+        .render(
+            is_state=lambda e, s: states.get(e) == s,
+            states=lambda e: states.get(e, "unknown"),
+            state_attr=state_attr,
+        )
+    )
+
+
+def test_alert_status_card_untiered_extreme_is_never_all_clear() -> None:
+    """An untiered extreme hazard shows urgent source instructions, not ALL CLEAR."""
+    rendered = _render_alert_status_card(_TH_UNTIERED, _UNTIERED_EXTREME)
+    _assert_urgent_untiered_message(rendered)
+    assert "no official warning level" in rendered.lower()
+
+
+def test_alert_status_card_extreme_without_incident_list_is_never_all_clear() -> None:
+    """Hazard extreme with no incident list still must not fall through to all clear."""
+    for incidents in (None, []):
+        rendered = _render_alert_status_card(_TH_UNTIERED, incidents)
+        _assert_urgent_untiered_message(rendered)
+
+
+def test_alert_status_card_untiered_extreme_outranks_separate_advice() -> None:
+    """A separate Advice incident must not mask an untiered extreme hazard."""
+    states = {**_TH_UNTIERED, f"binary_sensor.{_TH}_advice": "on"}
+    rendered = _render_alert_status_card(states, [*_UNTIERED_EXTREME, *_ADVICE_EXTREME])
+    _assert_urgent_untiered_message(rendered)
+    assert "## ADVICE" not in rendered
+    advice_only = _render_alert_status_card(states, _ADVICE_EXTREME)
+    assert "## ADVICE" in advice_only
+
+
+def test_alert_status_card_quiet_state_does_not_say_all_clear() -> None:
+    """With nothing active the card says there are no active alerts, never all clear."""
+    rendered = _render_alert_status_card(_TH_QUIET, [])
+    assert "No active alerts" in rendered
+    assert "all clear" not in rendered.lower()
+    assert "all clear" not in _CARD.read_text().lower()
+
+
+class _AppDaemonStub:
+    """Minimal stand-in for appdaemon's hass.Hass used to run the documented app."""
+
+    def __init__(self, states: dict[str, object]) -> None:
+        self.states = states
+        self.services: list[tuple[str, dict[str, object]]] = []
+
+    def get_state(self, entity_id: str, attribute: str | None = None) -> object:
+        key = f"{entity_id}.{attribute}" if attribute else entity_id
+        return self.states.get(key)
+
+    def call_service(self, service: str, **data: object) -> None:
+        self.services.append((service, data))
+
+    def turn_on(self, *_args: object, **_kwargs: object) -> None:
+        return None
+
+    def turn_off(self, *_args: object, **_kwargs: object) -> None:
+        return None
+
+    def run_in(self, *_args: object, **_kwargs: object) -> None:
+        return None
+
+    def log(self, *_args: object, **_kwargs: object) -> None:
+        return None
+
+    def listen_state(self, *_args: object, **_kwargs: object) -> None:
+        return None
+
+
+def _run_appdaemon_withdrawal(states: dict[str, object]) -> list[tuple[str, dict[str, object]]]:
+    """Run the documented AppDaemon app through an Emergency Warning withdrawal."""
+    import sys
+    import types
+
+    text = (DOCS / "advanced.md").read_text()
+    section = text.split("### Emergency Monitor App", 1)[1]
+    source = section.split("```python", 1)[1].split("```", 1)[0]
+    hassapi = types.ModuleType("appdaemon.plugins.hass.hassapi")
+    hassapi.Hass = _AppDaemonStub  # type: ignore[attr-defined]
+    names = ("appdaemon", "appdaemon.plugins", "appdaemon.plugins.hass")
+    modules = {name: types.ModuleType(name) for name in names}
+    modules["appdaemon.plugins.hass.hassapi"] = hassapi
+    modules["appdaemon.plugins.hass"].hassapi = hassapi  # type: ignore[attr-defined]
+    saved = {name: sys.modules.get(name) for name in modules}
+    sys.modules.update(modules)
+    try:
+        namespace: dict[str, object] = {}
+        exec(compile(source, "advanced.md", "exec"), namespace)
+    finally:
+        for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+    app_class = namespace["EmergencyMonitor"]
+    assert isinstance(app_class, type)
+    app = app_class(states)
+    app.emergency_warning_changed(_EMERGENCY, "state", "on", "off", {})
+    services: list[tuple[str, dict[str, object]]] = app.services
+    return services
+
+
+def _notifications(services: list[tuple[str, dict[str, object]]]) -> list[dict[str, object]]:
+    return [data for service, data in services if service.startswith("notify/")]
+
+
+def test_appdaemon_withdrawn_tier_with_untiered_extreme_is_never_all_clear() -> None:
+    """Withdrawing the Emergency Warning tier while hazard stays extreme is not all clear."""
+    states: dict[str, object] = {
+        _HAZARD_SENSOR: "extreme",
+        _ACTIVE: "on",
+        _EMERGENCY: "off",
+        _WATCH: "off",
+        f"{_nearby_incidents_entity_id()}.incidents": _UNTIERED_EXTREME,
+    }
+    notes = _notifications(_run_appdaemon_withdrawal(states))
+    assert len(notes) == 1
+    _assert_urgent_untiered_message(str(notes[0]["message"]))
+    title = str(notes[0]["title"]).lower()
+    for phrase in _FORBIDDEN_UNTIERED_PHRASES:
+        assert phrase not in title, phrase
+    assert notes[0]["data"] == {"priority": "critical"}
+
+
+def test_appdaemon_withdrawn_tier_never_titled_all_clear() -> None:
+    """No branch of the withdrawal handler sends an 'All Clear' notification."""
+    for active in ("on", "off"):
+        states: dict[str, object] = {_HAZARD_SENSOR: "severe", _ACTIVE: active}
+        notes = _notifications(_run_appdaemon_withdrawal(states))
+        assert len(notes) == 1
+        assert "all clear" not in str(notes[0]["title"]).lower()
+        assert "all clear" not in str(notes[0]["message"]).lower()

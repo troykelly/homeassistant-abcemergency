@@ -1,0 +1,370 @@
+"""Behaviour of the shipped tiered and family notification blueprints (issue #130).
+
+The blueprints are loaded with Home Assistant's own YAML loader, their inputs are
+substituted with entities from a real integration setup, and the result runs as a
+normal automation. The only change is that the ``mobile_app`` device action
+becomes a captured ``test.notify`` call with the same rendered title and message.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
+from homeassistant.util import yaml as yaml_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
+
+from custom_components.abcemergency.const import (
+    CONF_INSTANCE_TYPE,
+    CONF_RADIUS_BUSHFIRE,
+    CONF_RADIUS_EARTHQUAKE,
+    CONF_RADIUS_FIRE,
+    CONF_RADIUS_FLOOD,
+    CONF_RADIUS_HEAT,
+    CONF_RADIUS_OTHER,
+    CONF_RADIUS_STORM,
+    CONF_ZONE_NAME,
+    DEFAULT_RADIUS_BUSHFIRE,
+    DEFAULT_RADIUS_EARTHQUAKE,
+    DEFAULT_RADIUS_FIRE,
+    DEFAULT_RADIUS_FLOOD,
+    DEFAULT_RADIUS_HEAT,
+    DEFAULT_RADIUS_OTHER,
+    DEFAULT_RADIUS_STORM,
+    DOMAIN,
+    INSTANCE_TYPE_ZONE,
+)
+from custom_components.abcemergency.helpers import calculate_distance
+
+BLUEPRINTS = Path(__file__).parents[1] / "blueprints/automation"
+HOME_LAT = -33.8688
+HOME_LON = 151.2093
+
+# A minor fire about 1 km north and a flood about 8 km north of home.
+FIRE_LAT = HOME_LAT + 0.009
+FLOOD_LAT = HOME_LAT + 0.072
+
+
+def _emergency(
+    emergency_id: str,
+    headline: str,
+    label: str,
+    level: str,
+    text: str,
+    latitude: float,
+) -> dict[str, Any]:
+    """Build one emergencySearch record at a point north of home."""
+    now = datetime.now(UTC).isoformat()
+    return {
+        "id": emergency_id,
+        "headline": headline,
+        "to": f"/emergency/warning/{emergency_id}",
+        "alertLevelInfoPrepared": {"text": text, "level": level, "style": level},
+        "emergencyTimestampPrepared": {
+            "date": now,
+            "formattedTime": "12:00:00 pm AEDT",
+            "prefix": "Effective from",
+            "updatedTime": now,
+        },
+        "eventLabelPrepared": {"icon": "fire", "labelText": label},
+        "cardBody": {"type": label, "size": None, "status": "Going", "source": "Test"},
+        "geometry": {"type": "Point", "coordinates": [HOME_LON, latitude]},
+    }
+
+
+MINOR_FIRE = _emergency(
+    "AUREMER-FIRE", "Minor grass fire Kirribilli", "Bushfire", "minor", "", FIRE_LAT
+)
+EXTREME_FLOOD = _emergency(
+    "AUREMER-FLOOD", "Flash flooding Chatswood", "Flood", "extreme", "Emergency", FLOOD_LAT
+)
+UNTIERED_EXTREME_FLOOD = _emergency(
+    "AUREMER-FLOOD-RAW", "Flood hazard Chatswood", "Flood", "extreme", "", FLOOD_LAT
+)
+ADVICE_FLOOD = _emergency(
+    "AUREMER-ADVICE", "Flood Advice Chatswood", "Flood", "moderate", "Advice", FLOOD_LAT
+)
+
+
+def _response(*emergencies: dict[str, Any]) -> dict[str, Any]:
+    """Wrap records in an emergencySearch response."""
+    return {
+        "emergencies": list(emergencies),
+        "features": [],
+        "mapBound": None,
+        "stateName": "nsw",
+        "incidentsNumber": len(emergencies),
+        "stateCount": len(emergencies),
+    }
+
+
+def _flood_distance() -> float:
+    """Distance shown by the integration for the flood."""
+    return round(calculate_distance(HOME_LAT, HOME_LON, FLOOD_LAT, HOME_LON), 1)
+
+
+def _capture_device_notify(node: Any) -> Any:
+    """Replace the mobile_app device action with a capturable service call."""
+    if isinstance(node, list):
+        return [_capture_device_notify(item) for item in node]
+    if isinstance(node, dict):
+        if node.get("domain") == "mobile_app" and node.get("type") == "notify":
+            return {
+                "action": "test.notify",
+                "data": {"title": node.get("title", ""), "message": node["message"]},
+            }
+        return {key: _capture_device_notify(value) for key, value in node.items()}
+    return node
+
+
+def _automation_from_blueprint(name: str, inputs: dict[str, Any]) -> dict[str, Any]:
+    """Load a shipped blueprint and substitute inputs, as Home Assistant does."""
+    blueprint = yaml_util.load_yaml_dict(BLUEPRINTS / name)
+    for key, spec in blueprint["blueprint"]["input"].items():
+        if key not in inputs and "default" in spec:
+            inputs[key] = spec["default"]
+    config = yaml_util.substitute(blueprint, inputs)
+    config.pop("blueprint")
+    config["id"] = name
+    config["alias"] = name
+    config["mode"] = "queued"
+    return dict(_capture_device_notify(config))
+
+
+def _entity(hass: HomeAssistant, entry: MockConfigEntry, platform: str, key: str) -> str:
+    """Return the entity id registered for an integration entity key."""
+    entity_id = er.async_get(hass).async_get_entity_id(platform, DOMAIN, f"{entry.entry_id}_{key}")
+    assert entity_id is not None
+    return entity_id
+
+
+@pytest.fixture
+def zone_entry() -> MockConfigEntry:
+    """Zone instance at Sydney with default per-type radii."""
+    return MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE,
+            CONF_ZONE_NAME: "Home",
+            CONF_LATITUDE: HOME_LAT,
+            CONF_LONGITUDE: HOME_LON,
+            CONF_RADIUS_BUSHFIRE: DEFAULT_RADIUS_BUSHFIRE,
+            CONF_RADIUS_EARTHQUAKE: DEFAULT_RADIUS_EARTHQUAKE,
+            CONF_RADIUS_STORM: DEFAULT_RADIUS_STORM,
+            CONF_RADIUS_FLOOD: DEFAULT_RADIUS_FLOOD,
+            CONF_RADIUS_FIRE: DEFAULT_RADIUS_FIRE,
+            CONF_RADIUS_HEAT: DEFAULT_RADIUS_HEAT,
+            CONF_RADIUS_OTHER: DEFAULT_RADIUS_OTHER,
+        },
+        unique_id="blueprint_zone_home",
+        entry_id="blueprint_zone",
+        version=3,
+    )
+
+
+class _Feed:
+    """Drive integration polls with successive API responses."""
+
+    def __init__(self, hass: HomeAssistant, entry: MockConfigEntry, client: Any) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.client = client
+
+    async def poll(self, response: dict[str, Any]) -> None:
+        self.client.async_get_emergencies_by_state = AsyncMock(return_value=response)
+        await self.hass.data[DOMAIN][self.entry.entry_id].async_refresh()
+        await self.hass.async_block_till_done()
+
+
+async def _start(
+    hass: HomeAssistant, entry: MockConfigEntry, client: Any, first: dict[str, Any]
+) -> _Feed:
+    """Set up the integration with an initial poll."""
+    entry.add_to_hass(hass)
+    client.async_get_emergencies_by_state = AsyncMock(return_value=first)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return _Feed(hass, entry, client)
+
+
+async def _setup_tiered(hass: HomeAssistant, entry: MockConfigEntry) -> list[ServiceCall]:
+    calls = async_mock_service(hass, "test", "notify")
+    config = _automation_from_blueprint(
+        "abc_emergency_tiered_notifications.yaml",
+        {
+            "advice_sensor": _entity(hass, entry, "binary_sensor", "advice"),
+            "watch_and_act_sensor": _entity(hass, entry, "binary_sensor", "watch_and_act"),
+            "emergency_warning_sensor": _entity(hass, entry, "binary_sensor", "emergency_warning"),
+            "nearest_incident_sensor": _entity(hass, entry, "sensor", "nearest_incident"),
+            "notify_device": "test-device",
+        },
+    )
+    assert await async_setup_component(hass, "automation", {"automation": [config]})
+    await hass.async_block_till_done()
+    return calls
+
+
+async def _setup_family(hass: HomeAssistant, entry: MockConfigEntry) -> list[ServiceCall]:
+    calls = async_mock_service(hass, "test", "notify")
+    config = _automation_from_blueprint(
+        "abc_emergency_family_safety.yaml",
+        {
+            "family_member_alert_sensor": _entity(hass, entry, "binary_sensor", "active_alert"),
+            "family_member_nearest_sensor": _entity(hass, entry, "sensor", "nearest_incident"),
+            "family_member_name": "Dad",
+            "notify_device": "test-device",
+            "only_warn_for_warnings": True,
+            "warning_sensor": _entity(hass, entry, "binary_sensor", "advice"),
+        },
+    )
+    assert await async_setup_component(hass, "automation", {"automation": [config]})
+    await hass.async_block_till_done()
+    return calls
+
+
+async def test_tiered_red_notification_names_the_emergency_not_the_nearest_minor(
+    hass: HomeAssistant, zone_entry: MockConfigEntry
+) -> None:
+    """Acceptance 1: minor fire then extreme flood -> red alert names the flood."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response(MINOR_FIRE))
+        calls = await _setup_tiered(hass, zone_entry)
+
+        await feed.poll(_response(MINOR_FIRE, EXTREME_FLOOD))
+
+    red = [c for c in calls if c.data["title"] == "EMERGENCY WARNING"]
+    assert len(red) == 1, [c.data for c in calls]
+    assert len(calls) == 1
+    message = red[0].data["message"]
+    assert "Flash flooding Chatswood" in message
+    assert f"{_flood_distance()}km" in message
+    assert "Minor grass fire" not in message
+
+
+async def test_tiered_untiered_extreme_does_not_send_red_notification(
+    hass: HomeAssistant, zone_entry: MockConfigEntry
+) -> None:
+    """An extreme hazard without an official tier is not an Emergency Warning."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response(MINOR_FIRE))
+        calls = await _setup_tiered(hass, zone_entry)
+
+        await feed.poll(_response(MINOR_FIRE, UNTIERED_EXTREME_FLOOD))
+
+    assert (
+        hass.states.get(_entity(hass, zone_entry, "binary_sensor", "emergency_warning")).state
+        == "off"
+    )
+    assert calls == []
+
+
+async def test_tiered_advice_names_the_advice_incident(
+    hass: HomeAssistant, zone_entry: MockConfigEntry
+) -> None:
+    """Advice tier uses the nearest Advice-or-higher incident, not a nearer minor one."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response(MINOR_FIRE))
+        calls = await _setup_tiered(hass, zone_entry)
+
+        await feed.poll(_response(MINOR_FIRE, ADVICE_FLOOD))
+
+    assert [c.data["title"] for c in calls] == ["Emergency Advice"]
+    message = calls[0].data["message"]
+    assert "Flood Advice Chatswood" in message
+    assert f"{_flood_distance()}km" in message
+    assert "Minor grass fire" not in message
+
+
+async def test_family_official_only_notifies_once_for_first_advice(
+    hass: HomeAssistant, zone_entry: MockConfigEntry
+) -> None:
+    """Acceptance 2: minor -> minor + Advice notifies once; unchanged poll is silent."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry)
+
+        await feed.poll(_response(MINOR_FIRE))
+        assert calls == []
+
+        await feed.poll(_response(MINOR_FIRE, ADVICE_FLOOD))
+        assert len(calls) == 1, [c.data for c in calls]
+
+        await feed.poll(_response(MINOR_FIRE, ADVICE_FLOOD))
+
+    assert len(calls) == 1
+    message = calls[0].data["message"]
+    assert "Flood Advice Chatswood" in message
+    assert f"{_flood_distance()}km" in message
+    assert "Minor grass fire" not in message
+
+
+async def test_family_any_incident_mode_still_notifies_on_first_incident(
+    hass: HomeAssistant, zone_entry: MockConfigEntry
+) -> None:
+    """Without official-only mode, any incident becoming active still notifies once."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = async_mock_service(hass, "test", "notify")
+        config = _automation_from_blueprint(
+            "abc_emergency_family_safety.yaml",
+            {
+                "family_member_alert_sensor": _entity(
+                    hass, zone_entry, "binary_sensor", "active_alert"
+                ),
+                "family_member_nearest_sensor": _entity(
+                    hass, zone_entry, "sensor", "nearest_incident"
+                ),
+                "family_member_name": "Dad",
+                "notify_device": "test-device",
+            },
+        )
+        assert await async_setup_component(hass, "automation", {"automation": [config]})
+        await hass.async_block_till_done()
+
+        await feed.poll(_response(MINOR_FIRE))
+        await feed.poll(_response(MINOR_FIRE, ADVICE_FLOOD))
+
+    assert len(calls) == 1
+    assert "Minor grass fire Kirribilli" in calls[0].data["message"]
+
+
+async def test_family_emergency_warning_sensor_names_official_emergency(
+    hass: HomeAssistant, zone_entry: MockConfigEntry
+) -> None:
+    """With the red sensor selected, only an official Emergency Warning notifies."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response(MINOR_FIRE))
+        calls = async_mock_service(hass, "test", "notify")
+        config = _automation_from_blueprint(
+            "abc_emergency_family_safety.yaml",
+            {
+                "family_member_alert_sensor": _entity(
+                    hass, zone_entry, "binary_sensor", "active_alert"
+                ),
+                "family_member_nearest_sensor": _entity(
+                    hass, zone_entry, "sensor", "nearest_incident"
+                ),
+                "notify_device": "test-device",
+                "only_warn_for_warnings": True,
+                "warning_sensor": _entity(hass, zone_entry, "binary_sensor", "emergency_warning"),
+            },
+        )
+        assert await async_setup_component(hass, "automation", {"automation": [config]})
+        await hass.async_block_till_done()
+
+        await feed.poll(_response(MINOR_FIRE, UNTIERED_EXTREME_FLOOD, ADVICE_FLOOD))
+        assert calls == []
+
+        await feed.poll(_response(MINOR_FIRE, EXTREME_FLOOD))
+
+    assert len(calls) == 1
+    message = calls[0].data["message"]
+    assert "Flash flooding Chatswood" in message
+    assert f"{_flood_distance()}km" in message

@@ -4,6 +4,8 @@ blueprint:
     Send different priority notifications based on warning level.
     Advice level gets normal priority, Watch and Act gets high priority,
     and Emergency Warning gets critical priority that bypasses Do Not Disturb.
+    Each notification names the nearest incident that meets the triggering
+    official warning level, never a closer incident below that level.
   domain: automation
   source_url: https://github.com/troykelly/homeassistant-abcemergency/blob/main/blueprints/automation/abc_emergency_tiered_notifications.yaml
   input:
@@ -65,6 +67,36 @@ variables:
   nearest_sensor: !input nearest_incident_sensor
   emergency_sensor: !input emergency_warning_sensor
   watch_sensor: !input watch_and_act_sensor
+  # Official warning tiers that meet the triggering level. Only the explicit
+  # source tier counts; hazard severity is never treated as a warning tier.
+  qualifying_tiers: >-
+    {{ {'emergency_warning': ['Emergency Warning'],
+        'watch_and_act': ['Emergency Warning', 'Watch and Act'],
+        'advice': ['Emergency Warning', 'Watch and Act', 'Advice']}[trigger.id] }}
+  # Nearest incident of this ABC Emergency instance at or above that tier.
+  warning_incident: >-
+    {% set ns = namespace(items=[]) %}
+    {% set device = device_id(nearest_sensor) %}
+    {% for entity in (device_entities(device) if device else []) %}
+      {% for incident in state_attr(entity, 'incidents') or [] %}
+        {% if incident is mapping
+              and incident.get('official_warning_tier') in qualifying_tiers
+              and incident.get('distance_km') is number %}
+          {% set ns.items = ns.items + [incident] %}
+        {% endif %}
+      {% endfor %}
+    {% endfor %}
+    {{ (ns.items | sort(attribute='distance_km'))[0] if ns.items else {} }}
+  warning_headline: >-
+    {{ warning_incident.headline
+       if warning_incident.headline is defined and warning_incident.headline
+       else trigger.to_state.attributes.get('nearest_headline')
+       or 'Check ABC Emergency for the official warning' }}
+  warning_distance: >-
+    {% if warning_incident.distance_km is defined %}{{ warning_incident.distance_km | round(1) }}
+    {%- elif trigger.to_state.attributes.get('nearest_distance_km') is number -%}
+    {{ trigger.to_state.attributes.get('nearest_distance_km') }}
+    {%- else %}unknown{% endif %}
 
 action:
   - choose:
@@ -77,8 +109,8 @@ action:
             type: notify
             title: "EMERGENCY WARNING"
             message: >
-              ACT IMMEDIATELY! {{ state_attr(nearest_sensor, 'headline') }}
-              is {{ states(nearest_sensor) }}km away
+              ACT IMMEDIATELY! {{ warning_headline }}
+              is {{ warning_distance }}km away
             data:
               priority: critical
               ttl: 0
@@ -95,8 +127,8 @@ action:
             type: notify
             title: "WATCH AND ACT"
             message: >
-              Take action now! {{ state_attr(nearest_sensor, 'headline') }}
-              is {{ states(nearest_sensor) }}km away
+              Take action now! {{ warning_headline }}
+              is {{ warning_distance }}km away
             data:
               priority: high
               ttl: 0
@@ -113,5 +145,5 @@ action:
             type: notify
             title: "Emergency Advice"
             message: >
-              {{ state_attr(nearest_sensor, 'headline') }}
-              ({{ states(nearest_sensor) }}km away)
+              {{ warning_headline }}
+              ({{ warning_distance }}km away)

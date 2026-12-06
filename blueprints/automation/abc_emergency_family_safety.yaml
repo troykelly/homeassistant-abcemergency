@@ -3,6 +3,10 @@ blueprint:
   description: >
     Monitor alerts near a family member and notify when they enter an emergency zone.
     Use Person Mode integration instances to track family members.
+    With "Only Notify for Official Warnings" enabled, the notification is sent
+    when the selected warning sensor turns on (even if a minor incident already
+    keeps the alert sensor on) and names the nearest official warning, not a
+    closer incident below the warning level.
   domain: automation
   source_url: https://github.com/troykelly/homeassistant-abcemergency/blob/main/blueprints/automation/abc_emergency_family_safety.yaml
   input:
@@ -43,7 +47,9 @@ blueprint:
         boolean:
     warning_sensor:
       name: Warning Level Sensor (Optional)
-      description: The advice binary sensor to check for official warnings (only used if above option is enabled)
+      description: >-
+        The warning binary sensor for the family member (e.g., binary_sensor.abc_emergency_dad_advice).
+        Required when the above option is enabled; notifications trigger when it turns on.
       default: {}
       selector:
         entity:
@@ -51,22 +57,73 @@ blueprint:
             - integration: abcemergency
               domain: binary_sensor
 
+trigger_variables:
+  official_only: !input only_warn_for_warnings
+  official_sensor: !input warning_sensor
+
 trigger:
   - platform: state
     entity_id: !input family_member_alert_sensor
     to: "on"
+    id: any_incident
+  # Fires once when the selected official warning sensor turns on.
+  - platform: template
+    value_template: >-
+      {{ official_only and official_sensor is string and official_sensor != ''
+         and is_state(official_sensor, 'on') }}
+    id: official_warning
 
 variables:
   member_name: !input family_member_name
   nearest_sensor: !input family_member_nearest_sensor
   check_warnings: !input only_warn_for_warnings
   warning_entity: !input warning_sensor
+  # Nearest incident at or above the selected warning level. The watch and act
+  # and emergency warning sensors publish their own nearest matching incident;
+  # otherwise use incidents with an explicit official AWS tier (Advice or above).
+  warning_incident: >-
+    {% if not check_warnings or warning_entity is not string or warning_entity == '' %}
+      {{ {} }}
+    {% elif state_attr(warning_entity, 'nearest_headline') %}
+      {{ {'headline': state_attr(warning_entity, 'nearest_headline'),
+          'distance_km': state_attr(warning_entity, 'nearest_distance_km'),
+          'event_type': none} }}
+    {% else %}
+      {% set tiers = ['Emergency Warning', 'Watch and Act', 'Advice'] %}
+      {% set ns = namespace(items=[]) %}
+      {% set device = device_id(nearest_sensor) %}
+      {% for entity in (device_entities(device) if device else []) %}
+        {% for incident in state_attr(entity, 'incidents') or [] %}
+          {% if incident is mapping
+                and incident.get('official_warning_tier') in tiers
+                and incident.get('distance_km') is number %}
+            {% set ns.items = ns.items + [incident] %}
+          {% endif %}
+        {% endfor %}
+      {% endfor %}
+      {{ (ns.items | sort(attribute='distance_km'))[0] if ns.items else {} }}
+    {% endif %}
+  incident_type: >-
+    {% if check_warnings %}{{ warning_incident.event_type or 'Official warning'
+       if warning_incident.event_type is defined else 'Official warning' }}
+    {%- else %}{{ state_attr(nearest_sensor, 'event_type') or 'Incident' }}{% endif %}
+  incident_headline: >-
+    {% if check_warnings %}{{ warning_incident.headline
+       if warning_incident.headline is defined and warning_incident.headline
+       else 'Check ABC Emergency for the official warning' }}
+    {%- else %}{{ state_attr(nearest_sensor, 'headline') or 'Unknown location' }}{% endif %}
+  incident_distance: >-
+    {% if check_warnings %}{{ warning_incident.distance_km | round(1)
+       if warning_incident.distance_km is defined and warning_incident.distance_km is number
+       else 'unknown' }}
+    {%- else %}{{ states(nearest_sensor) }}{% endif %}
 
 condition:
-  - condition: or
-    conditions:
-      - "{{ not check_warnings }}"
-      - "{{ warning_entity and states(warning_entity) == 'on' }}"
+  # Official-only mode notifies on the warning transition; otherwise on the
+  # alert sensor. A minor incident never counts as an official warning.
+  - condition: template
+    value_template: >-
+      {{ (trigger.id == 'official_warning') == (check_warnings | bool) }}
 
 action:
   - device_id: !input notify_device
@@ -75,8 +132,8 @@ action:
     title: "Emergency Near {{ member_name }}"
     message: >
       There's an active emergency near {{ member_name }}'s location.
-      {{ state_attr(nearest_sensor, 'event_type') | default('Incident') }}:
-      {{ state_attr(nearest_sensor, 'headline') | default('Unknown location') }}
-      Distance: {{ states(nearest_sensor) | default('unknown') }}km
+      {{ incident_type }}:
+      {{ incident_headline }}
+      Distance: {{ incident_distance }}km
     data:
       priority: high

@@ -148,6 +148,22 @@ class ABCEmergencyGeolocationEvent(
         return self._incident.location.longitude
 
     @property
+    def available(self) -> bool:
+        """Return whether this marker has current data for its monitored location.
+
+        Issue #162: in person mode, ``CoordinatorData.location_available`` is
+        False while the tracked person's GPS coordinates are unknown. Without
+        this override the marker stayed available and kept reporting
+        distance/direction computed from the last known position. State and
+        zone instances always report ``location_available=True``, so they are
+        unaffected.
+        """
+        if not super().available:
+            return False
+        data = self.coordinator.data
+        return data is None or data.location_available
+
+    @property
     def distance(self) -> float | None:
         """Return distance from home in km."""
         return self._incident.distance_km

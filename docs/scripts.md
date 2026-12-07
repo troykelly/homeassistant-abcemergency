@@ -36,7 +36,10 @@ script:
                     Total incidents nearby: {{ states('sensor.abc_emergency_home_nearby_incidents') }}.
                     You may need to act immediately.
 
-          # Watch and Act active
+          # Watch and Act active. Name notification_incident (official tier
+          # first), never nearest_incident directly: the nearest incident of
+          # any severity can be an untiered hazard, not the tiered one that
+          # triggered this branch (issue #193).
           - conditions:
               - condition: state
                 entity_id: binary_sensor.abc_emergency_home_watch_and_act
@@ -47,9 +50,10 @@ script:
                   entity_id: media_player.living_room_speaker
                 data:
                   message: >
+                    {% set i = state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} %}
                     Watch and Act warning in effect.
-                    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-                    is {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres away.
+                    {{ i.get('event_type') }}
+                    is {{ i.get('distance_km') }} kilometres away.
                     Stay alert and prepare to take action.
                     Total incidents nearby: {{ states('sensor.abc_emergency_home_nearby_incidents') }}.
 

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import Event
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -5528,6 +5529,7 @@ class TestLiveApiVariants:
 
         assert data.total_count == 1
         assert data.highest_alert_level is not None
+
 
 class TestLastSuccessfulFeedCheck:
     """Issue #144: last successful ABC feed check is separate from incident update time."""

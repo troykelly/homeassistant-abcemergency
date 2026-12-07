@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import UTC, datetime
-
-from homeassistant.components.sensor import SensorDeviceClass
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
+from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, UnitOfLength
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -1226,6 +1225,7 @@ class TestZeroKilometreNearestIncident:
         data = dataclasses.replace(mock_coordinator_data, nearest_distance_km=0.0)
         desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
         assert desc.value_fn(data) == 0.0
+
 
 class TestLastSuccessfulFeedCheckSensor:
     """Issue #144: sensor exposing the last successful ABC feed check."""

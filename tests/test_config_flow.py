@@ -847,3 +847,77 @@ class TestOptionsFlow:
 
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert result["data"][CONF_RADIUS_BUSHFIRE] == 75
+
+
+class TestConfigFlowZoneCoverage:
+    """Test that zone coordinates outside supported coverage are rejected."""
+
+    async def test_zone_outside_coverage_shows_error_and_creates_no_entry(
+        self,
+        hass: HomeAssistant,
+        mock_setup_entry: AsyncMock,
+    ) -> None:
+        """A point outside Australia keeps the form open and creates no entry (#139)."""
+        hass.config.latitude = -33.8688
+        hass.config.longitude = 151.2093
+
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_ZONE_NAME: "London",
+                "location": {"latitude": 51.5074, "longitude": -0.1278},
+            },
+        )
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "zone_name"
+        assert result["errors"] == {"base": "unsupported_location"}
+
+    async def test_zone_corrected_to_supported_point_completes_setup(
+        self,
+        hass: HomeAssistant,
+        mock_setup_entry: AsyncMock,
+    ) -> None:
+        """After a rejected point, a supported point completes setup in the same flow (#139)."""
+        hass.config.latitude = -33.8688
+        hass.config.longitude = 151.2093
+
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_ZONE_NAME: "Home",
+                "location": {"latitude": 51.5074, "longitude": -0.1278},
+            },
+        )
+        assert result["errors"] == {"base": "unsupported_location"}
+
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_ZONE_NAME: "Home",
+                "location": {"latitude": -33.8688, "longitude": 151.2093},
+            },
+        )
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "zone_radius"
+
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {},
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"][CONF_LATITUDE] == -33.8688

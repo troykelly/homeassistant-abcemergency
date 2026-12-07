@@ -69,6 +69,7 @@ from .helpers import (
 )
 from .helpers_geo import point_in_incident
 from .models import Coordinate, CoordinatorData, EmergencyIncident
+from .notification import select_notification_incident
 from .warning_levels import (
     highest_hazard_severity,
     official_warning_url,
@@ -167,6 +168,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._seen_incidents: dict[str, str] = {}
         self._first_refresh: bool = True
 
+        # Last time an ABC response was fetched and processed successfully (UTC).
+        # Not advanced by failed requests, parse failures, or skipped GPS polls.
+        self._last_successful_feed_check: datetime | None = None
+
         # Containment tracking for enter/exit events
         # Maps incident ID to its previous containment state (was_containing, alert_level)
         # This tracks actual containment state, not just ID presence, to detect:
@@ -193,6 +198,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             The instance type (state, zone, or person).
         """
         return self._instance_type
+
+    @property
+    def selected_state(self) -> str | None:
+        """Return the configured state code, or None when not in state mode.
+
+        Returns:
+            The state/territory code used for state mode, otherwise None.
+        """
+        return self._state
 
     def _load_radii(self) -> dict[str, int]:
         """Load radius configuration from entry data/options."""
@@ -397,6 +411,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             data = await self._update_person_mode()
         else:
             raise UpdateFailed(f"Unknown instance type: {self._instance_type}")
+        data = replace(data, last_successful_feed_check=self._last_successful_feed_check)
 
         # Detect new incidents and fire events
         await self._handle_new_incident_detection(data)
@@ -448,14 +463,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
             response["emergencies"],
-            response["features"],
+            response.get("features", []),
             self._state,
         )
 
-        return self._process_state_emergencies(
+        data = self._process_state_emergencies(
             filtered_emergencies,
-            response["features"],
+            response.get("features", []),
         )
+        self._last_successful_feed_check = datetime.now(UTC)
+        return data
 
     async def _update_zone_mode(self) -> CoordinatorData:
         """Fetch data for zone mode (incidents near a fixed location)."""
@@ -481,17 +498,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
             response["emergencies"],
-            response["features"],
+            response.get("features", []),
             state,
         )
 
-        return self._process_location_emergencies(
+        data = self._process_location_emergencies(
             filtered_emergencies,
             self._latitude,
             self._longitude,
             INSTANCE_TYPE_ZONE,
-            response["features"],
+            response.get("features", []),
         )
+        self._last_successful_feed_check = datetime.now(UTC)
+        return data
 
     async def _update_person_mode(self) -> CoordinatorData:
         """Fetch data for person mode (incidents near a person's location)."""
@@ -515,6 +534,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     self.data,
                     instance_type=INSTANCE_TYPE_PERSON,
                     location_available=False,
+                    # Never carry a stale winner for an unknown location.
+                    notification_incident=None,
                 )
             return CoordinatorData(
                 instance_type=INSTANCE_TYPE_PERSON,
@@ -548,17 +569,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
             response["emergencies"],
-            response["features"],
+            response.get("features", []),
             state,
         )
 
-        return self._process_location_emergencies(
+        data = self._process_location_emergencies(
             filtered_emergencies,
             latitude,
             longitude,
             INSTANCE_TYPE_PERSON,
-            response["features"],
+            response.get("features", []),
         )
+        self._last_successful_feed_check = datetime.now(UTC)
+        return data
 
     def _process_state_emergencies(
         self,
@@ -578,7 +601,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         for emergency in emergencies:
             feature_level, feature_type, feature_info = feature_metadata.get(
-                emergency["id"], (None, None, None)
+                emergency.get("id", ""), (None, None, None)
             )
             incident = self._create_incident(
                 emergency,
@@ -644,7 +667,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         for emergency in emergencies:
             feature_level, feature_type, feature_info = feature_metadata.get(
-                emergency["id"], (None, None, None)
+                emergency.get("id", ""), (None, None, None)
             )
             incident = self._create_incident(
                 emergency,
@@ -696,6 +719,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             nearest_incident = all_incidents[0]
             nearest_distance = nearest_incident.distance_km
 
+        # One notification incident per update across containment OR proximity.
+        notification_incident = select_notification_incident(containing_incidents, nearby_incidents)
+
         # Determine compatibility alert level and explicit official AWS tier.
         highest_alert_level = self._get_highest_alert_level(nearby_incidents)
         highest_official_warning_tier = self._get_highest_official_warning_tier(nearby_incidents)
@@ -730,6 +756,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             highest_containing_official_warning_tier=containment_data[
                 "highest_containing_official_warning_tier"
             ],
+            notification_incident=notification_incident,
         )
 
     def _calculate_containment_summary(
@@ -799,6 +826,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Returns:
             Processed EmergencyIncident or None if coordinates can't be extracted.
         """
+        # Cards without a stable id cannot be tracked or de-duplicated (issue #146).
+        # Skip them rather than merge unidentified warnings under one entity.
+        if not emergency.get("id"):
+            _LOGGER.warning("Skipping emergency card without an id: %s", emergency.get("headline"))
+            return None
+
         # Extract coordinates and geometry from raw geometry
         location, geometry_type, polygons = self._extract_location_and_geometry(
             emergency["geometry"]
@@ -1135,6 +1168,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 "size": incident.size,
                 "source": incident.source,
                 "updated": incident.updated.isoformat(),
+                "warning_url": incident.warning_url,
             }
 
             # Fire generic event
@@ -1175,8 +1209,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if self._instance_type == INSTANCE_TYPE_STATE:
             return
 
-        # Build map of current incidents for lookup
+        # Build map of current incidents for lookup. Containing incidents are
+        # included even when their centroid is outside every radius (issue #127);
+        # data.incidents (nearby) is left untouched so counts keep their meaning.
         current_incident_map = {inc.id: inc for inc in data.incidents}
+        for inc in data.containing_incidents:
+            current_incident_map.setdefault(inc.id, inc)
 
         # Build set of currently containing incident IDs
         current_containing_ids = {inc.id for inc in data.containing_incidents}
@@ -1273,7 +1311,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Update tracking state for next cycle
         # Track state for ALL incidents we know about, marking whether they contain
         new_containment_state: dict[str, ContainmentState] = {}
-        for incident in data.incidents:
+        for incident in current_incident_map.values():
             is_containing = incident.id in current_containing_ids
             new_containment_state[incident.id] = ContainmentState(
                 was_containing=is_containing,

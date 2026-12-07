@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.sensor import (
@@ -44,15 +45,36 @@ if TYPE_CHECKING:
 class ABCEmergencySensorEntityDescription(SensorEntityDescription):
     """Entity description for ABC Emergency sensors."""
 
-    value_fn: Callable[[CoordinatorData], int | float | str | None]
+    value_fn: Callable[[CoordinatorData], int | float | str | datetime | None]
     attr_fn: Callable[[CoordinatorData], dict[str, Any]] | None = None
     location_only: bool = False  # Only for zone/person instances
 
 
+def _notification_incident_attr(data: CoordinatorData) -> dict[str, Any] | None:
+    """Return the selected notification incident record, or None when none applies."""
+    record = data.notification_incident
+    if record is None:
+        return None
+    return {
+        "id": record.id,
+        "headline": record.headline,
+        "official_warning_tier": record.official_warning_tier,
+        "contains_point": record.contains_point,
+        "distance_km": round(record.distance_km, 1) if record.distance_km is not None else None,
+        "event_type": record.event_type,
+        "hazard_severity": record.hazard_severity,
+    }
+
+
 def _get_nearest_incident_attrs(data: CoordinatorData) -> dict[str, Any]:
-    """Get attributes for nearest incident sensor."""
+    """Get attributes for nearest incident sensor.
+
+    ``notification_incident`` is additive: it may describe a different incident
+    than the legacy nearest-incident keys, selected by official tier first.
+    """
     if not data.nearest_incident:
-        return {}
+        record = _notification_incident_attr(data)
+        return {} if record is None else {"notification_incident": record}
     return {
         "headline": data.nearest_incident.headline,
         "alert_level": data.nearest_incident.alert_level,
@@ -64,6 +86,7 @@ def _get_nearest_incident_attrs(data: CoordinatorData) -> dict[str, Any]:
         "direction": data.nearest_incident.direction,
         "contains_point": data.nearest_incident.contains_point,
         "has_polygon": data.nearest_incident.has_polygon,
+        "notification_incident": _notification_incident_attr(data),
     }
 
 
@@ -257,6 +280,12 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
         ),
     ),
     ABCEmergencySensorEntityDescription(
+        key="last_successful_feed_check",
+        translation_key="last_successful_feed_check",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda data: data.last_successful_feed_check,
+    ),
+    ABCEmergencySensorEntityDescription(
         key="advices",
         translation_key="advices",
         state_class=SensorStateClass.MEASUREMENT,
@@ -285,7 +314,7 @@ LOCATION_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = 
         native_unit_of_measurement=UnitOfLength.KILOMETERS,
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: (
-            round(data.nearest_distance_km, 1) if data.nearest_distance_km else None
+            round(data.nearest_distance_km, 1) if data.nearest_distance_km is not None else None
         ),
         attr_fn=_get_nearest_incident_attrs,
         location_only=True,
@@ -332,7 +361,7 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         return f"geo_location.{slugify(unique_id)}"
 
     @property
-    def native_value(self) -> int | float | str | None:
+    def native_value(self) -> int | float | str | datetime | None:
         """Return the sensor value."""
         return self.entity_description.value_fn(self.data)
 

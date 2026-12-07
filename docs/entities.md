@@ -257,7 +257,7 @@ These sensors are only created for Zone and Person mode instances (not State mod
 
 | Property | Value |
 |----------|-------|
-| **Entity ID** | `sensor.abc_emergency_*_incidents_nearby` |
+| **Entity ID** | `sensor.abc_emergency_*_nearby_incidents` |
 | **State** | Integer count |
 | **State Class** | `measurement` |
 | **Unit** | None |
@@ -324,6 +324,19 @@ entity_ids:
 | `alert_level` | string | Warning level (Emergency, Watch and Act, Advice) |
 | `event_type` | string | Type of incident (Bushfire, Flood, Storm, etc.) |
 | `direction` | string | Compass direction to the incident (N, NE, E, etc.) |
+| `notification_incident` | object or null | The one incident to describe in a notification (see below). `null` when nothing qualifies or the location is unknown |
+
+The legacy attributes above always describe the **nearest** incident of any severity. `notification_incident` is additive and may describe a different incident. It is selected once per update from incidents whose polygon contains your location **or** whose centroid is within your configured radius. Ranking: an explicit official warning tier first (Emergency Warning, then Watch and Act, then Advice, then incidents with no official tier). Ties go to an incident whose polygon contains the location, then the nearer one, then the lower incident ID. All of its fields come from that single incident:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | string | Incident ID (stable identity, even when headlines are blank or repeated) |
+| `headline` | string | That incident's headline (may be empty) |
+| `official_warning_tier` | string or null | Explicitly issued tier; `null` means no official tier was issued (a hazard, not an all-clear) |
+| `contains_point` | bool | `true` only when that incident's polygon contains the location |
+| `distance_km` | float or null | Distance to that incident's reported location |
+| `event_type` | string | Incident type |
+| `hazard_severity` | string | Raw source hazard severity, independent of the tier |
 
 **Example attributes:**
 ```yaml
@@ -331,6 +344,14 @@ headline: "Milsons Gully"
 alert_level: "Emergency"
 event_type: "Bushfire"
 direction: "NW"
+notification_incident:
+  id: "AUREMER-72f8a1"
+  headline: "Milsons Gully"
+  official_warning_tier: "Emergency Warning"
+  contains_point: false
+  distance_km: 12.4
+  event_type: "Bushfire"
+  hazard_severity: "extreme"
 ```
 
 ---
@@ -913,7 +934,7 @@ action:
     data:
       title: "Emergency Update"
       message: >
-        {% set incidents = state_attr('sensor.abc_emergency_home_incidents_nearby', 'incidents') %}
+        {% set incidents = state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') %}
         {{ incidents | length }} incidents nearby:
         {% for inc in incidents %}
         - {{ inc.event_type }}: {{ inc.headline }} ({{ inc.distance_km }}km)

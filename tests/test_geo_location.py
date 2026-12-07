@@ -37,10 +37,10 @@ class TestGetInstanceSource:
         """Test source returns the entry title directly."""
         entry = MockConfigEntry(
             domain=DOMAIN,
-            title="ABC Emergency (Treehouse)",
+            title="ABC Emergency (Your Zone)",
             data={},
         )
-        assert _get_instance_source(entry) == "ABC Emergency (Treehouse)"
+        assert _get_instance_source(entry) == "ABC Emergency (Your Zone)"
 
     def test_title_with_state(self) -> None:
         """Test source for state-style title."""
@@ -884,3 +884,36 @@ class TestAsyncSetupEntry:
         # Should have registered listener
         mock_coordinator.async_add_listener.assert_called_once()
         entry.async_on_unload.assert_called_once()
+
+
+class TestWarningUrlAttribute:
+    """Geo location entities expose the exact ABC warning link (#140)."""
+
+    def test_extra_state_attributes_exposes_warning_url(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """The entity exposes the validated official warning URL."""
+        mock_incident_bushfire.warning_url = (
+            "https://www.abc.net.au/emergency/warning/AUREMER-12345"
+        )
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+
+        attrs = event.extra_state_attributes
+
+        assert attrs["warning_url"] == ("https://www.abc.net.au/emergency/warning/AUREMER-12345")
+
+    def test_extra_state_attributes_warning_url_none_when_missing(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """A missing link is None; it does not hide the incident."""
+        mock_incident_bushfire.warning_url = None
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+
+        attrs = event.extra_state_attributes
+
+        assert "warning_url" in attrs
+        assert attrs["warning_url"] is None

@@ -71,6 +71,8 @@ automation:
 
 Send different notification priorities based on the warning level.
 
+The messages render `notification_incident`, the single incident the integration selected for this location (official tier first). They do not use the nearest incident's headline, which may belong to an unrelated, lower-severity incident. The shipped Tiered Notifications blueprint triggers directly on that record's tier.
+
 ```yaml
 automation:
   # Advice level - informational, normal priority
@@ -91,10 +93,10 @@ automation:
         data:
           title: "Emergency Advice"
           message: >
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}:
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            ({{ states('sensor.abc_emergency_home_nearest_incident') }}km
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }})
+            {% set i = state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} %}
+            {{ i.get('official_warning_tier') }}:
+            {{ i.get('event_type') }} - {{ i.get('headline') or i.get('id') }}
+            {% if i.get('distance_km') is not none %}({{ i.get('distance_km') }} km away){% endif %}
 
   # Watch and Act - urgent, high priority
   - id: abc_emergency_watch_and_act_notification
@@ -115,10 +117,10 @@ automation:
           title: "WATCH AND ACT"
           message: >
             Take action now!
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}:
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            is {{ states('sensor.abc_emergency_home_nearest_incident') }}km to the
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
+            {% set i = state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} %}
+            {{ i.get('official_warning_tier') }}:
+            {{ i.get('event_type') }} - {{ i.get('headline') or i.get('id') }}
+            {% if i.get('distance_km') is not none %}({{ i.get('distance_km') }} km away){% endif %}
           data:
             priority: high
             ttl: 0
@@ -135,13 +137,15 @@ automation:
     action:
       - service: notify.mobile_app_your_phone
         data:
+          # notification_incident is the incident selected for this location
+          # (official tier first), not the nearest incident of any severity.
           title: "EMERGENCY WARNING"
           message: >
-            ACT IMMEDIATELY!
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}:
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            is {{ states('sensor.abc_emergency_home_nearest_incident') }}km to the
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
+            {% set i = state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} %}
+            ACT IMMEDIATELY! {{ i.get('official_warning_tier') }}:
+            {{ i.get('event_type') }} - {{ i.get('headline') or i.get('id') }}
+            {% if i.get('contains_point') %}(warning area includes your location){% endif %}
+            {% if i.get('distance_km') is not none %}{{ i.get('distance_km') }} km away{% endif %}
           data:
             priority: critical
             ttl: 0
@@ -572,9 +576,9 @@ automation:
           title: "Morning Emergency Summary"
           message: >
             Active emergencies:
-            Home: {{ states('sensor.abc_emergency_home_incidents_nearby') }} nearby
-            Office: {{ states('sensor.abc_emergency_office_incidents_nearby') }} nearby
-            Beach House: {{ states('sensor.abc_emergency_beach_house_incidents_nearby') }} nearby
+            Home: {{ states('sensor.abc_emergency_home_nearby_incidents') }} nearby
+            Office: {{ states('sensor.abc_emergency_office_nearby_incidents') }} nearby
+            Beach House: {{ states('sensor.abc_emergency_beach_house_nearby_incidents') }} nearby
 ```
 
 ---
@@ -665,7 +669,7 @@ automation:
 
 Raw hazard severity can be `extreme` while no Australian Warning System tier is confirmed. This automation is high priority, gives source instructions, and makes no official-tier claim. It never says "Emergency Warning" and is not an all-clear.
 
-It uses one template trigger that becomes true only when hazard severity is `extreme`, `active_alert` is ON, both `emergency_warning` and `watch_and_act` are OFF, and at least one nearby incident has `extreme` hazard severity with no `official_warning_tier`. An extreme incident that carries an official tier, such as Advice, never fires it: that incident already has a confirmed warning level. That covers a new untiered extreme hazard and the withdrawal of an official Emergency Warning or Watch and Act while the hazard stays `extreme`. If the withdrawal and the hazard change arrive in the same poll, the template changes from false to true once, so one state change sends exactly one message.
+It uses one template trigger that becomes true only when hazard severity is `extreme`, `active_alert` is ON, both `emergency_warning` and `watch_and_act` are OFF, and at least one nearby incident has `extreme` hazard severity with no `official_warning_tier`. An extreme incident that carries an official tier, such as Advice, never fires it: that incident already has a confirmed warning level. The trigger fires only when it changes to true. It covers a new untiered extreme hazard, and the withdrawal of an official Emergency Warning or Watch and Act while the hazard stays `extreme`. It sends no message when another untiered extreme incident is already present and the trigger stays true. It is delayed while another incident holds Watch and Act, because Watch and Act must be OFF. If the withdrawal and the hazard change arrive in the same poll, the template changes from false to true once, so one state change sends exactly one message.
 
 The message names the nearest incident (the list is sorted nearest first) in the `incidents` attribute of the Nearby Incidents sensor (`nearby_incidents`) that has `extreme` hazard severity and no official warning tier. An incident with an official tier, such as Advice, is never named here. If no incident qualifies, the message describes the hazard without a name.
 
@@ -1259,3 +1263,15 @@ The `abc_emergency_containment_severity_changed` event includes all standard fie
 - [Scripts Guide](scripts.md) - Emergency scripts and sequences
 - [Entities Reference](entities.md) - Complete entity documentation
 - [Troubleshooting](troubleshooting.md) - Common issues and solutions
+
+## Entry-scoped warning triggers and condition (#154)
+
+The visual automation editor offers these choices for one ABC Emergency entry:
+
+- **Warning area started covering this location** (`warning_entered`): an incident polygon starts covering the monitored location.
+- **Warning escalated while covering this location** (`warning_escalated`): a covering warning moves to a higher alert level.
+- **Currently covered by a warning** (`currently_covered`): true while the latest snapshot shows a covering warning. It never fetches the feed. It raises an explicit error when the data is unavailable.
+
+Each option takes a config entry and an optional hazard (`event_type`).
+
+Decision: the minimum Home Assistant Core is the repository floor 2024.12.0 (set by #133), because the floor is already the supported minimum. Where that Core lacks the class-based trigger and condition API, the module does not import, nothing is registered, and the blueprints remain the fallback.

@@ -42,6 +42,7 @@ from custom_components.abcemergency.const import (
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
 )
+from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
 
 
 @pytest.fixture
@@ -584,6 +585,86 @@ class TestIntegrationPersonMode:
 
         # Entered event should have fired
         assert len(entered_events) == 1
+
+    async def test_warning_state_entity_reports_unknown_when_person_has_no_gps(
+        self,
+        hass: HomeAssistant,
+        person_config_entry: MockConfigEntry,
+    ) -> None:
+        """A person instance with no GPS shows warning_state=unknown, not unavailable.
+
+        Issue #148, review finding 1: the sensor's own value function already
+        distinguishes unknown from a false "none" result. The entity itself
+        must stay available for that explicit state to reach the dashboard,
+        rather than Home Assistant hiding it behind a blank "unavailable"
+        tile the moment the monitored location is lost.
+        """
+        # person.test_user has no latitude/longitude attributes at all.
+        hass.states.async_set("person.test_user", "unknown")
+
+        person_config_entry.add_to_hass(hass)
+
+        with patch("custom_components.abcemergency.ABCEmergencyClient") as mock_client_class:
+            mock_client = mock_client_class.return_value
+            mock_client.async_get_emergencies_by_state = AsyncMock(
+                return_value={"emergencies": [], "features": []}
+            )
+            await hass.config_entries.async_setup(person_config_entry.entry_id)
+            await hass.async_block_till_done()
+
+        state = hass.states.get("sensor.abc_emergency_test_user_warning_state")
+        assert state is not None
+        assert state.state == "unknown"
+        assert state.attributes["location_available"] is False
+
+    async def test_warning_state_entity_reports_unknown_when_feed_poll_fails(
+        self,
+        hass: HomeAssistant,
+        person_config_entry: MockConfigEntry,
+        api_response_polygon_containing_sydney: dict[str, Any],
+    ) -> None:
+        """A failed feed poll shows warning_state=unknown, not stale data.
+
+        Issue #148, review finding 1: after a successful poll established a
+        real inside/nearby/none reading, a subsequent poll failure
+        (``UpdateFailed``) must not leave that stale reading on display, and
+        must not make the entity go "unavailable" either -- it must become
+        the sensor's own explicit ``unknown``.
+        """
+        hass.states.async_set(
+            "person.test_user",
+            "home",
+            {"latitude": -33.8688, "longitude": 151.2093},
+        )
+
+        person_config_entry.add_to_hass(hass)
+
+        with patch("custom_components.abcemergency.ABCEmergencyClient") as mock_client_class:
+            mock_client = mock_client_class.return_value
+            mock_client.async_get_emergencies_by_state = AsyncMock(
+                return_value=api_response_polygon_containing_sydney
+            )
+            await hass.config_entries.async_setup(person_config_entry.entry_id)
+            await hass.async_block_till_done()
+
+            # Confirm the initial successful poll reported a real state.
+            state = hass.states.get("sensor.abc_emergency_test_user_warning_state")
+            assert state is not None
+            assert state.state == "inside"
+
+            # Now the feed poll itself fails.
+            mock_client.async_get_emergencies_by_state = AsyncMock(
+                side_effect=ABCEmergencyConnectionError("Connection failed")
+            )
+            coordinator = hass.data[DOMAIN][person_config_entry.entry_id]
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+
+        state = hass.states.get("sensor.abc_emergency_test_user_warning_state")
+        assert state is not None
+        assert state.state == "unknown"
+        assert state.attributes["location_available"] is False
+        assert state.attributes["nearby_count"] is None
 
 
 class TestIntegrationStateMode:

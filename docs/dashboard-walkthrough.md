@@ -2,15 +2,18 @@
 
 Build a no-custom-card dashboard view for the `warning_state` sensor (issue #148). It
 shows one tile that distinguishes **inside**, **nearby**, **none** and **unknown**,
-using only cards built into Home Assistant: Tile, Conditional, and the Alert card
-(for an inside-warning escalation strip). No HACS frontend card is required.
+and for **inside** further distinguishes the highest applicable Australian Warning
+System tier (Emergency Warning, Watch and Act, or Advice) with its own text and
+colour — using only cards built into Home Assistant: Tile, Conditional, and the
+Alert card (for an optional escalation strip). No HACS frontend card is required.
 
 `warning_state` is a text sensor, not a binary sensor, so a single Alert card
 cannot color all four states on its own (the Alert card only reacts to a
 binary sensor's on/off, an alarm panel, a cover, or a lock). This walkthrough
-instead uses one **Conditional card** per state, each wrapping a **Tile card**
-with its own color, icon and text. Only the card matching the current state is
-shown, so the view always renders exactly one tile.
+instead uses one **Conditional card** per state (and, inside the `inside`
+state, one further Conditional card per tier, keyed on the sensor's
+`inside_official_warning_tier` attribute), each wrapping a **Tile card** with
+its own colour, icon and text. Exactly one tile is shown at a time.
 
 ---
 
@@ -22,6 +25,8 @@ shown, so the view always renders exactly one tile.
   visual card picker.
 - One ABC Emergency zone or person instance already configured, so
   `sensor.abc_emergency_<name>_warning_state` exists.
+- Read [entities.md](entities.md#warning_state) for the full `inside_official_warning_tier`
+  and `nearby_official_warning_tier` attribute meanings used by the conditions below.
 
 ---
 
@@ -35,26 +40,53 @@ shown, so the view always renders exactly one tile.
 4. In the Conditional card editor, add one condition:
    - **Entity:** `sensor.abc_emergency_<name>_warning_state`
    - **State:** `inside`
-5. Inside the conditional card's nested card area, select **Add card → Tile**.
+5. Inside that conditional card's nested card area, select **Add card →
+   Conditional** again (a conditional card can nest another conditional
+   card as its contents), to pick the tier. Add one condition:
+   - **Entity:** `sensor.abc_emergency_<name>_warning_state`
+   - **Attribute:** `inside_official_warning_tier`
+   - **State:** `Emergency Warning`
+6. Inside that nested conditional's card area, select **Add card → Tile**.
    Configure the Tile card:
    - **Entity:** `sensor.abc_emergency_<name>_warning_state`
+   - **Name:** `Emergency Warning — act immediately`
+   - **Icon color:** red
+   - Leave **Hide state** off, so the tier text is always printed, not just
+     a colour.
+7. Repeat steps 5–6 twice more, nested alongside the first tier card (so all
+   three sit inside the same outer `inside` conditional), for:
+   - Attribute `inside_official_warning_tier` = `Watch and Act` → Tile name
+     "Watch and Act — take action now", icon colour orange.
+   - Attribute `inside_official_warning_tier` = `Advice` → Tile name "Advice
+     — stay informed", icon colour yellow.
+8. Add one more nested Tile, with no conditional wrapper, as the fallback
+   shown only when none of the three tier conditions above matched (an
+   inside reading whose source issued no official tier — a hazard, not an
+   inferred warning):
    - **Name:** `Inside warning zone`
    - **Icon color:** red
-   - Leave **Hide state** off, so the word "inside" is always printed, not just
-     a color.
-6. Save the conditional card. Repeat steps 3–6 three more times for:
-   - State `nearby` → Tile name "Nearby warning", icon color orange.
-   - State `none` → Tile name "No active warning", icon color green.
-   - State `unknown` → Tile name "Location unavailable", icon color grey.
+   - This is the only card inside the outer `inside` conditional that does
+     not itself carry a nested condition, so it renders whenever the three
+     tier-specific cards above did not match.
+9. Save the conditional card. Repeat steps 3–9 for the other three top-level
+   states:
+   - State `nearby` → Tile name "Nearby warning", icon colour orange. If you
+     want the same tier distinction for nearby incidents, nest tier
+     conditions on the `nearby_official_warning_tier` attribute the same
+     way as steps 5–8.
+   - State `none` → Tile name "No active warning", icon colour green.
+   - State `unknown` → Tile name "Location unavailable", icon colour grey.
      Never label this tile "safe" or "clear" — it means the integration could
      not determine a warning state, not that no warning exists.
-7. Reorder the four conditional cards as a **Vertical stack** (select all four,
-   **Add card → Vertical stack**, or drag them into one) so the view holds a
-   single compact slot instead of four spread-out cards.
-8. With two ABC Emergency entries configured, confirm each conditional card's
-   entity picker names only the one `warning_state` entity you selected. The
-   view shows only that one instance's tile; the second entry's entities are
-   not referenced anywhere in this view, so only the chosen entry is shown.
+10. Reorder the four top-level conditional cards as a **Vertical stack**
+    (select all four, **Add card → Vertical stack**, or drag them into one)
+    so the view holds a single compact slot instead of four spread-out
+    cards.
+11. With two ABC Emergency entries configured, confirm every conditional and
+    tile card in this view names only the one `warning_state` entity you
+    selected. The view shows only that one instance's tile; the second
+    entry's entities are not referenced anywhere in this view, so only the
+    chosen entry is shown.
 
 This view never requires HACS or a custom card resource; every card type above
 (Tile, Conditional, Vertical stack) ships with Home Assistant core.
@@ -76,17 +108,66 @@ views:
     cards:
       - type: vertical-stack
         cards:
+          # --- inside: one card per official tier, plus an untiered fallback ---
           - type: conditional
             conditions:
               - condition: state
                 entity: sensor.abc_emergency_treehouse_warning_state
                 state: "inside"
             card:
-              type: tile
-              entity: sensor.abc_emergency_treehouse_warning_state
-              name: Inside warning zone
-              icon: mdi:alert-octagon
-              color: red
+              type: vertical-stack
+              cards:
+                - type: conditional
+                  conditions:
+                    - condition: state
+                      entity: sensor.abc_emergency_treehouse_warning_state
+                      attribute: inside_official_warning_tier
+                      state: "Emergency Warning"
+                  card:
+                    type: tile
+                    entity: sensor.abc_emergency_treehouse_warning_state
+                    name: Emergency Warning — act immediately
+                    icon: mdi:alert-octagon
+                    color: red
+                - type: conditional
+                  conditions:
+                    - condition: state
+                      entity: sensor.abc_emergency_treehouse_warning_state
+                      attribute: inside_official_warning_tier
+                      state: "Watch and Act"
+                  card:
+                    type: tile
+                    entity: sensor.abc_emergency_treehouse_warning_state
+                    name: Watch and Act — take action now
+                    icon: mdi:alert
+                    color: orange
+                - type: conditional
+                  conditions:
+                    - condition: state
+                      entity: sensor.abc_emergency_treehouse_warning_state
+                      attribute: inside_official_warning_tier
+                      state: "Advice"
+                  card:
+                    type: tile
+                    entity: sensor.abc_emergency_treehouse_warning_state
+                    name: Advice — stay informed
+                    icon: mdi:information
+                    color: yellow
+                # Fallback: inside a polygon from a source that issued no
+                # official tier (a hazard, not an inferred warning).
+                - type: conditional
+                  conditions:
+                    - condition: state
+                      entity: sensor.abc_emergency_treehouse_warning_state
+                      attribute: inside_official_warning_tier
+                      state: null
+                  card:
+                    type: tile
+                    entity: sensor.abc_emergency_treehouse_warning_state
+                    name: Inside warning zone
+                    icon: mdi:alert-octagon
+                    color: red
+          # --- nearby ---
           - type: conditional
             conditions:
               - condition: state
@@ -98,6 +179,7 @@ views:
               name: Nearby warning
               icon: mdi:alert
               color: orange
+          # --- none ---
           - type: conditional
             conditions:
               - condition: state
@@ -109,6 +191,7 @@ views:
               name: No active warning
               icon: mdi:check-circle-outline
               color: green
+          # --- unknown ---
           - type: conditional
             conditions:
               - condition: state
@@ -121,6 +204,13 @@ views:
               icon: mdi:help-circle-outline
               color: grey
 ```
+
+The `inside_official_warning_tier` attribute is one of `"Emergency Warning"`,
+`"Watch and Act"`, `"Advice"`, or `null` (see [entities.md](entities.md#warning_state)).
+The three tier cards above match on the exact tier text and colour the tile
+accordingly (red, orange, yellow); the `null` fallback card only renders when
+none of the three tier cards matched, covering an inside reading from a
+source that issued no explicit tier.
 
 ### Optional: escalation strip with the Alert card
 
@@ -137,9 +227,10 @@ for a pulsing strip above the tile stack:
         pulse: true
 ```
 
-Text accompanies every state in both parts of this walkthrough — the name
-field is always visible — so the view never relies on color or pulsing alone,
-and `unknown` is always labelled as unavailable, never as "safe" or "clear".
+Text accompanies every state and every tier in this walkthrough — the name
+field is always visible — so the view never relies on colour or pulsing
+alone, and `unknown` is always labelled as unavailable, never as "safe" or
+"clear".
 
 ---
 
@@ -159,20 +250,24 @@ session has no browser or running Home Assistant frontend available (no
 `HOMEASSISTANT_URL` reachable, no headless browser in this environment), so
 none of the following could be executed, and none is claimed as done:
 
-- Visual editor setup on a supported frontend (adding the Conditional/Tile
-  cards through the UI as described in Part A) — **not run**.
+- Visual editor setup on a supported frontend (adding the nested
+  Conditional/Tile cards through the UI as described in Part A) — **not
+  run**.
 - Desktop layout rendering — **not run**.
 - Mobile layout rendering — **not run**.
 - Reduced-motion rendering (confirming the Alert card's pulse degrades to a
   static tint) — **not run**.
 - Two-entry dashboard showing only the chosen entry — **not run** as a live
-  screenshot; verified only by inspection that each conditional card's
-  `entity` key names a single specific `warning_state` entity, so a second
-  configured entry's entities cannot appear in this view.
-- The four states (inside red, nearby only, no qualifying alerts, unavailable)
-  rendering distinctly on screen — **not run** as a live screenshot; verified
-  only at the data layer by the `tests/test_dashboard_state.py` unit tests,
-  which assert the sensor's state and attributes for each case.
+  screenshot; verified only by inspection that every conditional and tile
+  card in this view names a single specific `warning_state` entity, so a
+  second configured entry's entities cannot appear in this view.
+- The four top-level states, and the three inside tiers with their distinct
+  text and colour (Emergency Warning red, Watch and Act orange, Advice
+  yellow), rendering distinctly on screen — **not run** as a live
+  screenshot; verified only at the data layer by the
+  `tests/test_dashboard_state.py` unit tests, which assert the sensor's
+  state and `inside_official_warning_tier`/`nearby_official_warning_tier`
+  attributes for each case.
 
 Anyone with access to a running Home Assistant instance should complete the
 unchecked items above before treating this dashboard as fully validated for

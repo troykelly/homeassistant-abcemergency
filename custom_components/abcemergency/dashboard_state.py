@@ -64,3 +64,21 @@ def dashboard_state_attributes(data: CoordinatorData) -> dict[str, str | int | b
         "nearby_count": nearby_count,
         "nearby_official_warning_tier": nearby_tier,
     }
+
+
+def dashboard_state_unknown_attributes() -> dict[str, str | int | bool | None]:
+    """Return the attribute set for a feed-poll failure (issue #148, review finding 1).
+
+    A failed poll leaves the coordinator holding stale data (the last known
+    successful snapshot), which still has its old ``location_available`` and
+    counts. Reporting those stale values as current would contradict the
+    ``unknown`` state. This fixed "nothing is known right now" attribute set
+    is used instead whenever ``coordinator.last_update_success`` is False.
+    """
+    return {
+        "location_available": False,
+        "inside_count": 0,
+        "inside_official_warning_tier": None,
+        "nearby_count": None,
+        "nearby_official_warning_tier": None,
+    }

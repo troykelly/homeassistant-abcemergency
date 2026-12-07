@@ -606,8 +606,8 @@ class TestAsyncSetupEntry:
 
         await async_setup_entry(hass, entry, mock_add_entities)
 
-        # Zone instances get common (10) + location (2) = 12 sensors.
-        assert len(entities_added) == 13
+        # Zone instances get common (11) + location (3, including warning_state) = 14 sensors.
+        assert len(entities_added) == 14
         assert all(isinstance(e, ABCEmergencySensor) for e in entities_added)
 
 

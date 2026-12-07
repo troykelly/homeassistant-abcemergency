@@ -29,7 +29,7 @@ _LOGGER = logging.getLogger(__name__)
 def _get_instance_source(entry: ConfigEntry) -> str:
     """Generate an instance-based source identifier for geo-location filtering.
 
-    Uses the config entry title directly (e.g., "ABC Emergency (Treehouse)")
+    Uses the config entry title directly (e.g., "ABC Emergency (Your Zone)")
     as the source for map card filtering.
 
     Args:
@@ -83,7 +83,7 @@ class ABCEmergencyGeolocationEvent(
         Args:
             coordinator: The data update coordinator.
             incident: The emergency incident data.
-            instance_source: The source identifier for this instance (e.g., abc_emergency_treehouse).
+            instance_source: The source identifier for this instance (e.g., abc_emergency_your_zone).
         """
         super().__init__(coordinator)
         self._incident = incident
@@ -210,7 +210,7 @@ class ABCEmergencyGeoLocationManager:
             hass: Home Assistant instance.
             coordinator: The data update coordinator.
             async_add_entities: Callback to add entities.
-            instance_source: The source identifier for this instance (e.g., abc_emergency_treehouse).
+            instance_source: The source identifier for this instance (e.g., abc_emergency_your_zone).
         """
         self._hass = hass
         self._coordinator = coordinator

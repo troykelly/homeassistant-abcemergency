@@ -917,3 +917,92 @@ class TestWarningUrlAttribute:
 
         assert "warning_url" in attrs
         assert attrs["warning_url"] is None
+
+
+def _synthetic_incident(index: int, headline: str | None = None) -> EmergencyIncident:
+    """Build a synthetic incident for the large-feed regression test (#135)."""
+    from custom_components.abcemergency.models import Coordinate
+
+    return EmergencyIncident(
+        id=f"AUREMER-SYN-{index:04d}",
+        headline=headline or f"Synthetic incident {index}",
+        alert_level=AlertLevel.WATCH_AND_ACT,
+        alert_text="Watch and Act",
+        event_type="Storm",
+        event_icon="storm",
+        status="Going",
+        size=None,
+        source="Test Source",
+        location=Coordinate(latitude=-33.0 - index * 0.001, longitude=151.0),
+        updated=datetime(2025, 1, 15, 10, 0, 0, tzinfo=UTC),
+        distance_km=float(index),
+        bearing=90.0,
+        direction="E",
+    )
+
+
+class TestManagerIndexesIncidentsOncePerRefresh:
+    """Regression tests: one refresh must index incidents once, not scan per marker (#135)."""
+
+    def test_marker_lookup_count_is_linear_not_quadratic(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """500 retained markers must look up their incident O(1) times each, not scan the feed.
+
+        Before the fix each marker's ``_handle_coordinator_update`` scanned the
+        full feed list for its own ID, producing ``len(feed)`` comparisons per
+        marker and ``N*(N+1)/2`` total comparisons for N markers. This test
+        counts the per-marker lookup work directly: it must stay bounded
+        (O(1) dict lookups) and not grow with the feed size.
+        """
+        from unittest.mock import patch
+
+        from custom_components.abcemergency import geo_location
+
+        coordinator = MagicMock()
+        base = [_synthetic_incident(i) for i in range(500)]
+        coordinator.data = CoordinatorData(incidents=base, total_count=500, nearby_count=500)
+        add_entities = MagicMock()
+        manager = ABCEmergencyGeoLocationManager(hass, coordinator, add_entities)
+
+        with (
+            patch.object(ABCEmergencyGeolocationEvent, "async_write_ha_state", MagicMock()),
+            patch.object(ABCEmergencyGeolocationEvent, "async_remove", MagicMock()),
+        ):
+            manager.async_update()
+            entities = list(manager._entities.values())
+            assert len(entities) == 500
+
+            # Refresh: change headlines of 10 retained markers, remove 5, add 3.
+            changed = [
+                _synthetic_incident(i, headline=f"Renamed {i}") if i < 10 else base[i]
+                for i in range(500)
+            ]
+            kept = changed[:495]
+            added = [_synthetic_incident(i) for i in range(500, 503)]
+            coordinator.data = CoordinatorData(
+                incidents=kept + added, total_count=498, nearby_count=498
+            )
+
+            with patch.object(
+                geo_location, "_marker_incidents", wraps=geo_location._marker_incidents
+            ) as spy:
+                manager.async_update()
+                for entity in entities:
+                    entity._handle_coordinator_update()
+
+            # The feed must be walked (indexed) a bounded number of times per
+            # refresh -- once for the manager and at most once shared for all
+            # markers -- independent of the number of markers (500 here).
+            # A per-marker scan would call this helper 500+ times.
+            assert spy.call_count <= 2, spy.call_count
+
+        # Updated attributes applied to retained markers; behaviour unchanged.
+        renamed = manager._entities[_synthetic_incident(0).id]
+        assert renamed.name == "Renamed 0"
+        assert renamed._incident.headline == "Renamed 0"
+        # Removed markers are gone from the registry; added markers exist.
+        assert _synthetic_incident(495).id not in manager._entities
+        assert _synthetic_incident(502).id in manager._entities
+        assert len(manager._entities) == 498

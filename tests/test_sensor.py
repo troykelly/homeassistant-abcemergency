@@ -75,6 +75,16 @@ class TestSensorDescriptions:
         assert desc.attr_fn is not None
         assert desc.location_only is True
 
+    def test_nearest_incident_suggested_display_precision(self) -> None:
+        """Issue #153: display precision comes from suggested_display_precision.
+
+        Home Assistant's own rounding for display must be used instead of
+        rounding the native value, so the entity description declares a
+        one-decimal suggested display precision.
+        """
+        desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
+        assert desc.suggested_display_precision == 1
+
     def test_highest_alert_level_description(self) -> None:
         """Test highest_alert_level sensor description."""
         desc = next(d for d in COMMON_SENSOR_DESCRIPTIONS if d.key == "highest_alert_level")
@@ -293,6 +303,34 @@ class TestSensorValueFunctions:
         """Test nearest_incident returns distance."""
         desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
         assert desc.value_fn(mock_coordinator_data) == 10.5
+
+    def test_nearest_incident_value_retains_full_precision(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """Issue #153: a 1.234 km distance keeps its full native precision.
+
+        The native value must not be rounded to one decimal before Home
+        Assistant sees it; display rounding belongs to
+        suggested_display_precision instead.
+        """
+        data = dataclasses.replace(mock_coordinator_data, nearest_distance_km=1.234)
+        desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
+        assert desc.value_fn(data) == 1.234
+
+    def test_nearest_incident_value_does_not_round_away_40_metres(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """Issue #153: 40 metres (0.04 km) must not collapse to 0.0.
+
+        Rounding the native value to one decimal turns a real 40 metre
+        distance into 0.0 km, losing the information before unit
+        conversion or a numeric automation threshold below 0.1 km.
+        """
+        data = dataclasses.replace(mock_coordinator_data, nearest_distance_km=0.04)
+        desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
+        assert desc.value_fn(data) == 0.04
 
     def test_nearest_incident_value_none(
         self,

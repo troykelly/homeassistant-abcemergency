@@ -10,10 +10,13 @@ Alert card (for an optional escalation strip). No HACS frontend card is required
 `warning_state` is a text sensor, not a binary sensor, so a single Alert card
 cannot color all four states on its own (the Alert card only reacts to a
 binary sensor's on/off, an alarm panel, a cover, or a lock). This walkthrough
-instead uses one **Conditional card** per state (and, inside the `inside`
-state, one further Conditional card per tier, keyed on the sensor's
-`inside_official_warning_tier` attribute), each wrapping a **Tile card** with
-its own colour, icon and text. Exactly one tile is shown at a time.
+instead uses one **Conditional card** per state, each wrapping a **Tile
+card** with its own colour, icon and text. A Conditional card accepts
+exactly one child card, so for the `inside` state that one child is a
+**Vertical stack** holding four further Conditional cards — one per
+official tier (keyed on the sensor's `inside_official_warning_tier`
+attribute) plus one null-tier fallback — each in turn wrapping its own Tile.
+Exactly one tile is shown at a time.
 
 ---
 
@@ -40,35 +43,50 @@ its own colour, icon and text. Exactly one tile is shown at a time.
 4. In the Conditional card editor, add one condition:
    - **Entity:** `sensor.abc_emergency_<name>_warning_state`
    - **State:** `inside`
-5. Inside that conditional card's nested card area, select **Add card →
-   Conditional** again (a conditional card can nest another conditional
-   card as its contents), to pick the tier. Add one condition:
+5. A Conditional card can hold only **one** child card, so that child must be
+   a container for the four tier cards you are about to add. Inside that
+   conditional card's single card slot, select **Add card → Vertical
+   stack**. Every card from here through step 8 goes inside this inner
+   stack, as its own sibling entry — never as a second direct child of the
+   outer `inside` conditional.
+6. Inside that inner vertical stack, select **Add card → Conditional**, to
+   pick the first tier. Add one condition:
    - **Entity:** `sensor.abc_emergency_<name>_warning_state`
    - **Attribute:** `inside_official_warning_tier`
    - **State:** `Emergency Warning`
-6. Inside that nested conditional's card area, select **Add card → Tile**.
-   Configure the Tile card:
+
+   Inside *this* conditional's own single card slot, select **Add card →
+   Tile** and configure it:
    - **Entity:** `sensor.abc_emergency_<name>_warning_state`
    - **Name:** `Emergency Warning — act immediately`
    - **Icon color:** red
    - Leave **Hide state** off, so the tier text is always printed, not just
      a colour.
-7. Repeat steps 5–6 twice more, nested alongside the first tier card (so all
-   three sit inside the same outer `inside` conditional), for:
+7. Back in the inner vertical stack from step 5, add two more sibling
+   Conditional cards the same way as step 6, each with its own single Tile
+   child:
    - Attribute `inside_official_warning_tier` = `Watch and Act` → Tile name
      "Watch and Act — take action now", icon colour orange.
    - Attribute `inside_official_warning_tier` = `Advice` → Tile name "Advice
      — stay informed", icon colour yellow.
-8. Add one more nested Tile, with no conditional wrapper, as the fallback
-   shown only when none of the three tier conditions above matched (an
-   inside reading whose source issued no official tier — a hazard, not an
-   inferred warning):
+8. Add one more sibling Conditional card to the same inner vertical stack,
+   as the fallback for an inside reading whose source issued no official
+   tier (a hazard, not an inferred warning). Give it one condition so it
+   shows *only* when none of the three tier conditions above matched,
+   instead of always showing alongside them:
+   - **Entity:** `sensor.abc_emergency_<name>_warning_state`
+   - **Attribute:** `inside_official_warning_tier`
+   - **State:** leave blank / select "is not set" so it matches the null
+     (untiered) value. In YAML this is `state: null`; see Part B.
+
+   Inside this conditional's single card slot, add a Tile:
    - **Name:** `Inside warning zone`
    - **Icon color:** red
-   - This is the only card inside the outer `inside` conditional that does
-     not itself carry a nested condition, so it renders whenever the three
-     tier-specific cards above did not match.
-9. Save the conditional card. Repeat steps 3–9 for the other three top-level
+
+   After this step, the inner vertical stack holds exactly four Conditional
+   cards (one per tier, one for the null fallback), and the outer `inside`
+   conditional holds exactly that one vertical stack as its single child.
+9. Save the conditional card. Repeat steps 3–8 for the other three top-level
    states:
    - State `nearby` → Tile name "Nearby warning", icon colour orange. If you
      want the same tier distinction for nearby incidents, nest tier

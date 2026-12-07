@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .const import INSTANCE_TYPE_ZONE
+from .const import INSTANCE_TYPE_PERSON, INSTANCE_TYPE_ZONE
 from .models import CoordinatorData
 
 if TYPE_CHECKING:
@@ -34,10 +34,12 @@ def _highest_tier(incidents: list[EmergencyIncident]) -> str | None:
 def dashboard_state_value(data: CoordinatorData) -> str:
     """Return inside, nearby, none or unknown for the monitored point.
 
-    Unknown covers state mode (no monitored point), unavailable location, and
-    a missing nearby count. Inside takes precedence over nearby.
+    Zone and person instances have a monitored point and are evaluated the
+    same way. Unknown covers state mode (no monitored point), unavailable
+    location, and a missing nearby count. Inside takes precedence over
+    nearby.
     """
-    if data.instance_type != INSTANCE_TYPE_ZONE:
+    if data.instance_type not in (INSTANCE_TYPE_ZONE, INSTANCE_TYPE_PERSON):
         return DASHBOARD_STATE_UNKNOWN
     if not data.location_available or data.nearby_count is None:
         return DASHBOARD_STATE_UNKNOWN

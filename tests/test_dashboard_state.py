@@ -126,6 +126,51 @@ class TestDashboardStateValue:
         data = _zone(containing=containing, nearby=nearby)
         assert dashboard_state_value(data) == DASHBOARD_STATE_INSIDE
 
+    def test_person_inside_with_valid_gps_is_inside(self) -> None:
+        """A person instance with valid GPS inside a polygon is inside, not unknown."""
+        containing = [_incident("A", "Emergency Warning", distance_km=0.0)]
+        data = CoordinatorData(
+            incidents=containing,
+            total_count=1,
+            nearby_count=1,
+            instance_type=INSTANCE_TYPE_PERSON,
+            location_available=True,
+            containing_incidents=containing,
+            inside_polygon=True,
+            highest_containing_official_warning_tier="Emergency Warning",
+            highest_official_warning_tier="Emergency Warning",
+        )
+        assert dashboard_state_value(data) == DASHBOARD_STATE_INSIDE
+
+    def test_person_nearby_with_valid_gps_is_nearby(self) -> None:
+        """A person instance with valid GPS near but not inside a polygon is nearby."""
+        nearby = [_incident("B", "Watch and Act", distance_km=8.0)]
+        data = CoordinatorData(
+            incidents=nearby,
+            total_count=1,
+            nearby_count=1,
+            instance_type=INSTANCE_TYPE_PERSON,
+            location_available=True,
+            containing_incidents=[],
+            inside_polygon=False,
+            highest_containing_official_warning_tier="",
+            highest_official_warning_tier="Watch and Act",
+        )
+        assert dashboard_state_value(data) == DASHBOARD_STATE_NEARBY
+
+    def test_person_no_qualifying_alerts_with_valid_gps_is_none(self) -> None:
+        """A person instance with valid GPS and no alerts is none, not unknown."""
+        data = CoordinatorData(
+            incidents=[],
+            total_count=0,
+            nearby_count=0,
+            instance_type=INSTANCE_TYPE_PERSON,
+            location_available=True,
+            containing_incidents=[],
+            inside_polygon=False,
+        )
+        assert dashboard_state_value(data) == DASHBOARD_STATE_NONE
+
 
 class TestDashboardStateAttributes:
     """Attributes carry the highest applicable tier for each side."""

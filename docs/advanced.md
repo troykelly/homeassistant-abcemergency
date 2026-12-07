@@ -140,7 +140,7 @@ cards:
   - type: entities
     entities:
       - entity: sensor.abc_emergency_home_incidents_total
-      - entity: sensor.abc_emergency_home_incidents_nearby
+      - entity: sensor.abc_emergency_home_nearby_incidents
       - entity: sensor.abc_emergency_home_bushfires
       - entity: sensor.abc_emergency_home_floods
       - entity: sensor.abc_emergency_home_storms

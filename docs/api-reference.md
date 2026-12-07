@@ -80,6 +80,29 @@ Geohashes provide location-based filtering. Common Australian prefixes:
 
 ---
 
+## Live API Variants (issue #146)
+
+Observed on 4 December 2026 (Australia/Sydney), public ABC web build `c06b1bb4`. These are examples, not permanent fixtures. Record counts are not constants.
+
+| Variant | Observed | Handling |
+|---------|----------|----------|
+| State search (`state=`) | Full card and feature set; `stateName`, `mapBound` and both counters present | Primary path. Identity from `emergencies[].id`. |
+| Geohash search (`geohashes=`) | 126 cards across six states; no `stateName` or `mapBound`; both counters zero while cards are present | Do not use counters to judge emptiness. Identity required. |
+| National feed (`emergencyFeed`) | 204 cards and features; 38 lacked top-level `id` (29 VIC, 9 SA) | Cards without `id` are skipped. Do not merge them under one entity. |
+| `features` key | Optional in some variants | Absent key is treated as an empty list. |
+
+Rules for integrations:
+
+- A card without `id` is skipped with a warning. It is never published as a shared entity.
+- A missing `features` key is not an error. State filtering then keeps all identified cards.
+- Zero `incidentsNumber` or `stateCount` with a non-empty `emergencies` list is not an all-clear.
+- Do not rely on geohash or national data for coverage until identity is verified for the source.
+- `geohashMetadata` returns a scalar version only. It is not a geohash list or a freshness guarantee.
+
+No live contract check is included yet. Unit tests run offline and use sanitized in-test payloads.
+
+---
+
 ## Emergency Feed
 
 ```
@@ -552,29 +575,32 @@ EventType = Literal[
 ## Incident Types (from Features)
 
 ```python
-FeatureIncidentType = Literal[
-    "Assist Other Agency",
-    "Burn off",
-    "Bush Fire",
-    "Bushfire",
-    "Car Fire",
-    "FIRE PERMITTED BURN",
-    "FIRE VEGETATION",
-    "Fire ban",
-    "Flood/Storm/Tree Down",
-    "Grass Fire",
-    "Haystack fire",
-    "Hazard Reduction",
-    "Medical",
-    "MOTOR VEHICLE ACCIDENT",
-    "MVA/Transport",
-    "Other",
-    "Planned Event",
-    "Storm",
-    "Structure Fire",
-    "Truck Fire",
-    "Unknown",
-] | None
+FeatureIncidentType = (
+    Literal[
+        "Assist Other Agency",
+        "Burn off",
+        "Bush Fire",
+        "Bushfire",
+        "Car Fire",
+        "FIRE PERMITTED BURN",
+        "FIRE VEGETATION",
+        "Fire ban",
+        "Flood/Storm/Tree Down",
+        "Grass Fire",
+        "Haystack fire",
+        "Hazard Reduction",
+        "Medical",
+        "MOTOR VEHICLE ACCIDENT",
+        "MVA/Transport",
+        "Other",
+        "Planned Event",
+        "Storm",
+        "Structure Fire",
+        "Truck Fire",
+        "Unknown",
+    ]
+    | None
+)
 ```
 
 ---
@@ -582,24 +608,27 @@ FeatureIncidentType = Literal[
 ## Incident Statuses (from Features)
 
 ```python
-FeatureIncidentStatus = Literal[
-    "Active",
-    "Actual",
-    "Being controlled",
-    "Contained",
-    "GOING",
-    "Investigating",
-    "Minor",
-    "Not yet controlled",
-    "Patrol",
-    "Request For Assistance",
-    "Responding",
-    "Safe",
-    "Under Control",
-    "Under control",
-    "Units On Route",
-    "Unknown",
-] | None
+FeatureIncidentStatus = (
+    Literal[
+        "Active",
+        "Actual",
+        "Being controlled",
+        "Contained",
+        "GOING",
+        "Investigating",
+        "Minor",
+        "Not yet controlled",
+        "Patrol",
+        "Request For Assistance",
+        "Responding",
+        "Safe",
+        "Under Control",
+        "Under control",
+        "Units On Route",
+        "Unknown",
+    ]
+    | None
+)
 ```
 
 ---
@@ -607,19 +636,22 @@ FeatureIncidentStatus = Literal[
 ## Alert Level Raw Values (from Features)
 
 ```python
-AlertLevelRaw = Literal[
-    "Advice",
-    "Bushfire Advice",
-    "Emergency Warning",
-    "Heatwave Watch and Act",
-    "Information",
-    "N/A",
-    "Not Applicable",
-    "Planned Burn",
-    "Planned Burn Advice",
-    "Update",
-    "Watch and Act",
-] | None
+AlertLevelRaw = (
+    Literal[
+        "Advice",
+        "Bushfire Advice",
+        "Emergency Warning",
+        "Heatwave Watch and Act",
+        "Information",
+        "N/A",
+        "Not Applicable",
+        "Planned Burn",
+        "Planned Burn Advice",
+        "Update",
+        "Watch and Act",
+    ]
+    | None
+)
 ```
 
 ---

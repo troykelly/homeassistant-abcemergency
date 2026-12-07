@@ -163,7 +163,7 @@ After initial setup, you can modify options:
 
 Zone Mode creates all State Mode entities plus:
 
-- `sensor.abc_emergency_[name]_incidents_nearby` - Count within radii
+- `sensor.abc_emergency_[name]_nearby_incidents` - Count within radii
 - `sensor.abc_emergency_[name]_nearest_incident` - Distance in km
 
 ---

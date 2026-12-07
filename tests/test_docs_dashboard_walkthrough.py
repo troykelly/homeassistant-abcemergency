@@ -4,8 +4,11 @@ A Lovelace Conditional card accepts exactly one child card (its `card` key is
 a single mapping, not a list). These tests parse the documented YAML example
 and assert that contract holds for every Conditional card, that the inside
 state wraps its tier cards in a Vertical stack (not as siblings directly
-under the outer Conditional), and that the null-tier fallback is itself
-gated by its own condition instead of always rendering alongside the tiers.
+under the outer Conditional), and that the untiered fallback is itself gated
+by its own condition instead of always rendering alongside the tiers. The
+untiered fallback must match the attribute's reported value `"unknown"`,
+never YAML `null`, because the frontend never matches a null attribute
+against a literal null condition value.
 """
 
 from __future__ import annotations
@@ -122,14 +125,22 @@ def test_each_tier_card_is_individually_conditioned_on_the_tier_attribute() -> N
         # Each tier card's own single child must be exactly one tile.
         assert card["card"]["type"] == "tile"
 
-    assert tier_states == ["Emergency Warning", "Watch and Act", "Advice", None]
+    assert tier_states == ["Emergency Warning", "Watch and Act", "Advice", "unknown"]
 
 
-def test_null_tier_fallback_is_gated_not_unconditional() -> None:
+def test_fallback_tier_condition_matches_unknown_not_null() -> None:
     """The untiered fallback tile is inside its own conditional, so it only shows
 
-    when inside_official_warning_tier is null, instead of always rendering
-    alongside the three tier-specific tiles.
+    when inside_official_warning_tier reports as unknown, instead of always
+    rendering alongside the three tier-specific tiles.
+
+    Semantic regression guard: the Home Assistant frontend's state/attribute
+    condition reports a null attribute value as the literal text "unknown",
+    never as YAML null (see check-conditions.ts in home-assistant/frontend).
+    A condition using `state: null` therefore never matches a real untiered
+    warning_state entity and the fallback tile would never show. This test
+    fails if the documented condition regresses to `state: null` or to any
+    value other than the string "unknown".
     """
     data = _dashboard_yaml()
     state_cards = data["views"][0]["cards"][0]["cards"]
@@ -138,8 +149,32 @@ def test_null_tier_fallback_is_gated_not_unconditional() -> None:
 
     fallback = tier_cards[-1]
     assert fallback["type"] == "conditional"
-    assert fallback["conditions"][0]["state"] is None
+    fallback_state = fallback["conditions"][0]["state"]
+    assert fallback_state is not None, (
+        "the fallback condition must not use YAML null: the frontend never "
+        "matches a null attribute against state: null"
+    )
+    assert fallback_state == "unknown"
     assert fallback["card"]["name"] == "Inside warning zone"
+
+
+def test_walkthrough_never_uses_null_for_the_tier_condition() -> None:
+    """No condition anywhere in the walkthrough matches an attribute with YAML null.
+
+    A bare `state: null` can never match a real entity's reported attribute
+    value, so it must never appear as a state/attribute condition value in
+    this walkthrough -- not even reintroduced for a different tier or a
+    future added fallback.
+    """
+    data = _dashboard_yaml()
+    for card in data["views"][0]["cards"]:
+        for node in _iter_cards(card):
+            for condition in node.get("conditions", []):
+                if condition.get("condition") == "state" and "attribute" in condition:
+                    assert condition["state"] is not None, (
+                        f"condition on attribute {condition['attribute']!r} must not "
+                        "use YAML null as its matched state"
+                    )
 
 
 def test_walkthrough_documents_no_live_browser_check() -> None:

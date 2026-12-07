@@ -76,8 +76,9 @@ Exactly one tile is shown at a time.
    instead of always showing alongside them:
    - **Entity:** `sensor.abc_emergency_<name>_warning_state`
    - **Attribute:** `inside_official_warning_tier`
-   - **State:** leave blank / select "is not set" so it matches the null
-     (untiered) value. In YAML this is `state: null`; see Part B.
+   - **State:** `unknown`. The frontend reports a null attribute as the
+     text "unknown", not as YAML null, so this is the value that actually
+     matches an untiered inside reading; see Part B.
 
    Inside this conditional's single card slot, add a Tile:
    - **Name:** `Inside warning zone`
@@ -172,13 +173,16 @@ views:
                     icon: mdi:information
                     color: yellow
                 # Fallback: inside a polygon from a source that issued no
-                # official tier (a hazard, not an inferred warning).
+                # official tier (a hazard, not an inferred warning). The
+                # frontend reports a null attribute value as the text
+                # "unknown", not YAML null, so the condition must match
+                # "unknown" -- state: null never matches here.
                 - type: conditional
                   conditions:
                     - condition: state
                       entity: sensor.abc_emergency_treehouse_warning_state
                       attribute: inside_official_warning_tier
-                      state: null
+                      state: "unknown"
                   card:
                     type: tile
                     entity: sensor.abc_emergency_treehouse_warning_state
@@ -226,9 +230,13 @@ views:
 The `inside_official_warning_tier` attribute is one of `"Emergency Warning"`,
 `"Watch and Act"`, `"Advice"`, or `null` (see [entities.md](entities.md#warning_state)).
 The three tier cards above match on the exact tier text and colour the tile
-accordingly (red, orange, yellow); the `null` fallback card only renders when
-none of the three tier cards matched, covering an inside reading from a
-source that issued no explicit tier.
+accordingly (red, orange, yellow). The fourth card is the fallback for that
+`null` case: the frontend's state/attribute condition reports a null
+attribute value as the text `"unknown"`, not YAML `null`, so the condition
+must use `state: "unknown"` — a literal `state: null` never matches and the
+fallback tile would never show. That fallback card only renders when none
+of the three tier cards matched, covering an inside reading from a source
+that issued no explicit tier.
 
 ### Optional: escalation strip with the Alert card
 

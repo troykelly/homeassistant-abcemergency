@@ -6152,6 +6152,36 @@ class TestIssue122PartialStateFailure:
         assert [i.id for i in data.incidents] == ["AUREMER-nsw-partial"]
         assert "vic" in caplog.text
 
+    async def test_zone_mode_marks_feed_incomplete_when_one_state_fails(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A successful empty state does not hide another state's fetch failure."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        empty_response = TestIssue122OverlappingStateBoxes._response("vic", [], [])
+
+        async def fake_fetch(state: str) -> dict:
+            if state == "nsw":
+                raise ABCEmergencyConnectionError("nsw down")
+            return empty_response
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=lat,
+            longitude=lon,
+        )
+
+        data = await coordinator._async_update_data()
+
+        assert data.feed_complete is False
+        assert data.nearby_count == 0
+
     async def test_zone_mode_raises_when_every_state_fails(
         self,
         hass: HomeAssistant,

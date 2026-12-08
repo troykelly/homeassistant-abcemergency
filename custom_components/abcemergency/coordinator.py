@@ -540,7 +540,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     async def _fetch_states_filtered(
         self, states: list[str]
-    ) -> tuple[list[Emergency], list[Feature]]:
+    ) -> tuple[list[Emergency], list[Feature], bool]:
         """Fetch each state, keep only its own incidents, and dedupe by ID (Issue #122).
 
         A failed state is logged and skipped while other states still succeed, so
@@ -579,7 +579,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if isinstance(first_err, ABCEmergencyConnectionError):
                 raise UpdateFailed(f"Connection error: {first_err}") from first_err
             raise UpdateFailed(f"API error: {first_err}") from first_err
-        return filtered_all, features_all
+        return filtered_all, features_all, not failures
 
     async def _update_zone_mode(self) -> CoordinatorData:
         """Fetch data for zone mode (incidents near a fixed location)."""
@@ -592,7 +592,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             raise UpdateFailed("Could not determine state from coordinates")
 
         _LOGGER.debug("Fetching emergency data for zone at %s, %s", self._latitude, self._longitude)
-        filtered_emergencies, features = await self._fetch_states_filtered(states)
+        filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
         data = self._process_location_emergencies(
             filtered_emergencies,
@@ -601,6 +601,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             INSTANCE_TYPE_ZONE,
             features,
         )
+        data = replace(data, feed_complete=data.feed_complete and feed_complete)
         self._last_successful_feed_check = datetime.now(UTC)
         return data
 
@@ -650,7 +651,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
 
         _LOGGER.debug("Fetching emergency data for person at %s, %s", latitude, longitude)
-        filtered_emergencies, features = await self._fetch_states_filtered(states)
+        filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
         data = self._process_location_emergencies(
             filtered_emergencies,
@@ -659,6 +660,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             INSTANCE_TYPE_PERSON,
             features,
         )
+        data = replace(data, feed_complete=data.feed_complete and feed_complete)
         self._last_successful_feed_check = datetime.now(UTC)
         return data
 

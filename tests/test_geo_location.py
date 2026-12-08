@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
@@ -917,3 +918,294 @@ class TestWarningUrlAttribute:
 
         assert "warning_url" in attrs
         assert attrs["warning_url"] is None
+
+
+class TestFreshnessAndAuthorityAttributes:
+    """Geo location entities expose human-readable freshness/status text (#168).
+
+    The per-incident dashboard card (docs/advanced.md) reads
+    ``warning_age_text`` and ``warning_status`` directly off the
+    geo_location incident entity's attributes, the same way it already
+    reads ``warning_url`` and ``agency``. Without these two keys on the
+    entity, every rendered card falls back to "Source age unavailable" /
+    "Not reported" even though the coordinator computed real values.
+    """
+
+    def test_extra_state_attributes_exposes_warning_age_text(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """The entity exposes a human-readable source age, not just raw seconds."""
+        mock_incident_bushfire.warning_age_seconds = 7384  # 2h 3m 4s
+
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+        attrs = event.extra_state_attributes
+
+        assert attrs["warning_age_text"] == "2 hours 3 minutes ago"
+        assert "7384" not in str(attrs["warning_age_text"])
+
+    def test_extra_state_attributes_warning_age_text_none_when_age_unknown(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """No known age renders no fabricated text."""
+        mock_incident_bushfire.warning_age_seconds = None
+
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+        attrs = event.extra_state_attributes
+
+        assert attrs["warning_age_text"] is None
+
+    def test_extra_state_attributes_exposes_warning_status_current(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """A fresh source update is labelled current, never last-known/stale."""
+        mock_incident_bushfire.warning_freshness = "current"
+
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+        attrs = event.extra_state_attributes
+
+        assert attrs["warning_status"] == "current"
+
+    def test_extra_state_attributes_exposes_warning_status_last_known_when_stale(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """An old source update is labelled last-known, never an expiry claim."""
+        mock_incident_bushfire.warning_freshness = "stale"
+
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+        attrs = event.extra_state_attributes
+
+        assert attrs["warning_status"] == "last known; current validity unknown"
+        assert "expired" not in attrs["warning_status"]
+        assert "ended" not in attrs["warning_status"]
+
+
+class TestIncidentDetailAttributes:
+    """Geo location entities expose affected area, summary and source (#141)."""
+
+    def test_exposes_area_description_summary_and_source(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """All four optional detail fields are exposed when the feed provides them."""
+        incident = dataclasses.replace(
+            mock_incident_bushfire,
+            area_description="North East Pastoral",
+            summary="The Bureau of Meteorology has issued a Severe heatwave warning.",
+            source_name="Bureau of Meteorology",
+            source_url="http://www.bom.gov.au/",
+        )
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, incident)
+
+        attrs = event.extra_state_attributes
+
+        assert attrs["area_description"] == "North East Pastoral"
+        assert attrs["summary"] == (
+            "The Bureau of Meteorology has issued a Severe heatwave warning."
+        )
+        assert attrs["source_name"] == "Bureau of Meteorology"
+        assert attrs["source_url"] == "http://www.bom.gov.au/"
+
+    def test_missing_detail_fields_are_omitted_without_error(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """Missing optional fields are omitted from attributes, not shown blank."""
+        incident = dataclasses.replace(
+            mock_incident_bushfire,
+            area_description=None,
+            summary=None,
+            source_name=None,
+            source_url=None,
+        )
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, incident)
+
+        attrs = event.extra_state_attributes
+
+        assert "area_description" not in attrs
+        assert "summary" not in attrs
+        assert "source_name" not in attrs
+        assert "source_url" not in attrs
+
+
+def _synthetic_incident(index: int, headline: str | None = None) -> EmergencyIncident:
+    """Build a synthetic incident for the large-feed regression test (#135)."""
+    from custom_components.abcemergency.models import Coordinate
+
+    return EmergencyIncident(
+        id=f"AUREMER-SYN-{index:04d}",
+        headline=headline or f"Synthetic incident {index}",
+        alert_level=AlertLevel.WATCH_AND_ACT,
+        alert_text="Watch and Act",
+        event_type="Storm",
+        event_icon="storm",
+        status="Going",
+        size=None,
+        source="Test Source",
+        location=Coordinate(latitude=-33.0 - index * 0.001, longitude=151.0),
+        updated=datetime(2025, 1, 15, 10, 0, 0, tzinfo=UTC),
+        distance_km=float(index),
+        bearing=90.0,
+        direction="E",
+    )
+
+
+class TestManagerIndexesIncidentsOncePerRefresh:
+    """Regression tests: one refresh must index incidents once, not scan per marker (#135)."""
+
+    def test_marker_lookup_count_is_linear_not_quadratic(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """500 retained markers must look up their incident O(1) times each, not scan the feed.
+
+        Before the fix each marker's ``_handle_coordinator_update`` scanned the
+        full feed list for its own ID, producing ``len(feed)`` comparisons per
+        marker and ``N*(N+1)/2`` total comparisons for N markers. This test
+        counts the per-marker lookup work directly: it must stay bounded
+        (O(1) dict lookups) and not grow with the feed size.
+        """
+        from unittest.mock import patch
+
+        from custom_components.abcemergency import geo_location
+
+        coordinator = MagicMock()
+        base = [_synthetic_incident(i) for i in range(500)]
+        coordinator.data = CoordinatorData(incidents=base, total_count=500, nearby_count=500)
+        add_entities = MagicMock()
+        manager = ABCEmergencyGeoLocationManager(hass, coordinator, add_entities)
+
+        with (
+            patch.object(ABCEmergencyGeolocationEvent, "async_write_ha_state", MagicMock()),
+            patch.object(ABCEmergencyGeolocationEvent, "async_remove", MagicMock()),
+        ):
+            manager.async_update()
+            entities = list(manager._entities.values())
+            assert len(entities) == 500
+
+            # Refresh: change headlines of 10 retained markers, remove 5, add 3.
+            changed = [
+                _synthetic_incident(i, headline=f"Renamed {i}") if i < 10 else base[i]
+                for i in range(500)
+            ]
+            kept = changed[:495]
+            added = [_synthetic_incident(i) for i in range(500, 503)]
+            coordinator.data = CoordinatorData(
+                incidents=kept + added, total_count=498, nearby_count=498
+            )
+
+            with patch.object(
+                geo_location, "_marker_incidents", wraps=geo_location._marker_incidents
+            ) as spy:
+                manager.async_update()
+                for entity in entities:
+                    entity._handle_coordinator_update()
+
+            # The feed must be walked (indexed) a bounded number of times per
+            # refresh -- once for the manager and at most once shared for all
+            # markers -- independent of the number of markers (500 here).
+            # A per-marker scan would call this helper 500+ times.
+            assert spy.call_count <= 2, spy.call_count
+
+        # Updated attributes applied to retained markers; behaviour unchanged.
+        renamed = manager._entities[_synthetic_incident(0).id]
+        assert renamed.name == "Renamed 0"
+        assert renamed._incident.headline == "Renamed 0"
+        # Removed markers are gone from the registry; added markers exist.
+        assert _synthetic_incident(495).id not in manager._entities
+        assert _synthetic_incident(502).id in manager._entities
+        assert len(manager._entities) == 498
+
+
+class TestPersonModeMarkerAvailabilityDuringGpsLoss:
+    """Issue #162: person-mode markers must not expose stale distance/direction.
+
+    ``ABCEmergencyGeolocationEvent`` extends ``CoordinatorEntity`` directly
+    rather than ``ABCEmergencyEntity``, so it previously ignored
+    ``CoordinatorData.location_available`` entirely. In person mode, a marker
+    must become unavailable the moment the tracked person's current
+    coordinates are lost, matching the behaviour already applied to the
+    sensors and binary sensors in #160. State and zone markers, which always
+    report ``location_available=True``, must be unaffected.
+    """
+
+    def test_person_marker_unavailable_when_gps_is_lost(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """A person-mode marker is unavailable while coordinates are missing."""
+        mock_coordinator.data = dataclasses.replace(
+            mock_coordinator.data,
+            location_available=False,
+        )
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+
+        assert event.available is False
+
+    def test_person_marker_available_with_current_position(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """A person-mode marker with a current position stays available."""
+        mock_coordinator.data = dataclasses.replace(
+            mock_coordinator.data,
+            location_available=True,
+        )
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+
+        assert event.available is True
+        assert event.distance == mock_incident_bushfire.distance_km
+
+    def test_person_marker_returns_available_once_gps_recovers(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """A marker goes unavailable during GPS loss and recovers with fresh coordinates."""
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+        assert event.available is True
+
+        mock_coordinator.data = dataclasses.replace(
+            mock_coordinator.data,
+            location_available=False,
+        )
+        assert event.available is False
+
+        mock_coordinator.data = dataclasses.replace(
+            mock_coordinator.data,
+            location_available=True,
+        )
+        assert event.available is True
+
+    def test_state_marker_unaffected_by_location_flag(
+        self,
+        mock_coordinator_state: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """State markers always report location_available=True and stay available."""
+        assert mock_coordinator_state.data.location_available is True
+        event = ABCEmergencyGeolocationEvent(mock_coordinator_state, mock_incident_bushfire)
+
+        assert event.available is True
+
+    def test_marker_unavailable_when_coordinator_update_failed(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """A marker with a failed coordinator update stays unavailable regardless of GPS."""
+        mock_coordinator.last_update_success = False
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+
+        assert event.available is False

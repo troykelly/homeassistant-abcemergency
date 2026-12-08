@@ -1,11 +1,24 @@
 blueprint:
   name: ABC Emergency - Exited Zone Alert
   description: >
-    Send a notification when you leave an emergency polygon zone.
-    This provides peace of mind that you've moved out of the affected area.
+    Send a notification when a monitored point stops being contained by an
+    emergency polygon. This can happen because the point moved outside the
+    polygon, but it can also happen while the point stayed still: the
+    polygon shrank, was withdrawn, or the warning expired. The notification
+    describes the containment change; it does not assert that anyone moved.
   domain: automation
   source_url: https://github.com/troykelly/homeassistant-abcemergency/blob/main/blueprints/automation/abc_emergency_exited_zone.yaml
   input:
+    monitored_entry:
+      name: Monitored ABC Emergency Instance
+      description: >
+        The ABC Emergency config entry (zone or person) this automation
+        should react to. The exit event is a global event: every ABC
+        Emergency instance in this household fires it, so this filter stops
+        another instance's exit from notifying this device.
+      selector:
+        config_entry:
+          integration: abcemergency
     notify_device:
       name: Notification Device
       description: The mobile device to send notifications to
@@ -17,13 +30,19 @@ blueprint:
 trigger:
   - platform: event
     event_type: abc_emergency_exited_polygon
+    event_data:
+      config_entry_id: !input monitored_entry
 
 action:
   - device_id: !input notify_device
     domain: mobile_app
     type: notify
-    title: "Left Emergency Zone"
+    title: "No Longer Contained"
     message: >
-      You have left: {{ trigger.event.data.headline }}
+      {{ trigger.event.data.instance_name }} is no longer contained by:
+      {{ trigger.event.data.headline }}
 
-      Stay vigilant and continue to monitor conditions.
+      This can mean the monitored point moved outside the area, or that the
+      area itself changed (shrank, was withdrawn, or expired) while the
+      point stayed still. Check the source for the current status before
+      assuming anyone moved.

@@ -18,7 +18,9 @@ from homeassistant.util import slugify
 
 from .const import DOMAIN, GeoJSONMultiPolygon, GeoJSONPolygon
 from .coordinator import ABCEmergencyCoordinator
+from .entity import entity_source_for_entry
 from .models import CoordinatorData, EmergencyIncident
+from .warning_levels import format_warning_age, warning_status_label
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -29,16 +31,18 @@ _LOGGER = logging.getLogger(__name__)
 def _get_instance_source(entry: ConfigEntry) -> str:
     """Generate an instance-based source identifier for geo-location filtering.
 
-    Uses the config entry title directly (e.g., "ABC Emergency (Treehouse)")
-    as the source for map card filtering.
+    Uses the entry's frozen entity-identity source (e.g., "ABC Emergency (Your Zone)")
+    as the source for map card filtering. This stays fixed even after
+    Reconfigure (#143) replaces the entry's live title, so existing markers
+    and automations that reference them are unaffected.
 
     Args:
         entry: The config entry for this integration instance.
 
     Returns:
-        The entry title as the source string, or a default if no title.
+        The frozen entity-identity source string, or a default if none.
     """
-    return entry.title or "ABC Emergency"
+    return entity_source_for_entry(entry)
 
 
 def _marker_incidents(data: CoordinatorData) -> list[EmergencyIncident]:
@@ -63,6 +67,40 @@ def _marker_incidents(data: CoordinatorData) -> list[EmergencyIncident]:
     return incidents
 
 
+class _MarkerIndex:
+    """Shared ID lookup over the marker incidents of one coordinator refresh.
+
+    The coordinator hands out one ``CoordinatorData`` object per refresh, so
+    the index is rebuilt only when that object identity changes. Every marker
+    of a refresh then shares one feed pass instead of each marker scanning
+    the feed for its own ID (issue #135).
+    """
+
+    def __init__(self) -> None:
+        """Initialize an empty index with no cached refresh."""
+        self._data: CoordinatorData | None = None
+        self._by_id: dict[str, EmergencyIncident] = {}
+
+    def lookup(self, data: CoordinatorData | None) -> dict[str, EmergencyIncident]:
+        """Return the marker incidents keyed by ID for the given refresh.
+
+        Args:
+            data: The coordinator data of the current refresh, or None.
+
+        Returns:
+            Mapping of incident ID to its marker incident, built once per
+            distinct ``data`` object and reused for every marker that shares it.
+        """
+        if data is not self._data:
+            by_id: dict[str, EmergencyIncident] = {}
+            if data is not None:
+                for incident in _marker_incidents(data):
+                    by_id[incident.id] = incident
+            self._data = data
+            self._by_id = by_id
+        return self._by_id
+
+
 class ABCEmergencyGeolocationEvent(
     CoordinatorEntity[ABCEmergencyCoordinator],
     GeolocationEvent,
@@ -77,16 +115,20 @@ class ABCEmergencyGeolocationEvent(
         coordinator: ABCEmergencyCoordinator,
         incident: EmergencyIncident,
         instance_source: str = "abc_emergency",
+        index: _MarkerIndex | None = None,
     ) -> None:
         """Initialize the geo location event.
 
         Args:
             coordinator: The data update coordinator.
             incident: The emergency incident data.
-            instance_source: The source identifier for this instance (e.g., abc_emergency_treehouse).
+            instance_source: The source identifier for this instance (e.g., abc_emergency_your_zone).
+            index: Shared per-refresh incident index; a private one is used when omitted
+                (e.g. when an entity is constructed outside the manager, such as in tests).
         """
         super().__init__(coordinator)
         self._incident = incident
+        self._index = index if index is not None else _MarkerIndex()
         self._instance_source = instance_source
         self._attr_unique_id = f"{instance_source}_{incident.id}"
         self._attr_name = incident.headline
@@ -110,6 +152,22 @@ class ABCEmergencyGeolocationEvent(
         return self._incident.location.longitude
 
     @property
+    def available(self) -> bool:
+        """Return whether this marker has current data for its monitored location.
+
+        Issue #162: in person mode, ``CoordinatorData.location_available`` is
+        False while the tracked person's GPS coordinates are unknown. Without
+        this override the marker stayed available and kept reporting
+        distance/direction computed from the last known position. State and
+        zone instances always report ``location_available=True``, so they are
+        unaffected.
+        """
+        if not super().available:
+            return False
+        data = self.coordinator.data
+        return data is None or data.location_available
+
+    @property
     def distance(self) -> float | None:
         """Return distance from home in km."""
         return self._incident.distance_km
@@ -124,6 +182,12 @@ class ABCEmergencyGeolocationEvent(
             "hazard_severity": self._incident.hazard_severity,
             "warning_freshness": self._incident.warning_freshness,
             "warning_age_seconds": self._incident.warning_age_seconds,
+            "warning_age_text": (
+                format_warning_age(self._incident.warning_age_seconds)
+                if self._incident.warning_age_seconds is not None
+                else None
+            ),
+            "warning_status": warning_status_label(self._incident.warning_freshness),
             "event_type": self._incident.event_type,
             "event_icon": self._incident.event_icon,
             "status": self._incident.status,
@@ -134,6 +198,17 @@ class ABCEmergencyGeolocationEvent(
         }
         if self._incident.size:
             attrs["size"] = self._incident.size
+
+        # Affected area, plain-text summary, and attributed source (issue #141).
+        # Missing fields are omitted rather than shown as empty/placeholder text.
+        if self._incident.area_description:
+            attrs["area_description"] = self._incident.area_description
+        if self._incident.summary:
+            attrs["summary"] = self._incident.summary
+        if self._incident.source_name:
+            attrs["source_name"] = self._incident.source_name
+        if self._incident.source_url:
+            attrs["source_url"] = self._incident.source_url
 
         # Expose geometry information
         attrs["has_polygon"] = self._incident.has_polygon
@@ -180,13 +255,14 @@ class ABCEmergencyGeolocationEvent(
     @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
-        # Find this incident in the updated data
-        for incident in _marker_incidents(self.coordinator.data):
-            if incident.id == self._incident.id:
-                self._incident = incident
-                self._attr_name = incident.headline
-                self.async_write_ha_state()
-                return
+        # Look up this incident in the shared per-refresh index (issue #135)
+        # instead of scanning the feed for this marker's own ID.
+        incident = self._index.lookup(self.coordinator.data).get(self._incident.id)
+        if incident is not None:
+            self._incident = incident
+            self._attr_name = incident.headline
+            self.async_write_ha_state()
+            return
         # Incident no longer exists - it will be removed by the manager
 
 
@@ -210,13 +286,14 @@ class ABCEmergencyGeoLocationManager:
             hass: Home Assistant instance.
             coordinator: The data update coordinator.
             async_add_entities: Callback to add entities.
-            instance_source: The source identifier for this instance (e.g., abc_emergency_treehouse).
+            instance_source: The source identifier for this instance (e.g., abc_emergency_your_zone).
         """
         self._hass = hass
         self._coordinator = coordinator
         self._async_add_entities = async_add_entities
         self._instance_source = instance_source
         self._entities: dict[str, ABCEmergencyGeolocationEvent] = {}
+        self._index = _MarkerIndex()
 
     @callback
     def async_update(self) -> None:
@@ -224,19 +301,21 @@ class ABCEmergencyGeoLocationManager:
         if self._coordinator.data is None:
             return
 
-        incidents = _marker_incidents(self._coordinator.data)
-        current_ids = {i.id for i in incidents}
+        by_id = self._index.lookup(self._coordinator.data)
+        current_ids = set(by_id)
         existing_ids = set(self._entities.keys())
 
         # Add new incidents
         new_ids = current_ids - existing_ids
         if new_ids:
-            new_incidents = [i for i in incidents if i.id in new_ids]
             new_entities = [
                 ABCEmergencyGeolocationEvent(
-                    self._coordinator, incident, instance_source=self._instance_source
+                    self._coordinator,
+                    by_id[incident_id],
+                    instance_source=self._instance_source,
+                    index=self._index,
                 )
-                for incident in new_incidents
+                for incident_id in new_ids
             ]
             self._async_add_entities(new_entities)
             for entity in new_entities:

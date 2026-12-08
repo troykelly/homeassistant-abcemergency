@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
@@ -66,6 +66,8 @@ from .helpers import (
     calculate_distance,
     get_bearing,
     get_state_from_coordinates,
+    sanitize_plain_text,
+    sanitize_web_url,
 )
 from .helpers_geo import point_in_incident
 from .models import Coordinate, CoordinatorData, EmergencyIncident
@@ -109,6 +111,35 @@ class _ContainmentSummary(TypedDict):
     inside_advice: bool
     highest_containing_alert_level: str
     highest_containing_official_warning_tier: str
+
+
+class _FeatureMetadata(NamedTuple):
+    """Optional per-incident metadata joined from the matched GeoJSON feature.
+
+    Carries AWS tier evidence alongside the affected-area description, plain
+    text summary, and attributed source agency fields that the feature array
+    provides but the emergency card omits (issue #141).
+    """
+
+    alert_level: str | None
+    alert_type: FeatureAlertTypeLiteral | None
+    alert_info: AlertLevelInfo | None
+    area_description: str | None
+    summary: str | None
+    source_name: str | None
+    source_url: str | None
+
+
+# Shared default when a card's id has no matching feature; every field is None.
+_EMPTY_FEATURE_METADATA = _FeatureMetadata(
+    alert_level=None,
+    alert_type=None,
+    alert_info=None,
+    area_description=None,
+    summary=None,
+    source_name=None,
+    source_url=None,
+)
 
 
 class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
@@ -233,21 +264,30 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     @staticmethod
     def _feature_alert_metadata(
         features: list[Feature],
-    ) -> dict[str, tuple[str | None, FeatureAlertTypeLiteral | None, AlertLevelInfo | None]]:
-        """Map feature AWS fields to source incidents by matching feature ID."""
-        metadata: dict[
-            str,
-            tuple[str | None, FeatureAlertTypeLiteral | None, AlertLevelInfo | None],
-        ] = {}
+    ) -> dict[str, _FeatureMetadata]:
+        """Map feature fields to source incidents by matching feature ID.
+
+        Joins the AWS tier evidence used for warning resolution together with
+        the optional affected-area description, plain-text summary, and
+        attributed source agency fields the feature array carries but the
+        emergency card does not (issue #141). A feature with no matching ID
+        contributes nothing; a feature missing one of these optional fields
+        leaves that slot None for the caller to handle without error.
+        """
+        metadata: dict[str, _FeatureMetadata] = {}
         for feature in features:
             properties = feature.get("properties", {})
             feature_id = feature.get("id") or properties.get("id")
             if feature_id:
                 nested = properties.get("alertLevelInfoPrepared")
-                metadata[feature_id] = (
-                    properties.get("alertLevel"),
-                    properties.get("alertType"),
-                    nested,
+                metadata[feature_id] = _FeatureMetadata(
+                    alert_level=properties.get("alertLevel"),
+                    alert_type=properties.get("alertType"),
+                    alert_info=nested,
+                    area_description=properties.get("areaDesc"),
+                    summary=properties.get("textSummary"),
+                    source_name=properties.get("orgName"),
+                    source_url=properties.get("orgWeb"),
                 )
         return metadata
 
@@ -600,16 +640,18 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         feature_metadata = self._feature_alert_metadata(features or [])
 
         for emergency in emergencies:
-            feature_level, feature_type, feature_info = feature_metadata.get(
-                emergency.get("id", ""), (None, None, None)
-            )
+            matched = feature_metadata.get(emergency.get("id", ""), _EMPTY_FEATURE_METADATA)
             incident = self._create_incident(
                 emergency,
                 latitude=None,
                 longitude=None,
-                feature_alert_level=feature_level,
-                feature_alert_type=feature_type,
-                feature_alert_info=feature_info,
+                feature_alert_level=matched.alert_level,
+                feature_alert_type=matched.alert_type,
+                feature_alert_info=matched.alert_info,
+                feature_area_description=matched.area_description,
+                feature_summary=matched.summary,
+                feature_source_name=matched.source_name,
+                feature_source_url=matched.source_url,
             )
             if incident:
                 incidents.append(incident)
@@ -666,16 +708,18 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         feature_metadata = self._feature_alert_metadata(features or [])
 
         for emergency in emergencies:
-            feature_level, feature_type, feature_info = feature_metadata.get(
-                emergency.get("id", ""), (None, None, None)
-            )
+            matched = feature_metadata.get(emergency.get("id", ""), _EMPTY_FEATURE_METADATA)
             incident = self._create_incident(
                 emergency,
                 latitude=latitude,
                 longitude=longitude,
-                feature_alert_level=feature_level,
-                feature_alert_type=feature_type,
-                feature_alert_info=feature_info,
+                feature_alert_level=matched.alert_level,
+                feature_alert_type=matched.alert_type,
+                feature_alert_info=matched.alert_info,
+                feature_area_description=matched.area_description,
+                feature_summary=matched.summary,
+                feature_source_name=matched.source_name,
+                feature_source_url=matched.source_url,
             )
             if incident:
                 all_incidents.append(incident)
@@ -815,6 +859,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         feature_alert_level: str | None = None,
         feature_alert_type: FeatureAlertTypeLiteral | None = None,
         feature_alert_info: AlertLevelInfo | None = None,
+        feature_area_description: str | None = None,
+        feature_summary: str | None = None,
+        feature_source_name: str | None = None,
+        feature_source_url: str | None = None,
     ) -> EmergencyIncident | None:
         """Create an EmergencyIncident from raw API data.
 
@@ -822,6 +870,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             emergency: Emergency object from the API.
             latitude: Reference latitude for distance calculation (None for state mode).
             longitude: Reference longitude for distance calculation (None for state mode).
+            feature_area_description: Matched feature's affected-area description
+                (``areaDesc``), or None when the source omits it (issue #141).
+            feature_summary: Matched feature's plain-text summary (``textSummary``),
+                or None when the source omits it (issue #141).
+            feature_source_name: Matched feature's attributed agency name
+                (``orgName``), or None when the source omits it (issue #141).
+            feature_source_url: Matched feature's attributed agency homepage
+                (``orgWeb``), or None when the source omits it (issue #141).
 
         Returns:
             Processed EmergencyIncident or None if coordinates can't be extracted.
@@ -905,6 +961,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             geometry_type=geometry_type,
             polygons=polygons,
             has_polygon=polygons is not None and len(polygons) > 0,
+            area_description=sanitize_plain_text(feature_area_description),
+            summary=sanitize_plain_text(feature_summary),
+            source_name=sanitize_plain_text(feature_source_name),
+            source_url=sanitize_web_url(feature_source_url),
         )
 
     def _extract_location_and_geometry(

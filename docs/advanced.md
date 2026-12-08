@@ -60,8 +60,10 @@ template:
             {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
             {{ states('sensor.abc_emergency_home_nearest_incident') }}km
             {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
-          {% else %}
+          {% elif is_state('binary_sensor.abc_emergency_home_active_alert', 'off') %}
             No active alerts
+          {% else %}
+            Unknown: the alert sensor is unavailable (issue #178)
           {% endif %}
         attributes:
           headline: >
@@ -82,17 +84,20 @@ template:
         unique_id: family_emergency_status
         state: >
           {% set alerts = namespace(count=0) %}
-          {% if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') %}
-            {% set alerts.count = alerts.count + 1 %}
-          {% endif %}
-          {% if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') %}
-            {% set alerts.count = alerts.count + 1 %}
-          {% endif %}
-          {% if is_state('binary_sensor.abc_emergency_child_active_alert', 'on') %}
-            {% set alerts.count = alerts.count + 1 %}
-          {% endif %}
+          {% set unknown = namespace(count=0) %}
+          {% for entity in ['binary_sensor.abc_emergency_mum_active_alert',
+                             'binary_sensor.abc_emergency_dad_active_alert',
+                             'binary_sensor.abc_emergency_child_active_alert'] %}
+            {% if is_state(entity, 'on') %}
+              {% set alerts.count = alerts.count + 1 %}
+            {% elif not is_state(entity, 'off') %}
+              {% set unknown.count = unknown.count + 1 %}
+            {% endif %}
+          {% endfor %}
 
-          {% if alerts.count == 0 %}
+          {% if unknown.count > 0 %}
+            Unknown: {{ unknown.count }} alert sensor(s) unavailable (issue #178)
+          {% elif alerts.count == 0 %}
             All Clear
           {% elif alerts.count == 1 %}
             1 Member in Alert Zone
@@ -133,8 +138,10 @@ cards:
       | Distance | {{ states('sensor.abc_emergency_home_nearest_incident') }} km |
       | Direction | {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }} |
       | Level | {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'alert_level') }} |
-      {% else %}
+      {% elif is_state('binary_sensor.abc_emergency_home_active_alert', 'off') %}
       ✅ No active emergencies near your location.
+      {% else %}
+      ❔ Unknown: the alert sensor is unavailable (issue #178).
       {% endif %}
 
   - type: entities
@@ -768,7 +775,7 @@ cards:
         {% for entity_id in entity_ids %}
         {% set incident = states[entity_id.split('.')[0]][entity_id.split('.')[1]] %}
         ## {{ incident.attributes.get('headline') or 'No incident name reported' }}
-        **Issued by:** {{ incident.attributes.get('source') or 'Issuing authority not reported' }}
+        **Issued by:** {{ incident.attributes.get('agency') or 'Issuing authority not reported' }}
         **Official tier:** {{ incident.attributes.get('alert_text') or 'Not stated by source' }}
         **Source updated:** {{ incident.attributes.get('warning_age_text') or 'Source age unavailable' }}
         **Data status:** {{ incident.attributes.get('warning_status') or 'Not reported' }}

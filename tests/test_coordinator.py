@@ -5217,6 +5217,188 @@ async def test_feature_alert_type_incident_cannot_create_aws_warning_tier(
     assert incident.alert_level == ""
 
 
+def _build_metadata_emergency(emergency_id: str | None, headline: str) -> dict:
+    """Build a minimal state-mode emergency card for feature-metadata tests (#141)."""
+    card: dict = {
+        "headline": headline,
+        "to": "/emergency/warning/metadata-card",
+        "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate", "style": "moderate"},
+        "emergencyTimestampPrepared": {"updatedTime": "2025-12-06T05:53:02+00:00"},
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {"type": "Bushfire", "size": None, "status": "Active", "source": "RFS"},
+        "geometry": {"type": "Point", "coordinates": [151.2, -33.8]},
+    }
+    if emergency_id is not None:
+        card["id"] = emergency_id
+    return card
+
+
+def _build_metadata_feature(feature_id: str, properties: dict) -> dict:
+    """Build a minimal Feature with the given optional metadata properties (#141)."""
+    return {
+        "type": "Feature",
+        "id": feature_id,
+        "geometry": {"type": "Point", "coordinates": [151.2, -33.8]},
+        "properties": {"id": feature_id, **properties},
+    }
+
+
+@pytest.mark.asyncio
+async def test_create_incident_joins_area_description_summary_and_source_from_feature(
+    hass: HomeAssistant,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """The matched feature's areaDesc/textSummary/orgName/orgWeb populate incident details."""
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        MagicMock(),
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+
+    incident = coordinator._create_incident(
+        _build_metadata_emergency("AUREMER-detail-1", "Bulloo River"),
+        latitude=None,
+        longitude=None,
+        feature_area_description="Queensland: Bulloo River downstream of Quilpie",
+        feature_summary="The Bureau of Meteorology has issued a Flood Warning.",
+        feature_source_name="Bureau of Meteorology",
+        feature_source_url="http://www.bom.gov.au/",
+    )
+
+    assert incident is not None
+    assert incident.area_description == "Queensland: Bulloo River downstream of Quilpie"
+    assert incident.summary == "The Bureau of Meteorology has issued a Flood Warning."
+    assert incident.source_name == "Bureau of Meteorology"
+    assert incident.source_url == "http://www.bom.gov.au/"
+
+
+@pytest.mark.asyncio
+async def test_create_incident_missing_optional_feature_fields_leaves_them_none(
+    hass: HomeAssistant,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """A feature missing areaDesc/textSummary/org fields leaves them None, no error."""
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        MagicMock(),
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+
+    incident = coordinator._create_incident(
+        _build_metadata_emergency("AUREMER-detail-2", "No metadata"),
+        latitude=None,
+        longitude=None,
+    )
+
+    assert incident is not None
+    assert incident.area_description is None
+    assert incident.summary is None
+    assert incident.source_name is None
+    assert incident.source_url is None
+
+
+@pytest.mark.asyncio
+async def test_process_state_emergencies_joins_metadata_by_id_reordered_and_missing(
+    hass: HomeAssistant,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """Join is by ID, independent of array order, across two different warnings.
+
+    Covers: a reordered feature array, missing optional fields on one feature,
+    a card with no matching feature at all, and two distinct warning types.
+    """
+    first_emergency = _build_metadata_emergency("AUREMER-first", "North East Pastoral")
+    second_emergency = _build_metadata_emergency("AUREMER-second", "Nimbin Rd, Koolewong")
+    unmatched_emergency = _build_metadata_emergency("AUREMER-unmatched", "No feature at all")
+
+    # Features are listed in a different order than the emergencies, and the
+    # second feature omits textSummary/orgWeb entirely (observed for some
+    # incident types, issue #141 evidence).
+    second_feature = _build_metadata_feature(
+        "AUREMER-second",
+        {
+            "areaDesc": "Nimbin Rd area",
+            "orgName": "NSW Rural Fire Service",
+            # textSummary and orgWeb intentionally omitted.
+        },
+    )
+    first_feature = _build_metadata_feature(
+        "AUREMER-first",
+        {
+            "areaDesc": "North East Pastoral",
+            "textSummary": "The Bureau of Meteorology has issued a Severe heatwave warning.",
+            "orgName": "Bureau of Meteorology",
+            "orgWeb": "http://www.bom.gov.au/",
+        },
+    )
+
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        MagicMock(),
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+
+    result = coordinator._process_state_emergencies(
+        [first_emergency, second_emergency, unmatched_emergency],
+        [second_feature, first_feature],
+    )
+
+    by_id = {incident.id: incident for incident in result.incidents}
+    assert len(by_id) == 3
+
+    first = by_id["AUREMER-first"]
+    assert first.area_description == "North East Pastoral"
+    assert first.summary == "The Bureau of Meteorology has issued a Severe heatwave warning."
+    assert first.source_name == "Bureau of Meteorology"
+    assert first.source_url == "http://www.bom.gov.au/"
+
+    second = by_id["AUREMER-second"]
+    assert second.area_description == "Nimbin Rd area"
+    assert second.source_name == "NSW Rural Fire Service"
+    assert second.summary is None
+    assert second.source_url is None
+
+    unmatched = by_id["AUREMER-unmatched"]
+    assert unmatched.area_description is None
+    assert unmatched.summary is None
+    assert unmatched.source_name is None
+    assert unmatched.source_url is None
+
+
+@pytest.mark.asyncio
+async def test_create_incident_strips_html_and_rejects_bogus_source_url(
+    hass: HomeAssistant,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """A summary with HTML is rendered as plain text; an unsafe link is dropped."""
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        MagicMock(),
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+
+    incident = coordinator._create_incident(
+        _build_metadata_emergency("AUREMER-detail-3", "HTML summary"),
+        latitude=None,
+        longitude=None,
+        feature_summary="<p>Evacuate <b>now</b>.</p>",
+        feature_source_url="javascript:alert(1)",
+    )
+
+    assert incident is not None
+    assert incident.summary == "Evacuate now ."
+    assert "<" not in incident.summary
+    assert incident.source_url is None
+
+
 @pytest.mark.asyncio
 async def test_process_emergencies_uses_nested_explicit_tier_and_preserves_unknown_hazard(
     hass: HomeAssistant,

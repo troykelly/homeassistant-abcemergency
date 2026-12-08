@@ -5898,3 +5898,131 @@ class TestLastSuccessfulFeedCheck:
         mock_client.async_get_emergencies_by_state.assert_not_called()
         assert data.location_available is False
         assert data.last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
+
+
+class TestIssue122OverlappingStateBoxes:
+    """Issue #122: zone and person modes must fetch every overlapping state."""
+
+    @staticmethod
+    def _emergency(emergency_id: str, lon: float, lat: float) -> dict:
+        return {
+            "id": emergency_id,
+            "headline": emergency_id,
+            "to": f"/emergency/warning/{emergency_id}",
+            "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate", "style": "moderate"},
+            "emergencyTimestampPrepared": {
+                "date": "2026-01-27T05:00:00+00:00",
+                "formattedTime": "4:00:00 pm AEDT",
+                "prefix": "Effective from",
+                "updatedTime": "2026-01-27T05:00:00+00:00",
+            },
+            "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+            "cardBody": {"type": "Bushfire", "size": "1 ha", "status": "Going", "source": "x"},
+            "geometry": {
+                "crs": {"type": "name", "properties": {"name": "EPSG:4326"}},
+                "type": "GeometryCollection",
+                "geometries": [{"type": "Point", "coordinates": [lon, lat]}],
+            },
+        }
+
+    @staticmethod
+    def _response(state: str, emergencies: list[dict], features: list[dict]) -> dict:
+        return {
+            "emergencies": emergencies,
+            "features": features,
+            "mapBound": [[140.0, -38.0], [154.0, -28.0]],
+            "stateName": state,
+            "incidentsNumber": len(emergencies),
+            "stateCount": len(emergencies),
+        }
+
+    async def test_zone_mode_fetches_and_returns_both_overlapping_states(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Reported point: incidents from NSW and VIC inside radius are both returned once."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        nsw_inc = self._emergency("AUREMER-nsw-122", 144.12, -37.10)
+        vic_inc = self._emergency("AUREMER-vic-122", 144.13, -37.11)
+        responses = {
+            "nsw": self._response(
+                "nsw",
+                [nsw_inc, vic_inc],
+                [_make_feature("AUREMER-nsw-122", "nsw"), _make_feature("AUREMER-vic-122", "vic")],
+            ),
+            "vic": self._response(
+                "vic",
+                [vic_inc],
+                [_make_feature("AUREMER-vic-122", "vic")],
+            ),
+        }
+
+        async def fake_fetch(state: str) -> dict:
+            return responses[state]
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=lat,
+            longitude=lon,
+        )
+
+        data = await coordinator._async_update_data()
+
+        fetched = {c.args[0] for c in mock_client.async_get_emergencies_by_state.call_args_list}
+        assert fetched == {"nsw", "vic"}
+        ids = sorted(i.id for i in data.incidents)
+        assert ids == ["AUREMER-nsw-122", "AUREMER-vic-122"]
+
+    async def test_person_mode_fetches_and_returns_both_overlapping_states(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+    ) -> None:
+        """Person at the reported point: both states are fetched; duplicate IDs appear once."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        hass.states.async_set("person.john", "home", {"latitude": lat, "longitude": lon})
+        nsw_inc = self._emergency("AUREMER-nsw-122p", 144.12, -37.10)
+        vic_inc = self._emergency("AUREMER-vic-122p", 144.13, -37.11)
+        responses = {
+            "nsw": self._response(
+                "nsw",
+                [nsw_inc, vic_inc],
+                [
+                    _make_feature("AUREMER-nsw-122p", "nsw"),
+                    _make_feature("AUREMER-vic-122p", "vic"),
+                ],
+            ),
+            "vic": self._response(
+                "vic",
+                [vic_inc],
+                [_make_feature("AUREMER-vic-122p", "vic")],
+            ),
+        }
+
+        async def fake_fetch(state: str) -> dict:
+            return responses[state]
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+
+        data = await coordinator._async_update_data()
+
+        fetched = {c.args[0] for c in mock_client.async_get_emergencies_by_state.call_args_list}
+        assert fetched == {"nsw", "vic"}
+        ids = sorted(i.id for i in data.incidents)
+        assert ids == ["AUREMER-nsw-122p", "AUREMER-vic-122p"]

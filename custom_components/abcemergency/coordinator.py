@@ -66,7 +66,7 @@ from .helpers import (
     bearing_to_direction,
     calculate_distance,
     get_bearing,
-    get_state_from_coordinates,
+    get_states_from_coordinates,
     sanitize_plain_text,
     sanitize_web_url,
 )
@@ -538,40 +538,56 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_successful_feed_check = datetime.now(UTC)
         return data
 
+    async def _fetch_states_filtered(
+        self, states: list[str]
+    ) -> tuple[list[Emergency], list[Feature]]:
+        """Fetch each state, keep only its own incidents, and dedupe by ID (Issue #122).
+
+        Raises UpdateFailed on the first connection or API error, as before.
+        """
+        filtered_all: list[Emergency] = []
+        features_all: list[Feature] = []
+        seen_ids: set[str] = set()
+        for state in states:
+            try:
+                response = await self._client.async_get_emergencies_by_state(state)
+            except ABCEmergencyConnectionError as err:
+                raise UpdateFailed(f"Connection error: {err}") from err
+            except ABCEmergencyAPIError as err:
+                raise UpdateFailed(f"API error: {err}") from err
+
+            # Filter to incidents tagged with this state (Issue #117)
+            features = response.get("features", [])
+            features_all.extend(features)
+            for emergency in self._filter_emergencies_by_state(
+                response["emergencies"], features, state
+            ):
+                emergency_id = emergency.get("id", "")
+                if emergency_id and emergency_id in seen_ids:
+                    continue
+                seen_ids.add(emergency_id)
+                filtered_all.append(emergency)
+        return filtered_all, features_all
+
     async def _update_zone_mode(self) -> CoordinatorData:
         """Fetch data for zone mode (incidents near a fixed location)."""
         if self._latitude is None or self._longitude is None:
             raise UpdateFailed("No location configured")
 
-        # Determine which state to query based on coordinates
-        state = get_state_from_coordinates(self._latitude, self._longitude)
-        if not state:
+        # Overlapping state boxes can match one point (Issue #122)
+        states = get_states_from_coordinates(self._latitude, self._longitude)
+        if not states:
             raise UpdateFailed("Could not determine state from coordinates")
 
-        try:
-            _LOGGER.debug(
-                "Fetching emergency data for zone at %s, %s", self._latitude, self._longitude
-            )
-            response = await self._client.async_get_emergencies_by_state(state)
-        except ABCEmergencyConnectionError as err:
-            raise UpdateFailed(f"Connection error: {err}") from err
-        except ABCEmergencyAPIError as err:
-            raise UpdateFailed(f"API error: {err}") from err
-
-        # Filter emergencies to only include those from the determined state
-        # The ABC API returns incidents from neighboring states (Issue #117)
-        filtered_emergencies = self._filter_emergencies_by_state(
-            response["emergencies"],
-            response.get("features", []),
-            state,
-        )
+        _LOGGER.debug("Fetching emergency data for zone at %s, %s", self._latitude, self._longitude)
+        filtered_emergencies, features = await self._fetch_states_filtered(states)
 
         data = self._process_location_emergencies(
             filtered_emergencies,
             self._latitude,
             self._longitude,
             INSTANCE_TYPE_ZONE,
-            response.get("features", []),
+            features,
         )
         self._last_successful_feed_check = datetime.now(UTC)
         return data
@@ -606,9 +622,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 location_available=False,
             )
 
-        # Determine which state to query based on coordinates
-        state = get_state_from_coordinates(latitude, longitude)
-        if not state:
+        # Overlapping state boxes can match one point (Issue #122)
+        states = get_states_from_coordinates(latitude, longitude)
+        if not states:
             # Person might be outside Australia
             _LOGGER.debug("Person %s is outside tracked area", self._person_entity_id)
             return CoordinatorData(
@@ -621,28 +637,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 current_longitude=longitude,
             )
 
-        try:
-            _LOGGER.debug("Fetching emergency data for person at %s, %s", latitude, longitude)
-            response = await self._client.async_get_emergencies_by_state(state)
-        except ABCEmergencyConnectionError as err:
-            raise UpdateFailed(f"Connection error: {err}") from err
-        except ABCEmergencyAPIError as err:
-            raise UpdateFailed(f"API error: {err}") from err
-
-        # Filter emergencies to only include those from the determined state
-        # The ABC API returns incidents from neighboring states (Issue #117)
-        filtered_emergencies = self._filter_emergencies_by_state(
-            response["emergencies"],
-            response.get("features", []),
-            state,
-        )
+        _LOGGER.debug("Fetching emergency data for person at %s, %s", latitude, longitude)
+        filtered_emergencies, features = await self._fetch_states_filtered(states)
 
         data = self._process_location_emergencies(
             filtered_emergencies,
             latitude,
             longitude,
             INSTANCE_TYPE_PERSON,
-            response.get("features", []),
+            features,
         )
         self._last_successful_feed_check = datetime.now(UTC)
         return data

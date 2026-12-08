@@ -355,3 +355,36 @@ class TestSanitizeWebUrl:
     def test_bare_domain_without_scheme_is_rejected(self) -> None:
         """A bogus value with no scheme is rejected rather than guessed at."""
         assert sanitize_web_url("www.rfs.nsw.gov.au") is None
+
+
+class TestGetStatesFromCoordinates:
+    """Issue #122: every overlapping state box must be returned."""
+
+    def test_reported_rural_vic_point_returns_nsw_and_vic(self) -> None:
+        """The reported rural Victoria point sits in both NSW and VIC boxes."""
+        from custom_components.abcemergency.helpers import get_states_from_coordinates
+
+        result = get_states_from_coordinates(-37.10359805304484, 144.11629199981692)
+        assert result == ["nsw", "vic"]
+
+    def test_issue_border_point_returns_nsw_and_vic_boxes(self) -> None:
+        """Issue #122 border point (-34.019, 141.003) matches NSW and VIC boxes.
+
+        The SA box east edge is 141.00, so this point is outside SA's box.
+        """
+        from custom_components.abcemergency.helpers import get_states_from_coordinates
+
+        result = get_states_from_coordinates(-34.01922168756282, 141.00332704867142)
+        assert set(result) == {"nsw", "vic"}
+
+    def test_single_state_point_returns_one_state(self) -> None:
+        """Sydney returns only NSW."""
+        from custom_components.abcemergency.helpers import get_states_from_coordinates
+
+        assert get_states_from_coordinates(-33.8688, 151.2093) == ["nsw"]
+
+    def test_outside_australia_returns_empty_list(self) -> None:
+        """A point outside every box returns an empty list."""
+        from custom_components.abcemergency.helpers import get_states_from_coordinates
+
+        assert get_states_from_coordinates(51.5074, -0.1278) == []

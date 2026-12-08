@@ -203,6 +203,31 @@ STATE_BOUNDING_BOXES: dict[str, tuple[float, float, float, float]] = {
 }
 
 
+def get_states_from_coordinates(latitude: float, longitude: float) -> list[str]:
+    """Return every Australian state/territory whose box contains a coordinate.
+
+    Bounding boxes overlap at state borders, so a point can match more than one
+    state (issue #122). Callers must fetch every returned state.
+
+    Args:
+        latitude: Latitude in degrees.
+        longitude: Longitude in degrees (will be normalized to -180 to 180).
+
+    Returns:
+        State codes in STATE_BOUNDING_BOXES order, or an empty list outside Australia.
+    """
+    while longitude > 180:
+        longitude -= 360
+    while longitude < -180:
+        longitude += 360
+
+    return [
+        state_code
+        for state_code, bbox in STATE_BOUNDING_BOXES.items()
+        if bbox[0] <= latitude <= bbox[1] and bbox[2] <= longitude <= bbox[3]
+    ]
+
+
 def get_state_from_coordinates(latitude: float, longitude: float) -> str | None:
     """Determine which Australian state/territory contains a coordinate.
 

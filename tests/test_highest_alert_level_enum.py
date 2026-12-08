@@ -101,7 +101,7 @@ def test_flagged_unclassified_or_incomplete_data_reports_unknown() -> None:
     desc = _description()
     assert desc.value_fn(CoordinatorData(alert_unclassified=True)) == "unknown"
     assert desc.value_fn(CoordinatorData(feed_incomplete=True)) == "unknown"
-    # Known tiers are a safe lower bound if unclassified incidents exist.
+    # Known severe tiers remain visible, while minor plus unknown is unsafe.
     known = CoordinatorData(highest_alert_level=AlertLevel.ADVICE, feed_incomplete=True)
     assert desc.value_fn(known) == "moderate"
     known_with_unclassified = CoordinatorData(
@@ -112,7 +112,7 @@ def test_flagged_unclassified_or_incomplete_data_reports_unknown() -> None:
         desc.value_fn(
             CoordinatorData(highest_alert_level=AlertLevel.ADVICE, alert_unclassified=True)
         )
-        == "moderate"
+        == "unknown"
     )
 
 
@@ -123,6 +123,8 @@ def test_highest_alert_level_uses_maximum_nearby_or_containing_known_level() -> 
         highest_alert_level=AlertLevel.ADVICE,
         highest_containing_alert_level=AlertLevel.EMERGENCY,
         inside_polygon=True,
+        nearby_count=0,
+        alert_unclassified=True,
     )
     assert desc.value_fn(data) == "extreme"
 
@@ -374,18 +376,20 @@ async def test_containing_warning_outside_centroid_radius_is_never_none(
 ) -> None:
     """A contained warning remains visible even when its centroid is distant."""
     response = _state_response("extreme", "AUREMER-containing")
+    response["emergencies"][0]["lat"] = -35.0
+    response["emergencies"][0]["long"] = 151.0
     response["emergencies"][0]["geometry"] = {
         "type": "GeometryCollection",
         "geometries": [
             {
                 "type": "Polygon",
-                "coordinates": [[[150, -34], [152, -34], [152, -33], [150, -33], [150, -34]]],
+                "coordinates": [[[150, -35], [152, -35], [152, -33], [150, -33], [150, -35]]],
             }
         ],
     }
     response["features"][0]["geometry"] = {
         "type": "Polygon",
-        "coordinates": [[[150, -34], [152, -34], [152, -33], [150, -33], [150, -34]]],
+        "coordinates": [[[150, -35], [152, -35], [152, -33], [150, -33], [150, -35]]],
     }
     mock_client.async_get_emergencies_by_state = AsyncMock(return_value=response)
     coordinator = ABCEmergencyCoordinator(
@@ -401,6 +405,8 @@ async def test_containing_warning_outside_centroid_radius_is_never_none(
     ):
         data = await coordinator._async_update_data()
     assert data.inside_polygon
+    assert data.nearby_count == 0
+    assert not data.alert_unclassified
     assert _description().value_fn(data) == "extreme"
 
 
@@ -451,8 +457,8 @@ async def test_minor_and_unclassified_incidents_do_not_report_no_alert(
     )
     data = await coordinator._async_update_data()
     assert len(data.incidents) == 2
-    assert _description().value_fn(data) == "minor"
-    # The enum keeps the known lower bound; attributes retain uncertainty.
+    assert _description().value_fn(data) == "unknown"
+    # The enum preserves uncertainty when no safe known lower bound is available.
     assert data.alert_unclassified
     assert not data.incidents[1].official_warning_tier
 

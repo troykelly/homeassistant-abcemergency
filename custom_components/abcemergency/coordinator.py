@@ -862,9 +862,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             location_available=True,
             current_latitude=latitude,
             current_longitude=longitude,
-            alert_unclassified=(
-                bool(nearby_incidents)
-                and any(not incident.alert_level for incident in nearby_incidents)
+            alert_unclassified=any(
+                not incident.alert_level
+                for incident in [*nearby_incidents, *containment_data["containing_incidents"]]
             ),
             feed_incomplete=self._last_feed_incomplete or self._last_cards_dropped,
             containing_incidents=containment_data["containing_incidents"],

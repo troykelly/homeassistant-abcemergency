@@ -169,6 +169,46 @@ class TestBinarySensorIsOnFunctions:
         desc = next(d for d in BINARY_SENSOR_DESCRIPTIONS if d.key == "emergency_warning")
         assert desc.is_on_fn(mock_coordinator_data) is True
 
+    def test_containing_emergency_warning_is_on_without_nearby_centroid(self) -> None:
+        """A containing extreme warning activates warning binaries in person mode."""
+        data = CoordinatorData(
+            instance_type="person",
+            nearby_count=0,
+            inside_polygon=True,
+            inside_emergency_warning=True,
+            inside_watch_and_act=True,
+            inside_advice=True,
+            containing_incidents=[MagicMock(alert_level=AlertLevel.EMERGENCY)],
+            highest_alert_level=AlertLevel.ADVICE,
+            highest_containing_alert_level=AlertLevel.EMERGENCY,
+        )
+        values = {
+            description.key: description.is_on_fn(data)
+            for description in BINARY_SENSOR_DESCRIPTIONS
+        }
+        assert values["active_alert"] is False
+        assert values["emergency_warning"]
+        assert values["watch_and_act"]
+        assert values["advice"]
+
+    def test_containing_level_aggregates_with_nearby_level(self) -> None:
+        """Warning binaries use maximum severity across nearby and containment."""
+        data = CoordinatorData(
+            instance_type="person",
+            nearby_count=1,
+            highest_alert_level=AlertLevel.EMERGENCY,
+            highest_containing_alert_level=AlertLevel.ADVICE,
+            inside_polygon=True,
+            inside_advice=True,
+        )
+        values = {
+            description.key: description.is_on_fn(data)
+            for description in BINARY_SENSOR_DESCRIPTIONS
+        }
+        assert values["emergency_warning"]
+        assert values["watch_and_act"]
+        assert values["advice"]
+
     def test_emergency_warning_is_off_when_not_extreme(
         self,
         mock_coordinator_data_empty: CoordinatorData,

@@ -149,11 +149,11 @@ incidents:
 | `extreme` | Emergency Warning | Explicit Australian Warning System (AWS) Emergency Warning (red) |
 | `severe` | Watch and Act | Explicit AWS Watch and Act (orange) |
 | `moderate` | Advice | Explicit AWS Advice (yellow) |
-| `minor` | Information | Known minor incident without a confirmed AWS warning tier; not an AWS level. Unclassified incidents are separately exposed through `alert_unclassified`; where no known lower bound exists, the sensor is `unknown`. |
+| `minor` | Information | Known minor incident without a confirmed AWS warning tier; not an AWS level. When an unclassified incident is also present and Information is the highest known level, the sensor reports `unknown`. |
 | `none` | No alert | Successful, complete empty snapshot in the monitored area; not an AWS level or unconditional safety guarantee. Check `highest_hazard_severity` for independent raw hazard data. |
 | `unknown` | Unknown | No recognized level or known lower bound, a containing unclassified incident, discarded source card, location outside supported states, or incomplete feed without a known level. Check official warnings; never treat this as clear. |
 
-A failed complete feed (or no initial snapshot) makes the Home Assistant entity `unavailable`; this is **not** an enum option. A partial feed with an explicit recognized level retains that known level as a **lower bound**, not a guarantee that no higher warning exists elsewhere. Known levels use the highest of nearby and containing known levels; unclassified incidents remain signaled by `alert_unclassified` without hiding a known lower bound. With no known lower bound, an unclassified incident (including a containing incident) reports `unknown`. A partial feed with no known level is `unknown`. Raw hazard severity never creates an AWS tier; check `highest_hazard_severity` and the issuing authority when source severity is `extreme` but no explicit tier exists.
+A failed complete feed (or no initial snapshot) makes the Home Assistant entity `unavailable`; this is **not** an enum option. A partial feed with an explicit recognized level retains that known level as a **lower bound**, not a guarantee that no higher warning exists elsewhere. For zone/person instances, known levels use the highest of nearby and containing known levels. The internal `alert_unclassified` flag records an incident without a recognized alert level; it is not exposed as a sensor attribute. If all known incidents are only Information (`minor`) and an additional incident is unclassified, the enum reports `unknown` rather than implying Information is a sufficient safety bound. With no known lower bound, an unclassified incident (including a containing incident) reports `unknown`. A partial feed with no known level is `unknown`. Raw hazard severity never creates an AWS tier; check `highest_hazard_severity` and the issuing authority when source severity is `extreme` but no explicit tier exists.
 
 **Example machine state:** `severe` (displayed in English as Watch and Act)
 
@@ -508,7 +508,7 @@ Binary sensors are created for all instance types and are ideal for automations.
 **Behavior by mode:**
 - **State mode:** On when `incidents_total > 0`
 - **Zone mode:** On when the monitored point is inside any incident polygon (`inside_polygon` is ON, containing count > 0) or `incidents_nearby > 0` (an incident centroid within your radii). A large polygon whose centroid is outside your radius still turns this ON while it contains your location, even though `incidents_nearby` stays `0`.
-- **Person mode:** On when `incidents_nearby > 0` (within your radii)
+- **Person mode:** On when the monitored point is inside any incident polygon or `incidents_nearby > 0` (within your radii)
 
 `incidents_nearby` and the per-level `containing_count` attributes keep their own meanings: `incidents_nearby` counts only incidents whose centroid is within your radii, and `containing_count` counts only incidents whose polygon contains your location. Polygon containment does not raise the warning tiers: `emergency_warning`, `watch_and_act` and `advice` are unchanged.
 
@@ -522,7 +522,7 @@ Binary sensors are created for all instance types and are ideal for automations.
 | **Device Class** | `safety` |
 | **On when** | Emergency Warning (red) level active |
 
-**Description:** Indicates an official Emergency Warning (red) tier. This means you may be in danger and should act immediately. An untiered extreme hazard does not turn this ON; check `highest_hazard_severity` and `active_alert` as well.
+**Description:** Indicates an official Emergency Warning (red) tier affecting the monitored area, whether nearby or containing your monitored point. This means you may be in danger and should act immediately. An untiered extreme hazard does not turn this ON; check `highest_hazard_severity` and `active_alert` as well.
 
 **Attributes (when on):**
 
@@ -550,7 +550,7 @@ For State mode:
 | **Device Class** | `safety` |
 | **On when** | Watch and Act (orange) OR Emergency Warning (red) active |
 
-**Description:** Indicates Watch and Act level or higher. Conditions are changing and you should prepare to take action.
+**Description:** Indicates Watch and Act level or higher affecting the monitored area, whether nearby or containing your monitored point. Conditions are changing and you should prepare to take action.
 
 **Note:** This sensor is "on" for both Watch and Act AND Emergency Warning levels, making it useful for "at least this severity" automations.
 

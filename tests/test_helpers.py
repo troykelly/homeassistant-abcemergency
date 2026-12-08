@@ -9,6 +9,8 @@ from custom_components.abcemergency.helpers import (
     calculate_distance,
     get_bearing,
     get_radius_category,
+    sanitize_plain_text,
+    sanitize_web_url,
 )
 
 
@@ -259,3 +261,97 @@ class TestGetStateFromCoordinates:
         # 842.884394 - 360 - 360 = 122.884394 (WA)
         result = get_state_from_coordinates(-16.704689, 842.884394)
         assert result == "wa"
+
+
+class TestSanitizePlainText:
+    """Test sanitize_plain_text for incident-detail free-text fields (#141)."""
+
+    def test_none_returns_none(self) -> None:
+        """A missing value stays None so callers can hide the field."""
+        assert sanitize_plain_text(None) is None
+
+    def test_empty_string_returns_none(self) -> None:
+        """An empty string is treated as missing."""
+        assert sanitize_plain_text("") is None
+
+    def test_plain_text_is_unchanged(self) -> None:
+        """Ordinary plain text passes through trimmed."""
+        assert sanitize_plain_text("Severe heatwave warning") == "Severe heatwave warning"
+
+    def test_strips_html_tags(self) -> None:
+        """HTML markup is removed, never rendered as raw HTML."""
+        result = sanitize_plain_text("<p>Flood warning</p> for <b>Bulloo River</b>.")
+        assert result == "Flood warning for Bulloo River ."
+
+    def test_unescapes_html_entities(self) -> None:
+        """HTML entities decode to their plain-text character."""
+        assert sanitize_plain_text("Fire &amp; Rescue NSW") == "Fire & Rescue NSW"
+
+    def test_collapses_whitespace_and_newlines(self) -> None:
+        """Whitespace runs collapse to single spaces for a one-line summary."""
+        result = sanitize_plain_text("Line one\n\n  Line   two\t\tLine three")
+        assert result == "Line one Line two Line three"
+
+    def test_whitespace_only_returns_none(self) -> None:
+        """A value that is only whitespace after tag removal is treated as missing."""
+        assert sanitize_plain_text("   \n\t  ") is None
+
+    def test_tags_only_returns_none(self) -> None:
+        """A value made only of tags has nothing left to show."""
+        assert sanitize_plain_text("<br/><hr>") is None
+
+    def test_decodes_entity_encoded_tags_before_stripping(self) -> None:
+        """An HTML-entity-encoded tag is decoded, then its tag is still removed.
+
+        Stripping tags before decoding entities would leave the decoded
+        ``<b>``/``</b>`` markup as literal text in the output (issue #141
+        review finding).
+        """
+        result = sanitize_plain_text("&lt;b&gt;Evacuate&lt;/b&gt;")
+        assert result == "Evacuate"
+        assert "<" not in result
+        assert ">" not in result
+
+    def test_decodes_entity_encoded_script_tag_leaves_no_script_text(self) -> None:
+        """An entity-encoded script tag never reaches the output as literal markup."""
+        result = sanitize_plain_text("&lt;script&gt;alert(1)&lt;/script&gt;")
+        assert result is not None
+        assert "<script" not in result
+        assert "</script" not in result
+
+    def test_plain_tag_is_still_removed(self) -> None:
+        """A literal (non-encoded) tag continues to be stripped."""
+        result = sanitize_plain_text("<b>Evacuate</b>")
+        assert result == "Evacuate"
+
+
+class TestSanitizeWebUrl:
+    """Test sanitize_web_url for attributed source links (#141)."""
+
+    def test_none_returns_none(self) -> None:
+        """A missing value stays None."""
+        assert sanitize_web_url(None) is None
+
+    def test_empty_string_returns_none(self) -> None:
+        """An empty string is treated as missing."""
+        assert sanitize_web_url("") is None
+
+    def test_https_url_is_kept(self) -> None:
+        """A normal https link passes through unchanged."""
+        assert sanitize_web_url("https://www.rfs.nsw.gov.au/") == "https://www.rfs.nsw.gov.au/"
+
+    def test_http_url_is_kept(self) -> None:
+        """A normal http link passes through unchanged."""
+        assert sanitize_web_url("http://www.bom.gov.au/") == "http://www.bom.gov.au/"
+
+    def test_strips_surrounding_whitespace(self) -> None:
+        """Surrounding whitespace is trimmed from an otherwise valid link."""
+        assert sanitize_web_url("  https://www.ses.sa.gov.au  ") == "https://www.ses.sa.gov.au"
+
+    def test_javascript_scheme_is_rejected(self) -> None:
+        """A non-web scheme never becomes a clickable link attribute."""
+        assert sanitize_web_url("javascript:alert(1)") is None
+
+    def test_bare_domain_without_scheme_is_rejected(self) -> None:
+        """A bogus value with no scheme is rejected rather than guessed at."""
+        assert sanitize_web_url("www.rfs.nsw.gov.au") is None

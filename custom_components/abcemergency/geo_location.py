@@ -20,6 +20,7 @@ from .const import DOMAIN, GeoJSONMultiPolygon, GeoJSONPolygon
 from .coordinator import ABCEmergencyCoordinator
 from .entity import entity_source_for_entry
 from .models import CoordinatorData, EmergencyIncident
+from .warning_levels import format_warning_age, warning_status_label
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -181,6 +182,12 @@ class ABCEmergencyGeolocationEvent(
             "hazard_severity": self._incident.hazard_severity,
             "warning_freshness": self._incident.warning_freshness,
             "warning_age_seconds": self._incident.warning_age_seconds,
+            "warning_age_text": (
+                format_warning_age(self._incident.warning_age_seconds)
+                if self._incident.warning_age_seconds is not None
+                else None
+            ),
+            "warning_status": warning_status_label(self._incident.warning_freshness),
             "event_type": self._incident.event_type,
             "event_icon": self._incident.event_icon,
             "status": self._incident.status,

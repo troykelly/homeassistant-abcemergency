@@ -920,6 +920,73 @@ class TestWarningUrlAttribute:
         assert attrs["warning_url"] is None
 
 
+class TestFreshnessAndAuthorityAttributes:
+    """Geo location entities expose human-readable freshness/status text (#168).
+
+    The per-incident dashboard card (docs/advanced.md) reads
+    ``warning_age_text`` and ``warning_status`` directly off the
+    geo_location incident entity's attributes, the same way it already
+    reads ``warning_url`` and ``agency``. Without these two keys on the
+    entity, every rendered card falls back to "Source age unavailable" /
+    "Not reported" even though the coordinator computed real values.
+    """
+
+    def test_extra_state_attributes_exposes_warning_age_text(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """The entity exposes a human-readable source age, not just raw seconds."""
+        mock_incident_bushfire.warning_age_seconds = 7384  # 2h 3m 4s
+
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+        attrs = event.extra_state_attributes
+
+        assert attrs["warning_age_text"] == "2 hours 3 minutes ago"
+        assert "7384" not in str(attrs["warning_age_text"])
+
+    def test_extra_state_attributes_warning_age_text_none_when_age_unknown(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """No known age renders no fabricated text."""
+        mock_incident_bushfire.warning_age_seconds = None
+
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+        attrs = event.extra_state_attributes
+
+        assert attrs["warning_age_text"] is None
+
+    def test_extra_state_attributes_exposes_warning_status_current(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """A fresh source update is labelled current, never last-known/stale."""
+        mock_incident_bushfire.warning_freshness = "current"
+
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+        attrs = event.extra_state_attributes
+
+        assert attrs["warning_status"] == "current"
+
+    def test_extra_state_attributes_exposes_warning_status_last_known_when_stale(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """An old source update is labelled last-known, never an expiry claim."""
+        mock_incident_bushfire.warning_freshness = "stale"
+
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+        attrs = event.extra_state_attributes
+
+        assert attrs["warning_status"] == "last known; current validity unknown"
+        assert "expired" not in attrs["warning_status"]
+        assert "ended" not in attrs["warning_status"]
+
+
 class TestIncidentDetailAttributes:
     """Geo location entities expose affected area, summary and source (#141)."""
 

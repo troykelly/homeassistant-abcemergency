@@ -15,6 +15,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - `active_alert` still turns on because the incident is present in the monitored area
   - The incident keeps `hazard_severity: extreme` and `official_warning_tier: null` so the raw severity remains visible
 
+### Fixed
+
+- **`warning_state` reports `unknown` for an incomplete feed** - When an incident in the zone feed cannot be located, `sensor.*_warning_state` no longer reports `none`. It reports `unknown` and sets `feed_complete` to `false`. `location_available` stays `true`, and a confirmed containing incident still reports `inside` (#226)
+
 ## [0.4.6] - 2026-01-10
 
 ### Fixed

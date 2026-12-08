@@ -300,6 +300,32 @@ entity_ids:
 
 ---
 
+#### warning_state
+
+| Property | Value |
+|----------|-------|
+| **Entity ID** | `sensor.abc_emergency_*_warning_state` |
+| **State** | `inside`, `nearby`, `none` or `unknown` |
+
+**Description:** One status for a monitored point. `inside` means an incident polygon contains your location. `nearby` means an incident is within the configured radius and none contains your location. `none` means the feed is complete and no incident qualifies. `unknown` means no clear result is possible.
+
+**Unknown:** `unknown` does not mean the location is unavailable. Read the `location_available` attribute to know whether the location is known. `location_available` is `false` only when the location is unavailable. When it is `true` and the state is `unknown`, the feed is incomplete (`feed_complete` is `false`): at least one incident in the feed could not be located, so an incident may be missing. Treat `unknown` as "not confirmed", never as an all-clear.
+
+**Attributes:**
+
+| Attribute | Type | Description |
+|-----------|------|-------------|
+| `location_available` | bool | `false` when the monitored location is unavailable |
+| `feed_complete` | bool | `false` when an incident in the feed could not be located |
+| `inside_count` | int | Number of incidents whose polygon contains your location |
+| `inside_official_warning_tier` | string or null | Highest tier among containing incidents |
+| `nearby_count` | int or null | Number of incidents within the radius |
+| `nearby_official_warning_tier` | string or null | Highest tier among nearby incidents |
+
+**Precedence:** `inside` takes precedence over `nearby`. A confirmed containing incident stays `inside` even when the feed is incomplete.
+
+---
+
 #### nearest_incident
 
 | Property | Value |

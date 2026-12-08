@@ -36,8 +36,8 @@ def dashboard_state_value(data: CoordinatorData) -> str:
 
     Zone and person instances have a monitored point and are evaluated the
     same way. Unknown covers state mode (no monitored point), unavailable
-    location, and a missing nearby count. Inside takes precedence over
-    nearby.
+    location, a missing nearby count, and an incomplete feed with no confirmed
+    containment. Inside takes precedence over nearby.
     """
     if data.instance_type not in (INSTANCE_TYPE_ZONE, INSTANCE_TYPE_PERSON):
         return DASHBOARD_STATE_UNKNOWN
@@ -45,6 +45,8 @@ def dashboard_state_value(data: CoordinatorData) -> str:
         return DASHBOARD_STATE_UNKNOWN
     if data.containing_incidents:
         return DASHBOARD_STATE_INSIDE
+    if not data.feed_complete:
+        return DASHBOARD_STATE_UNKNOWN
     if data.nearby_count > 0:
         return DASHBOARD_STATE_NEARBY
     return DASHBOARD_STATE_NONE
@@ -59,6 +61,7 @@ def dashboard_state_attributes(data: CoordinatorData) -> dict[str, str | int | b
         nearby_count = data.nearby_count
     return {
         "location_available": data.location_available,
+        "feed_complete": data.feed_complete,
         "inside_count": len(data.containing_incidents),
         "inside_official_warning_tier": inside_tier,
         "nearby_count": nearby_count,

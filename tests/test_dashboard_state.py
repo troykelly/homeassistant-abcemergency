@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from custom_components.abcemergency.const import (
@@ -221,3 +222,35 @@ class TestDashboardStateSensor:
         assert desc.translation_key == "warning_state"
         assert desc.value_fn(_zone(location_available=False)) == DASHBOARD_STATE_UNKNOWN
         assert desc.value_fn(_zone(nearby=[_incident("C", "Advice")])) == DASHBOARD_STATE_NEARBY
+
+
+class TestPartialFeedWarningState:
+    """An incomplete feed never publishes a clear none result (issue #226)."""
+
+    def test_partial_feed_with_no_alerts_is_unknown(self) -> None:
+        """A dropped incident means no clear result, so the state is unknown."""
+        data = replace(_zone(), feed_complete=False)
+        assert dashboard_state_value(data) == DASHBOARD_STATE_UNKNOWN
+
+    def test_partial_feed_keeps_location_available(self) -> None:
+        """Unknown from a partial feed does not claim the location is unavailable."""
+        data = CoordinatorData(
+            instance_type=INSTANCE_TYPE_ZONE,
+            nearby_count=0,
+            location_available=True,
+            feed_complete=False,
+        )
+        attrs = dashboard_state_attributes(data)
+        assert attrs["location_available"] is True
+        assert attrs["feed_complete"] is False
+
+    def test_partial_feed_with_inside_incident_still_reports_inside(self) -> None:
+        """A confirmed containing incident is still inside even on a partial feed."""
+        data = CoordinatorData(
+            instance_type=INSTANCE_TYPE_ZONE,
+            nearby_count=1,
+            location_available=True,
+            containing_incidents=[_incident("A", "Emergency Warning")],
+            feed_complete=False,
+        )
+        assert dashboard_state_value(data) == DASHBOARD_STATE_INSIDE

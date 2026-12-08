@@ -94,9 +94,12 @@ Exactly one tile is shown at a time.
      conditions on the `nearby_official_warning_tier` attribute the same
      way as steps 5–8.
    - State `none` → Tile name "No active warning", icon colour green.
-   - State `unknown` → Tile name "Location unavailable", icon colour grey.
-     Never label this tile "safe" or "clear" — it means the integration could
-     not determine a warning state, not that no warning exists.
+   - State `unknown` → Tile name "Warning not confirmed", icon colour grey.
+     Never label this tile "safe" or "clear". `unknown` means no clear result
+     is possible. It does not mean the location is unavailable: the location
+     can be known while the feed is incomplete (`feed_complete` is `false`).
+     Check the `location_available` attribute to see whether the location is
+     unavailable.
 10. Reorder the four top-level conditional cards as a **Vertical stack**
     (select all four, **Add card → Vertical stack**, or drag them into one)
     so the view holds a single compact slot instead of four spread-out
@@ -222,7 +225,7 @@ views:
             card:
               type: tile
               entity: sensor.abc_emergency_treehouse_warning_state
-              name: Location unavailable
+              name: Warning not confirmed
               icon: mdi:help-circle-outline
               color: grey
 ```
@@ -255,8 +258,9 @@ for a pulsing strip above the tile stack:
 
 Text accompanies every state and every tier in this walkthrough — the name
 field is always visible — so the view never relies on colour or pulsing
-alone, and `unknown` is always labelled as unavailable, never as "safe" or
-"clear".
+alone, and `unknown` is labelled as "not confirmed", never as "safe" or
+"clear". Only a `location_available` of `false` means the location is
+unavailable.
 
 ---
 

@@ -6291,3 +6291,59 @@ class TestRadiusAwareStateFetch:
 
         fetched = {c.args[0] for c in mock_client.async_get_emergencies_by_state.call_args_list}
         assert fetched == {"nsw"}
+
+
+class TestFeedCompleteFlag:
+    """Coordinator marks partial zone feeds incomplete (issue #226)."""
+
+    async def test_unparsed_emergency_marks_feed_incomplete(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        sample_api_response: dict,
+    ) -> None:
+        """An emergency that cannot be located marks the zone feed incomplete."""
+        bad = {
+            **sample_api_response["emergencies"][0],
+            "id": "AUREMER-no-location",
+            "geometry": {"type": "LineString", "coordinates": [[150.0, -33.0]]},
+        }
+        nsw_feature = {"id": "AUREMER-no-location", "properties": {"state": "nsw"}}
+        response = {
+            **sample_api_response,
+            "emergencies": [*sample_api_response["emergencies"], bad],
+            "features": [*sample_api_response["features"], nsw_feature],
+        }
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=response)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        data = await coordinator._async_update_data()
+        assert data.feed_complete is False
+        assert data.location_available is True
+
+    async def test_complete_zone_feed_is_marked_complete(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        sample_api_response: dict,
+    ) -> None:
+        """A zone feed with every emergency parsed stays complete."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=sample_api_response)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        data = await coordinator._async_update_data()
+        assert data.feed_complete is True

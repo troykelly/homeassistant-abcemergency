@@ -746,6 +746,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         all_incidents: list[EmergencyIncident] = []
         feature_metadata = self._feature_alert_metadata(features or [])
+        unparsed_count = 0
 
         for emergency in emergencies:
             matched = feature_metadata.get(emergency.get("id", ""), _EMPTY_FEATURE_METADATA)
@@ -764,6 +765,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
             if incident:
                 all_incidents.append(incident)
+            else:
+                unparsed_count += 1
 
         # CRITICAL: Check containment for ALL incidents BEFORE radius filtering
         # This is required because a polygon's centroid may be far away but the
@@ -832,6 +835,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             location_available=True,
             current_latitude=latitude,
             current_longitude=longitude,
+            feed_complete=unparsed_count == 0,
             containing_incidents=containment_data["containing_incidents"],
             inside_polygon=containment_data["inside_polygon"],
             inside_emergency_warning=containment_data["inside_emergency_warning"],

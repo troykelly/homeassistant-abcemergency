@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **`warning_state` reports `unknown` for an incomplete feed** - When an ABC emergency cannot be located, zone and person `warning_state` no longer report `none` from partial counts. A confirmed containing incident still reports `inside`, `location_available` stays `true`, and `feed_complete` is published as an attribute (#226, refs #148)
+
 - **Cross-state incident filtering** - Fixed issue where state-configured instances received incidents from neighboring states (#117)
   - The ABC Emergency API returns incidents from nearby states when querying a specific state
   - Added client-side filtering using the `features` array to ensure only incidents from the configured state are included

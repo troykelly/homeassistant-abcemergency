@@ -137,7 +137,8 @@
           "minor": "Information",
           "moderate": "Advice",
           "severe": "Watch and Act",
-          "extreme": "Emergency Warning"
+          "extreme": "Emergency Warning",
+          "unknown": "Unknown"
         }
       },
       "highest_official_warning_tier": {

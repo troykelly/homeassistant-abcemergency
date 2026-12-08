@@ -23,6 +23,7 @@ EXPECTED_OPTIONS: list[str] = [
     AlertLevel.ADVICE,
     AlertLevel.WATCH_AND_ACT,
     AlertLevel.EMERGENCY,
+    "unknown",
 ]
 
 EXPECTED_LABELS: dict[str, str] = {
@@ -31,6 +32,7 @@ EXPECTED_LABELS: dict[str, str] = {
     AlertLevel.ADVICE: "Advice",
     AlertLevel.WATCH_AND_ACT: "Watch and Act",
     AlertLevel.EMERGENCY: "Emergency Warning",
+    "unknown": "Unknown",
 }
 
 
@@ -57,6 +59,12 @@ def test_every_supported_value_is_a_declared_option() -> None:
     ):
         assert desc.value_fn(CoordinatorData(highest_alert_level=level)) in EXPECTED_OPTIONS
     assert desc.value_fn(CoordinatorData(highest_alert_level="")) == "none"
+
+
+def test_unknown_upstream_level_is_not_reported_as_no_alert() -> None:
+    """A non-empty unrecognised level reads as unknown, never as No alert."""
+    desc = _description()
+    assert desc.value_fn(CoordinatorData(highest_alert_level="catastrophic")) == "unknown"
 
 
 def test_english_translations_label_every_option() -> None:

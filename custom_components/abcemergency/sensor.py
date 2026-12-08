@@ -264,6 +264,14 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
     ABCEmergencySensorEntityDescription(
         key="highest_alert_level",
         translation_key="highest_alert_level",
+        device_class=SensorDeviceClass.ENUM,
+        options=[
+            "none",
+            AlertLevel.INFORMATION,
+            AlertLevel.ADVICE,
+            AlertLevel.WATCH_AND_ACT,
+            AlertLevel.EMERGENCY,
+        ],
         value_fn=lambda data: data.highest_alert_level or "none",
     ),
     ABCEmergencySensorEntityDescription(

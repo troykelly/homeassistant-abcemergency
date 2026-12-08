@@ -43,7 +43,7 @@ def test_location_selection_discloses_openstreetmap() -> None:
 def test_location_selection_warns_about_postcode_and_duplicate_names() -> None:
     """Results lack a postcode; duplicate suburb names must be checked on the map."""
     section = _location_selection_section()
-    assert "not the postcode" in section
+    assert "never the postcode" in section
     assert "Richmond" in section
     assert "may not pinpoint your home" in section
     assert "Check the pin on the map" in section

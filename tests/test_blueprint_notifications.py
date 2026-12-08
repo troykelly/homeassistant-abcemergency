@@ -81,7 +81,11 @@ def _capture_device_notify(node: Any) -> Any:
         if node.get("domain") == "mobile_app" and node.get("type") == "notify":
             return {
                 "action": "test.notify",
-                "data": {"title": node.get("title", ""), "message": node["message"]},
+                "data": {
+                    "title": node.get("title", ""),
+                    "message": node["message"],
+                    **node.get("data", {}),
+                },
             }
         return {key: _capture_device_notify(value) for key, value in node.items()}
     return node
@@ -424,6 +428,11 @@ def _with_instructions(record: dict[str, Any], instructions: str) -> dict[str, A
     return copied
 
 
+def _warning_url(record: dict[str, Any]) -> str:
+    """Match the normalized official warning link exposed by the integration."""
+    return f"https://www.abc.net.au{record['to']}"
+
+
 async def _setup_containment(hass: HomeAssistant, entry: MockConfigEntry) -> list[ServiceCall]:
     calls = async_mock_service(hass, "test", "notify")
     config = _automation_from_blueprint(
@@ -451,6 +460,24 @@ async def _containment_message(
     return _messages(calls), calls
 
 
+def _assert_critical_notification(calls: list[ServiceCall], warning: dict[str, Any]) -> None:
+    """Assert the recorded mobile payload links to the source warning with critical settings."""
+    assert len(calls) == 1
+    data = calls[0].data
+    assert data["actions"] == [
+        {
+            "action": "URI",
+            "title": "Open official ABC warning",
+            "uri": _warning_url(warning),
+        }
+    ]
+    assert data["priority"] == "critical"
+    assert data["ttl"] == 0
+    assert data["channel"] == "alarm_stream"
+    assert data["push"]["sound"]["critical"] == 1
+    assert data["push"]["sound"]["volume"] == 1.0
+
+
 async def test_containment_evacuate_source_is_relayed_verbatim(
     hass: HomeAssistant, zone_entry: MockConfigEntry
 ) -> None:
@@ -464,6 +491,7 @@ async def test_containment_evacuate_source_is_relayed_verbatim(
     assert "Blue Mountains fire" in message
     assert "AUREMER-RED" in message
     assert "Evacuate now via the northern route." in message
+    _assert_critical_notification(calls, red)
 
 
 async def test_containment_shelter_source_is_relayed_without_evacuation(
@@ -477,6 +505,7 @@ async def test_containment_shelter_source_is_relayed_without_evacuation(
     _, message = messages[0]
     assert "Shelter indoors. Keep doors and windows closed." in message
     assert "evacuate" not in message.lower()
+    _assert_critical_notification(calls, red)
 
 
 async def test_containment_missing_instructions_directs_to_official_warning(
@@ -492,3 +521,4 @@ async def test_containment_missing_instructions_directs_to_official_warning(
     assert "Check the official ABC Emergency warning for protective actions." in message
     assert "evacuate" not in message.lower()
     assert "shelter" not in message.lower()
+    _assert_critical_notification(calls, CONTAINING_RED)

@@ -18,6 +18,7 @@ from homeassistant.util import slugify
 
 from .const import DOMAIN, GeoJSONMultiPolygon, GeoJSONPolygon
 from .coordinator import ABCEmergencyCoordinator
+from .entity import entity_source_for_entry
 from .models import CoordinatorData, EmergencyIncident
 
 if TYPE_CHECKING:
@@ -29,16 +30,18 @@ _LOGGER = logging.getLogger(__name__)
 def _get_instance_source(entry: ConfigEntry) -> str:
     """Generate an instance-based source identifier for geo-location filtering.
 
-    Uses the config entry title directly (e.g., "ABC Emergency (Your Zone)")
-    as the source for map card filtering.
+    Uses the entry's frozen entity-identity source (e.g., "ABC Emergency (Your Zone)")
+    as the source for map card filtering. This stays fixed even after
+    Reconfigure (#143) replaces the entry's live title, so existing markers
+    and automations that reference them are unaffected.
 
     Args:
         entry: The config entry for this integration instance.
 
     Returns:
-        The entry title as the source string, or a default if no title.
+        The frozen entity-identity source string, or a default if none.
     """
-    return entry.title or "ABC Emergency"
+    return entity_source_for_entry(entry)
 
 
 def _marker_incidents(data: CoordinatorData) -> list[EmergencyIncident]:

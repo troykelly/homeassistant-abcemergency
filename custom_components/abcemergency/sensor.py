@@ -38,7 +38,7 @@ from .dashboard_state import (
     dashboard_state_unknown_attributes,
     dashboard_state_value,
 )
-from .entity import ABCEmergencyEntity
+from .entity import ABCEmergencyEntity, entity_source_for_entry
 from .models import CoordinatorData, EmergencyIncident
 from .warning_levels import format_warning_age, warning_status_label
 
@@ -366,7 +366,7 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         super().__init__(coordinator, config_entry)
         self.entity_description = description
         self._attr_unique_id = f"{config_entry.entry_id}_{description.key}"
-        self._instance_source = config_entry.title or "ABC Emergency"
+        self._instance_source = entity_source_for_entry(config_entry)
 
     def _get_geo_location_entity_id(self, incident_id: str) -> str:
         """Generate geo_location entity ID for a given incident.

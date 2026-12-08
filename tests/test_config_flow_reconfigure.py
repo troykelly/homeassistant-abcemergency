@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency.const import (
@@ -206,6 +207,103 @@ class TestReconfigureZone:
         assert updated.data[CONF_LONGITUDE] == 144.9631
         # Radii are preserved, not reset.
         assert updated.data[CONF_RADIUS_BUSHFIRE] == 50
+        # Replacing the zone name must update its derived unique_id too
+        # (review finding BLOCKING 1), since the name did not change here
+        # the unique_id stays the same.
+        assert updated.unique_id == "abc_emergency_zone_home"
+
+    async def test_renaming_zone_updates_unique_id(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """Renaming a zone must update its derived unique_id (review BLOCKING 1)."""
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            version=3,
+            data={
+                CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE,
+                CONF_ZONE_NAME: "Home",
+                CONF_LATITUDE: -33.8688,
+                CONF_LONGITUDE: 151.2093,
+            },
+            unique_id="abc_emergency_zone_home",
+        )
+        entry.add_to_hass(hass)
+        original_entry_id = entry.entry_id
+
+        result = await entry.start_reconfigure_flow(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_ZONE_NAME: "Holiday House",
+                "location": {"latitude": -37.8136, "longitude": 144.9631},
+            },
+        )
+
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "reconfigure_successful"
+
+        updated = hass.config_entries.async_get_entry(original_entry_id)
+        assert updated is not None
+        assert updated.data[CONF_ZONE_NAME] == "Holiday House"
+        assert updated.unique_id == "abc_emergency_zone_holiday_house"
+
+    async def test_duplicate_zone_name_does_not_change_entry(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """Renaming a zone to a name another entry already owns aborts cleanly.
+
+        Review finding BLOCKING 1: without a duplicate check, a zone could
+        take another entry's zone name/unique_id and the entry would change
+        anyway. This must abort with ``already_configured`` and leave the
+        entry being reconfigured untouched.
+        """
+        other = MockConfigEntry(
+            domain=DOMAIN,
+            version=3,
+            data={
+                CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE,
+                CONF_ZONE_NAME: "Holiday House",
+                CONF_LATITUDE: -37.8136,
+                CONF_LONGITUDE: 144.9631,
+            },
+            unique_id="abc_emergency_zone_holiday_house",
+        )
+        other.add_to_hass(hass)
+
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            version=3,
+            data={
+                CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE,
+                CONF_ZONE_NAME: "Home",
+                CONF_LATITUDE: -33.8688,
+                CONF_LONGITUDE: 151.2093,
+            },
+            unique_id="abc_emergency_zone_home",
+        )
+        entry.add_to_hass(hass)
+
+        result = await entry.start_reconfigure_flow(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_ZONE_NAME: "Holiday House",
+                "location": {"latitude": -33.8688, "longitude": 151.2093},
+            },
+        )
+
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "already_configured"
+
+        unchanged = hass.config_entries.async_get_entry(entry.entry_id)
+        assert unchanged is not None
+        assert unchanged.data[CONF_ZONE_NAME] == "Home", (
+            "entry must be unchanged on duplicate target"
+        )
+        assert unchanged.data[CONF_LATITUDE] == -33.8688
+        assert unchanged.unique_id == "abc_emergency_zone_home"
 
     async def test_rejects_unsupported_location_without_changing_entry(
         self,
@@ -333,3 +431,190 @@ class TestReconfigurePerson:
         unchanged = hass.config_entries.async_get_entry(entry.entry_id)
         assert unchanged is not None
         assert unchanged.data[CONF_PERSON_ENTITY_ID] == "person.john"
+
+
+class TestReconfigurePreservesEntityIdentity:
+    """Review finding BLOCKING 2: renaming an entry via Reconfigure must not
+    rename its existing geo_location/sensor/binary_sensor entities.
+
+    config_flow.py updates the entry *title* on a successful reconfigure
+    (state, zone and person all do this), and before the fix,
+    geo_location.py (and sensor.py/binary_sensor.py) derived their
+    unique_id/entity_id prefix from that live title. These tests assert the
+    actual entity_id in the state machine/registry before and after
+    reconfiguring, not just a helper function's return value, since that is
+    what an automation actually references.
+    """
+
+    async def test_zone_rename_does_not_change_sensor_entity_id(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """Renaming a zone must not rename its sensor entity (review BLOCKING 2)."""
+        from pytest_homeassistant_custom_component.common import MockConfigEntry as MCE
+
+        from custom_components.abcemergency.const import (
+            CONF_RADIUS_EARTHQUAKE,
+            CONF_RADIUS_FIRE,
+            CONF_RADIUS_FLOOD,
+            CONF_RADIUS_HEAT,
+            CONF_RADIUS_OTHER,
+            CONF_RADIUS_STORM,
+            DEFAULT_RADIUS_BUSHFIRE,
+            DEFAULT_RADIUS_EARTHQUAKE,
+            DEFAULT_RADIUS_FIRE,
+            DEFAULT_RADIUS_FLOOD,
+            DEFAULT_RADIUS_HEAT,
+            DEFAULT_RADIUS_OTHER,
+            DEFAULT_RADIUS_STORM,
+        )
+
+        entry = MCE(
+            domain=DOMAIN,
+            version=3,
+            data={
+                CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE,
+                CONF_ZONE_NAME: "Home",
+                CONF_LATITUDE: -33.8688,
+                CONF_LONGITUDE: 151.2093,
+                CONF_RADIUS_BUSHFIRE: DEFAULT_RADIUS_BUSHFIRE,
+                CONF_RADIUS_EARTHQUAKE: DEFAULT_RADIUS_EARTHQUAKE,
+                CONF_RADIUS_STORM: DEFAULT_RADIUS_STORM,
+                CONF_RADIUS_FLOOD: DEFAULT_RADIUS_FLOOD,
+                CONF_RADIUS_FIRE: DEFAULT_RADIUS_FIRE,
+                CONF_RADIUS_HEAT: DEFAULT_RADIUS_HEAT,
+                CONF_RADIUS_OTHER: DEFAULT_RADIUS_OTHER,
+            },
+            unique_id="abc_emergency_zone_home",
+        )
+        entry.add_to_hass(hass)
+
+        api_response_empty = {
+            "emergencies": [],
+            "features": [],
+            "mapBound": None,
+            "stateName": "nsw",
+            "incidentsNumber": 0,
+            "stateCount": 0,
+        }
+
+        with patch("custom_components.abcemergency.ABCEmergencyClient") as mock_client_class:
+            mock_client = mock_client_class.return_value
+            mock_client.async_get_emergencies_by_state = AsyncMock(return_value=api_response_empty)
+
+            await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+
+        # Sensor entity_id and unique_id before reconfigure.
+        ent_reg = er.async_get(hass)
+        total_entity_id_before = "sensor.abc_emergency_home_total_incidents"
+        state_before = hass.states.get(total_entity_id_before)
+        assert state_before is not None, "sensor entity must exist before reconfigure"
+        registry_entry_before = ent_reg.async_get(total_entity_id_before)
+        assert registry_entry_before is not None
+        unique_id_before = registry_entry_before.unique_id
+
+        # Reconfigure: rename the zone (title changes to "ABC Emergency (Treehouse)").
+        with patch("custom_components.abcemergency.ABCEmergencyClient") as mock_client_class:
+            mock_client = mock_client_class.return_value
+            mock_client.async_get_emergencies_by_state = AsyncMock(return_value=api_response_empty)
+
+            result = await entry.start_reconfigure_flow(hass)
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"],
+                {
+                    CONF_ZONE_NAME: "Treehouse",
+                    "location": {"latitude": -33.8688, "longitude": 151.2093},
+                },
+            )
+            assert result["type"] is FlowResultType.ABORT
+            assert result["reason"] == "reconfigure_successful"
+            await hass.async_block_till_done()
+
+        # The title did change (sanity check this test exercises the rename).
+        updated_entry = hass.config_entries.async_get_entry(entry.entry_id)
+        assert updated_entry is not None
+        assert updated_entry.title == "ABC Emergency (Treehouse)"
+        assert updated_entry.data[CONF_ZONE_NAME] == "Treehouse"
+
+        # The entity's identity (entity_id + unique_id) must be unchanged
+        # even though the entry title changed (review BLOCKING 2).
+        state_after = hass.states.get(total_entity_id_before)
+        assert state_after is not None, "sensor entity_id must survive a Reconfigure title change"
+        registry_entry_after = ent_reg.async_get(total_entity_id_before)
+        assert registry_entry_after is not None
+        assert registry_entry_after.unique_id == unique_id_before
+
+    async def test_pre_existing_entry_without_entity_source_keeps_identity(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """An entry created before #143 added CONF_ENTITY_SOURCE still keeps
+        its entity identity across Reconfigure: the field is frozen from the
+        current title on first setup after upgrade (backward-compatible
+        path, review BLOCKING 2).
+        """
+        from pytest_homeassistant_custom_component.common import MockConfigEntry as MCE
+
+        from custom_components.abcemergency.const import CONF_ENTITY_SOURCE
+
+        entry = MCE(
+            domain=DOMAIN,
+            version=3,
+            data={
+                CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE,
+                CONF_ZONE_NAME: "Home",
+                CONF_LATITUDE: -33.8688,
+                CONF_LONGITUDE: 151.2093,
+            },
+            unique_id="abc_emergency_zone_home",
+            title="ABC Emergency (Home)",
+        )
+        entry.add_to_hass(hass)
+        assert CONF_ENTITY_SOURCE not in entry.data, "fixture must simulate a pre-upgrade entry"
+
+        api_response_empty = {
+            "emergencies": [],
+            "features": [],
+            "mapBound": None,
+            "stateName": "nsw",
+            "incidentsNumber": 0,
+            "stateCount": 0,
+        }
+
+        with patch("custom_components.abcemergency.ABCEmergencyClient") as mock_client_class:
+            mock_client = mock_client_class.return_value
+            mock_client.async_get_emergencies_by_state = AsyncMock(return_value=api_response_empty)
+
+            await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+
+        migrated_entry = hass.config_entries.async_get_entry(entry.entry_id)
+        assert migrated_entry is not None
+        assert migrated_entry.data[CONF_ENTITY_SOURCE] == "ABC Emergency (Home)"
+
+        total_entity_id = "sensor.abc_emergency_home_total_incidents"
+        assert hass.states.get(total_entity_id) is not None
+
+        with patch("custom_components.abcemergency.ABCEmergencyClient") as mock_client_class:
+            mock_client = mock_client_class.return_value
+            mock_client.async_get_emergencies_by_state = AsyncMock(return_value=api_response_empty)
+
+            result = await entry.start_reconfigure_flow(hass)
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"],
+                {
+                    CONF_ZONE_NAME: "Treehouse",
+                    "location": {"latitude": -33.8688, "longitude": 151.2093},
+                },
+            )
+            assert result["type"] is FlowResultType.ABORT
+            assert result["reason"] == "reconfigure_successful"
+            await hass.async_block_till_done()
+
+        updated_entry = hass.config_entries.async_get_entry(entry.entry_id)
+        assert updated_entry is not None
+        assert updated_entry.title == "ABC Emergency (Treehouse)"
+
+        # Identity frozen at the pre-upgrade title survives the rename.
+        assert hass.states.get(total_entity_id) is not None

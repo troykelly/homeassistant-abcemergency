@@ -45,6 +45,7 @@ from homeassistant.util import slugify
 
 from .api import ABCEmergencyClient
 from .const import (
+    CONF_ENTITY_SOURCE,
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
     CONF_PERSON_NAME,
@@ -162,8 +163,10 @@ class ABCEmergencyConfigFlow(ConfigFlow, domain=DOMAIN):
             if not errors:
                 self._data[CONF_STATE] = state
                 state_name = STATE_NAMES.get(state, state.upper())
+                title = f"ABC Emergency ({state_name})"
+                self._data[CONF_ENTITY_SOURCE] = title
                 return self.async_create_entry(
-                    title=f"ABC Emergency ({state_name})",
+                    title=title,
                     data=self._data,
                 )
 
@@ -274,8 +277,10 @@ class ABCEmergencyConfigFlow(ConfigFlow, domain=DOMAIN):
             self._data[CONF_RADIUS_OTHER] = user_input.get(CONF_RADIUS_OTHER, DEFAULT_RADIUS_OTHER)
 
             zone_name = self._data.get(CONF_ZONE_NAME, "Zone")
+            title = f"ABC Emergency ({zone_name})"
+            self._data[CONF_ENTITY_SOURCE] = title
             return self.async_create_entry(
-                title=f"ABC Emergency ({zone_name})",
+                title=title,
                 data=self._data,
             )
 
@@ -384,8 +389,10 @@ class ABCEmergencyConfigFlow(ConfigFlow, domain=DOMAIN):
             self._data[CONF_RADIUS_OTHER] = user_input.get(CONF_RADIUS_OTHER, DEFAULT_RADIUS_OTHER)
 
             person_name = self._data.get(CONF_PERSON_NAME, "Person")
+            title = f"ABC Emergency ({person_name})"
+            self._data[CONF_ENTITY_SOURCE] = title
             return self.async_create_entry(
-                title=f"ABC Emergency ({person_name})",
+                title=title,
                 data=self._data,
             )
 
@@ -539,9 +546,17 @@ class ABCEmergencyConfigFlow(ConfigFlow, domain=DOMAIN):
             ):
                 errors["base"] = "unsupported_location"
             else:
+                # A zone's unique_id is derived from its name (see
+                # async_step_zone_name), so renaming it to another entry's
+                # zone name must abort instead of silently taking over that
+                # entry's identity (review finding, BLOCKING 1).
+                unique_id = f"abc_emergency_zone_{slugify(zone_name)}"
+                self._abort_if_unique_id_mismatch_allows_self(unique_id, reconfigure_entry)
+
                 return self.async_update_reload_and_abort(
                     reconfigure_entry,
                     title=f"ABC Emergency ({zone_name})",
+                    unique_id=unique_id,
                     data_updates={
                         CONF_ZONE_NAME: zone_name,
                         CONF_LATITUDE: latitude,

@@ -371,8 +371,8 @@ async def test_untiered_extreme_claims_no_tier_and_preserves_hazard(
     assert record.official_warning_tier is None
     assert record.hazard_severity == "extreme"
     assert record.event_type == "Storm"
-    # Legacy aggregate does not claim a red tier.
-    assert data.highest_alert_level == ""
+    # Legacy aggregate does not claim a red tier, and is not a genuine no-alert.
+    assert data.highest_alert_level == "unknown"
 
 
 async def test_official_tier_outranks_closer_untiered_extreme(

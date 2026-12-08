@@ -738,6 +738,25 @@ class TestCoordinatorUpdatePersonMode:
             await coordinator._async_update_data()
 
 
+def _alert_incident(alert_level: str) -> EmergencyIncident:
+    """Build a minimal incident with the given compatibility alert level."""
+    from custom_components.abcemergency.models import Coordinate
+
+    return EmergencyIncident(
+        id=f"AUR-{alert_level or 'blank'}",
+        headline="Test",
+        alert_level=alert_level,
+        alert_text="",
+        event_type="Bushfire",
+        event_icon="fire",
+        status=None,
+        size=None,
+        source="Test",
+        location=Coordinate(latitude=-33.8688, longitude=151.2093),
+        updated=datetime.now(UTC),
+    )
+
+
 class TestAlertLevelAggregation:
     """Test alert level aggregation."""
 
@@ -5898,3 +5917,30 @@ class TestLastSuccessfulFeedCheck:
         mock_client.async_get_emergencies_by_state.assert_not_called()
         assert data.location_available is False
         assert data.last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
+
+
+class TestUnknownAlertLevelAggregation:
+    """Unknown upstream levels must not look like a genuinely empty feed (issue #149)."""
+
+    def test_all_unknown_levels_aggregate_to_unknown(self) -> None:
+        """Non-empty incidents with only unknown levels aggregate to unknown."""
+        coordinator = object.__new__(ABCEmergencyCoordinator)
+        incidents = [
+            _alert_incident(alert_level=""),
+            _alert_incident(alert_level="mystery"),
+        ]
+        assert coordinator._get_highest_alert_level(incidents) == AlertLevel.UNKNOWN
+
+    def test_known_level_beats_unknown(self) -> None:
+        """A known level still wins over unknown levels."""
+        coordinator = object.__new__(ABCEmergencyCoordinator)
+        incidents = [
+            _alert_incident(alert_level="mystery"),
+            _alert_incident(alert_level=AlertLevel.ADVICE),
+        ]
+        assert coordinator._get_highest_alert_level(incidents) == AlertLevel.ADVICE
+
+    def test_genuinely_empty_feed_stays_empty_string(self) -> None:
+        """A successful feed with no incidents keeps the empty aggregate (none)."""
+        coordinator = object.__new__(ABCEmergencyCoordinator)
+        assert coordinator._get_highest_alert_level([]) == ""

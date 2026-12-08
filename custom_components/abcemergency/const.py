@@ -136,6 +136,8 @@ class AlertLevel:
     WATCH_AND_ACT: Final = "severe"
     ADVICE: Final = "moderate"
     INFORMATION: Final = "minor"
+    # Non-empty feed whose upstream levels are all unrecognised (issue #149).
+    UNKNOWN: Final = "unknown"
 
 
 # Literal types for API response values

@@ -23,6 +23,7 @@ EXPECTED_OPTIONS: list[str] = [
     AlertLevel.ADVICE,
     AlertLevel.WATCH_AND_ACT,
     AlertLevel.EMERGENCY,
+    AlertLevel.UNKNOWN,
 ]
 
 EXPECTED_LABELS: dict[str, str] = {
@@ -31,6 +32,7 @@ EXPECTED_LABELS: dict[str, str] = {
     AlertLevel.ADVICE: "Advice",
     AlertLevel.WATCH_AND_ACT: "Watch and Act",
     AlertLevel.EMERGENCY: "Emergency Warning",
+    AlertLevel.UNKNOWN: "Unknown",
 }
 
 
@@ -65,3 +67,39 @@ def test_english_translations_label_every_option() -> None:
         payload = json.loads((COMPONENT_DIR / name).read_text(encoding="utf-8"))
         states = payload["entity"]["sensor"]["highest_alert_level"]["state"]
         assert states == EXPECTED_LABELS, name
+
+
+def test_unknown_upstream_level_is_unknown_not_none() -> None:
+    """A non-empty feed whose levels are all unknown must not report No alert."""
+    desc = _description()
+    assert (
+        desc.value_fn(CoordinatorData(highest_alert_level=AlertLevel.UNKNOWN)) == AlertLevel.UNKNOWN
+    )
+    assert desc.value_fn(CoordinatorData(highest_alert_level="")) == "none"
+
+
+def test_unknown_is_a_declared_option_and_labelled() -> None:
+    """The unknown state is a declared enum option with an English label."""
+    desc = _description()
+    assert AlertLevel.UNKNOWN in (desc.options or [])
+    for name in ("strings.json", "translations/en.json"):
+        payload = json.loads((COMPONENT_DIR / name).read_text(encoding="utf-8"))
+        states = payload["entity"]["sensor"]["highest_alert_level"]["state"]
+        assert states["unknown"] == "Unknown", name
+
+
+def test_unavailable_location_keeps_sensor_unavailable() -> None:
+    """A lost monitored location makes the sensor unavailable, not none or unknown."""
+    from dataclasses import replace
+    from unittest.mock import MagicMock
+
+    from custom_components.abcemergency.sensor import ABCEmergencySensor
+
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator.data = replace(CoordinatorData(highest_alert_level=""), location_available=False)
+    entry = MagicMock()
+    entry.entry_id = "entry"
+    entry.data = {}
+    sensor = ABCEmergencySensor(coordinator, entry, _description())
+    assert sensor.available is False

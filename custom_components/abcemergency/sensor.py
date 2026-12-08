@@ -271,6 +271,7 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
             AlertLevel.ADVICE,
             AlertLevel.WATCH_AND_ACT,
             AlertLevel.EMERGENCY,
+            AlertLevel.UNKNOWN,
         ],
         value_fn=lambda data: data.highest_alert_level or "none",
     ),

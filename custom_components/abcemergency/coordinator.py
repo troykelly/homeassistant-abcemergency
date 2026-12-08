@@ -1190,7 +1190,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             incidents: List of emergency incidents.
 
         Returns:
-            The highest alert level string, or empty string if no incidents.
+            The highest alert level string; empty string when there are no
+            incidents, or "unknown" when incidents exist but none has a known level.
         """
         if not incidents:
             return ""
@@ -1205,6 +1206,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 highest_priority = priority
                 highest_level = level
 
+        # A non-empty feed with no recognised level is unknown, not a genuine
+        # no-alert: the sensor must not report "none" for it (issue #149).
+        if not highest_level:
+            return AlertLevel.UNKNOWN
         return highest_level
 
     def _get_highest_official_warning_tier(

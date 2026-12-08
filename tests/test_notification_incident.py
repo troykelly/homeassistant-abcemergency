@@ -275,6 +275,38 @@ async def test_nearby_winner_is_never_described_as_containing(
     assert record.contains_point is False
 
 
+async def test_selected_notification_incident_carries_validated_warning_url(
+    hass: HomeAssistant, zone_entry: MockConfigEntry
+) -> None:
+    """The selected record exposes the same validated warning_url as the incident.
+
+    The notification_incident is the record used for the actionable Emergency
+    Warning/Watch and Act/Advice notifications (issue #140); it must carry the
+    exact ABC warning link, not just the generic nearest_incident record.
+    """
+    red = _emergency(
+        "AUREMER-RED", "Fire near home", "Bushfire", "extreme", "Emergency", HOME_LAT + 0.01
+    )
+    data = await _select(hass, zone_entry, red)
+    record = data.notification_incident
+    assert record is not None
+    assert record.warning_url == "https://www.abc.net.au/emergency/warning/AUREMER-RED"
+
+
+async def test_selected_notification_incident_warning_url_is_none_when_unsafe(
+    hass: HomeAssistant, zone_entry: MockConfigEntry
+) -> None:
+    """An unsafe/undefined source path yields warning_url=None, never a link."""
+    red = _emergency(
+        "AUREMER-BAD", "Fire near home", "Bushfire", "extreme", "Emergency", HOME_LAT + 0.01
+    )
+    red["to"] = "/undefined"
+    data = await _select(hass, zone_entry, red)
+    record = data.notification_incident
+    assert record is not None
+    assert record.warning_url is None
+
+
 async def test_far_non_containing_incident_is_not_a_candidate(
     hass: HomeAssistant, zone_entry: MockConfigEntry
 ) -> None:
@@ -535,6 +567,7 @@ def test_nearest_sensor_legacy_attributes_unchanged_and_record_additive(
         distance_km=12.345,
         event_type="Flood",
         hazard_severity="severe",
+        warning_url="https://www.abc.net.au/emergency/warning/AUREMER-X",
     )
     before = _get_nearest_incident_attrs(mock_coordinator_data)
     assert set(before) == LEGACY_NEAREST_KEYS | {"notification_incident"}
@@ -554,6 +587,7 @@ def test_nearest_sensor_legacy_attributes_unchanged_and_record_additive(
         "distance_km": 12.3,
         "event_type": "Flood",
         "hazard_severity": "severe",
+        "warning_url": "https://www.abc.net.au/emergency/warning/AUREMER-X",
     }
 
 
@@ -569,6 +603,7 @@ def test_record_distance_is_nullable() -> None:
             distance_km=None,
             event_type="Flood",
             hazard_severity="extreme",
+            warning_url=None,
         ),
     )
     from custom_components.abcemergency.sensor import _notification_incident_attr
@@ -581,6 +616,7 @@ def test_record_distance_is_nullable() -> None:
         "distance_km": None,
         "event_type": "Flood",
         "hazard_severity": "extreme",
+        "warning_url": None,
     }
     assert _notification_incident_attr(CoordinatorData()) is None
 

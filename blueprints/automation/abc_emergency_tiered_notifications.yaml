@@ -87,6 +87,13 @@ variables:
     ({{ incident.get('event_type') or 'Incident' }}).
     {% if incident.get('contains_point') %}Warning area includes your location.{% endif %}
     {% if incident.get('distance_km') is not none %}{{ incident.get('distance_km') }} km away.{% else %}Distance unknown.{% endif %}
+  # The selected record's own warning_url is already validated (only
+  # canonical /emergency/warning/<id> paths on www.abc.net.au; see
+  # official_warning_url, issue #140). A missing or unsafe value is None
+  # here, so the action is omitted entirely rather than guessing a link.
+  warning_url: "{{ incident.get('warning_url') }}"
+  warning_action: >-
+    {{ [{'action': 'URI', 'title': 'Open ABC warning', 'uri': warning_url}] if warning_url else [] }}
 
 condition:
   # The record must still carry the tier that triggered this run.
@@ -104,6 +111,7 @@ action:
             title: "EMERGENCY WARNING"
             message: "ACT IMMEDIATELY! {{ summary }}"
             data:
+              actions: "{{ warning_action }}"
               priority: critical
               ttl: 0
               channel: alarm_stream
@@ -117,6 +125,7 @@ action:
             title: "WATCH AND ACT"
             message: "Take action now! {{ summary }}"
             data:
+              actions: "{{ warning_action }}"
               priority: high
               ttl: 0
               channel: alerts
@@ -129,3 +138,5 @@ action:
             type: notify
             title: "Emergency Advice"
             message: "{{ summary }}"
+            data:
+              actions: "{{ warning_action }}"

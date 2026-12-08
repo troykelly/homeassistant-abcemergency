@@ -158,6 +158,18 @@ def test_stale_status_is_last_known_with_unknown_validity() -> None:
         ("https://evil.example/emergency/warning/AUREMER-4", None),
         ("https://www.abc.net.au.evil.example/emergency/warning/AUREMER-5", None),
         ("//evil.example/emergency/warning/AUREMER-6", None),
+        ("/undefined", None),
+        ("https://www.abc.net.au/news/warning/1", None),
+        ("https://www.abc.net.au:443/emergency/warning/1", None),
+        ("https://user@www.abc.net.au/emergency/warning/1", None),
+        ("https://www.abc.net.au\\@evil.example/emergency/warning/1", None),
+        ("/emergency/../news/warning/1", None),
+        ("/emergency/%2e%2e/news/warning/1", None),
+        ("/emergency/%252e%252e/news/warning/1", None),
+        ("/emergency/%2f%2fevil.example/warning/1", None),
+        ("/emergency/\\evil.example/warning/1", None),
+        ("/emergency/warning/1\nX-Header: injected", None),
+        ("/emergency/warning/1#fragment", None),
     ],
 )
 def test_official_warning_url_accepts_only_official_links(

@@ -127,15 +127,48 @@ def warning_status_label(freshness: str) -> str:
     return "unknown"
 
 
-def official_warning_url(path: str | None) -> str | None:
-    """Return an absolute ABC warning link, or None for empty or unsafe values."""
-    if not path:
+_WARNING_KIND_PREFIX = "/emergency/warning/"
+_WARNING_SEGMENT_RE = re.compile(r"[A-Za-z0-9._~-]+")
+_UNSAFE_CHAR_RE = re.compile(r"[\x00-\x20\x7f\\]")
+_ABSOLUTE_PREFIX = f"{_OFFICIAL_HOST}{_WARNING_KIND_PREFIX}"
+
+
+def _canonical_warning_path(path: str) -> str | None:
+    """Return the decoded canonical ``/emergency/warning/<id>`` path, or None."""
+    if _UNSAFE_CHAR_RE.search(path) or "?" in path or "#" in path:
         return None
-    if path.startswith("/emergency/"):
-        return f"{_OFFICIAL_HOST}{path}"
-    if path.startswith(f"{_OFFICIAL_HOST}/"):
-        return path
-    return None
+    # Canonical links carry no percent escapes, so any escape is non-canonical.
+    # This also rejects an encoded kind segment such as %77arning.
+    if "%" in path or not path.startswith(_WARNING_KIND_PREFIX):
+        return None
+    warning_id = path[len(_WARNING_KIND_PREFIX) :]
+    if warning_id in {"", ".", ".."} or warning_id.casefold() == "undefined":
+        return None
+    if _WARNING_SEGMENT_RE.fullmatch(warning_id) is None:
+        return None
+    return f"{_WARNING_KIND_PREFIX}{warning_id}"
+
+
+def official_warning_url(path: str | None) -> str | None:
+    """Return an absolute ABC warning link, or None for empty or unsafe values.
+
+    Accepts only the exact ``/emergency/warning/<id>`` relative path or the
+    matching absolute https://www.abc.net.au link. Userinfo, ports, lookalike
+    hosts, dot segments, percent escapes, backslashes, whitespace, controls,
+    and non-string values are rejected (issue #140).
+    """
+    if not isinstance(path, str) or not path:
+        return None
+    if path.startswith(_ABSOLUTE_PREFIX):
+        relative = path[len(_OFFICIAL_HOST) :]
+    elif path.startswith(_WARNING_KIND_PREFIX):
+        relative = path
+    else:
+        return None
+    canonical = _canonical_warning_path(relative)
+    if canonical is None:
+        return None
+    return f"{_OFFICIAL_HOST}{canonical}"
 
 
 # Letters/digits only: the feed's ``region`` slug (e.g. "sydney", "northandwest")

@@ -79,10 +79,14 @@ def _capture_device_notify(node: Any) -> Any:
         return [_capture_device_notify(item) for item in node]
     if isinstance(node, dict):
         if node.get("domain") == "mobile_app" and node.get("type") == "notify":
-            return {
-                "action": "test.notify",
-                "data": {"title": node.get("title", ""), "message": node["message"]},
+            notify_data: dict[str, Any] = {
+                "title": node.get("title", ""),
+                "message": node["message"],
             }
+            nested = node.get("data")
+            if isinstance(nested, dict) and "actions" in nested:
+                notify_data["actions"] = nested["actions"]
+            return {"action": "test.notify", "data": notify_data}
         return {key: _capture_device_notify(value) for key, value in node.items()}
     return node
 
@@ -209,6 +213,10 @@ def _messages(calls: list[ServiceCall]) -> list[tuple[str, str]]:
     return [(c.data["title"], " ".join(c.data["message"].split())) for c in calls]
 
 
+def _actions(call: ServiceCall) -> list[dict[str, str]]:
+    return list(call.data.get("actions") or [])
+
+
 # ------------------------------- tiered ------------------------------------
 
 
@@ -229,6 +237,57 @@ async def test_tiered_red_names_emergency_not_nearest_minor(
     assert "Flash flooding Chatswood" in message
     assert _km(FLOOD_LAT) in message
     assert "Minor grass fire" not in message
+
+
+async def test_tiered_notification_opens_exact_warning_for_two_different_incidents(
+    hass: HomeAssistant, zone_entry: MockConfigEntry
+) -> None:
+    """Each alert's action opens that incident's own validated ABC warning page.
+
+    Issue #140 acceptance: generate two alerts and verify each opens its own
+    ABC detail page, built from the feed's ``to`` path, not a shared or
+    synthesized URL.
+    """
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_tiered(hass, zone_entry, None)
+        await feed.poll(_response(WATCH_FIRE))
+        await feed.poll(_response(WATCH_FIRE, EXTREME_FLOOD))
+
+    assert len(calls) == 2, calls
+    watch_actions = _actions(calls[0])
+    red_actions = _actions(calls[1])
+    assert watch_actions == [
+        {
+            "action": "URI",
+            "title": "Open ABC warning",
+            "uri": "https://www.abc.net.au/emergency/warning/AUREMER-WATCH",
+        }
+    ]
+    assert red_actions == [
+        {
+            "action": "URI",
+            "title": "Open ABC warning",
+            "uri": "https://www.abc.net.au/emergency/warning/AUREMER-FLOOD",
+        }
+    ]
+    assert watch_actions[0]["uri"] != red_actions[0]["uri"]
+
+
+async def test_tiered_notification_omits_action_for_missing_or_unsafe_link(
+    hass: HomeAssistant, zone_entry: MockConfigEntry
+) -> None:
+    """A missing or unsafe warning link omits the action; it never suppresses the alert."""
+    no_link = dict(WATCH_FIRE)
+    no_link["to"] = "/undefined"
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_tiered(hass, zone_entry, None)
+        await feed.poll(_response(no_link))
+
+    assert len(calls) == 1, calls
+    assert _actions(calls[0]) == []
+    assert "Watch and Act Lane Cove" in calls[0].data["message"]
 
 
 @pytest.mark.parametrize("mode", MODES)

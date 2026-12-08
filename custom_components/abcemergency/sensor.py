@@ -290,6 +290,9 @@ def _highest_alert_level_value(data: CoordinatorData) -> str:
         AlertLevel.WATCH_AND_ACT: 2,
         AlertLevel.EMERGENCY: 3,
     }
+    # A person without a location cannot prove any cached tier is still current.
+    if not data.location_available:
+        return "unknown"
     known_levels = [
         level
         for level in (data.highest_alert_level, data.highest_containing_alert_level)

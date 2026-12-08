@@ -326,7 +326,7 @@ entity_ids:
 | Attribute | Type | Description |
 |-----------|------|-------------|
 | `headline` | string | Brief description of the incident |
-| `alert_level` | string | Warning level (Emergency, Watch and Act, Advice) |
+| `alert_level` | string | Warning level (`extreme`, `severe`, `moderate`, `minor`) |
 | `event_type` | string | Type of incident (Bushfire, Flood, Storm, etc.) |
 | `direction` | string | Compass direction to the incident (N, NE, E, etc.) |
 | `notification_incident` | object or null | The one incident to describe in a notification (see below). `null` when nothing qualifies or the location is unknown |
@@ -346,7 +346,7 @@ The legacy attributes above always describe the **nearest** incident of any seve
 **Example attributes:**
 ```yaml
 headline: "Milsons Gully"
-alert_level: "Emergency"
+alert_level: "extreme"
 event_type: "Bushfire"
 direction: "NW"
 notification_incident:

@@ -1237,7 +1237,7 @@ All events include the following data fields:
 | `headline` | string | Incident headline/title |
 | `event_type` | string | Type: `"Bushfire"`, `"Flood"`, `"Storm"`, etc. |
 | `event_icon` | string | Icon identifier for the incident type |
-| `alert_level` | string | `"Emergency Warning"`, `"Watch and Act"`, `"Advice"`, or `"Information"` |
+| `alert_level` | string | `"extreme"`, `"severe"`, `"moderate"`, or `"minor"` |
 | `alert_text` | string | Alert level display text |
 | `hazard_severity` | string \| null | Raw hazard severity (e.g. `"extreme"`). May be set while no AWS tier is confirmed; not an all-clear |
 | `latitude` | float | Incident latitude |

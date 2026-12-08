@@ -181,6 +181,23 @@ def test_documented_machine_values_match_enum_options() -> None:
     assert "    default:\n      - service: light.turn_off" not in blueprint
 
 
+def test_alert_level_docs_use_machine_values_not_display_text() -> None:
+    """Documented alert_level fields show machine values, never display labels."""
+    docs = Path(__file__).parents[1] / "docs"
+    automations = (docs / "automations.md").read_text(encoding="utf-8")
+    entities = (docs / "entities.md").read_text(encoding="utf-8")
+    assert (
+        '| `alert_level` | string | `"extreme"`, `"severe"`, `"moderate"`, or `"minor"` |'
+        in automations
+    )
+    assert (
+        "| `alert_level` | string | Warning level (`extreme`, `severe`, `moderate`, `minor`) |"
+        in entities
+    )
+    assert 'alert_level: "Emergency"' not in entities
+    assert 'alert_level: "extreme"' in entities
+
+
 def test_english_translations_label_every_option() -> None:
     """strings.json and en.json give a human label for every enum state."""
     for name in ("strings.json", "translations/en.json"):
@@ -444,6 +461,46 @@ async def test_person_outside_supported_states_stays_unknown_after_unknown(
         second = await coordinator._async_update_data()
     assert _description().value_fn(second) == "unknown"
     assert second.feed_incomplete
+
+
+@pytest.mark.parametrize(
+    "known_level",
+    [AlertLevel.INFORMATION, AlertLevel.ADVICE, AlertLevel.WATCH_AND_ACT, AlertLevel.EMERGENCY],
+)
+async def test_person_losing_location_never_keeps_cached_known_tier(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_state: MockConfigEntry,
+    known_level: str,
+) -> None:
+    """A person who loses GPS must not keep a cached tier as the live enum state.
+
+    A real person refresh first reads a known tier. The next refresh has no
+    location, so the cached tier is no longer a current lower bound and the
+    enum must read unknown, never the stale tier.
+    """
+    hass.states.async_set("person.test", "home", {"latitude": -33.87, "longitude": 151.2})
+    mock_client.async_get_emergencies_by_state = AsyncMock(
+        return_value=_state_response(known_level, f"AUREMER-person-{known_level}")
+    )
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        mock_client,
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_PERSON,
+        person_entity_id="person.test",
+    )
+    with patch(
+        "custom_components.abcemergency.coordinator.get_states_for_radius",
+        return_value=["nsw"],
+    ):
+        first = await coordinator._async_update_data()
+        coordinator.async_set_updated_data(first)
+        assert _description().value_fn(first) != "unknown"
+        hass.states.async_set("person.test", "unknown", {})
+        second = await coordinator._async_update_data()
+    assert second.location_available is False
+    assert _description().value_fn(second) == "unknown"
 
 
 async def test_minor_and_unclassified_incidents_do_not_report_no_alert(

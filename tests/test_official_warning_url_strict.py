@@ -78,7 +78,6 @@ def test_rejects_non_string_values(value: object) -> None:
             f"{_HOST}/emergency/warning/AUREMER-1",
             f"{_HOST}/emergency/warning/AUREMER-1",
         ),
-        ("/emergency/warning/AUREMER%2D1", f"{_HOST}/emergency/warning/AUREMER-1"),
     ],
 )
 def test_accepts_canonical_warning_paths(path: str, expected: str) -> None:
@@ -125,4 +124,17 @@ def test_rejects_invalid_segment_shapes(path: str) -> None:
 )
 def test_rejects_encoded_prefix_and_placeholder_id(path: str) -> None:
     """The literal warning prefix must not be decoded; the undefined id is never a link."""
+    assert official_warning_url(path) is None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/emergency/warning/AUREMER%2D1",  # encoded dash is non-canonical
+        "/emergency/warning/AUREMER%2d1",  # lowercase encoded dash
+        "/emergency/warning/AUREMER-%31",  # encoded digit
+    ],
+)
+def test_rejects_any_percent_escape_in_canonical_path(path: str) -> None:
+    """Canonical links carry no percent escapes; any escape is non-canonical."""
     assert official_warning_url(path) is None

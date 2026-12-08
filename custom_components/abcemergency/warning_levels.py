@@ -130,11 +130,9 @@ def warning_status_label(freshness: str) -> str:
 _WARNING_PATH_PREFIX = "/emergency/"
 _WARNING_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
 _UNSAFE_CHAR_RE = re.compile(r"[\x00-\x20\x7f\\]")
-_PERCENT_ESCAPE_RE = re.compile(r"%([0-9A-Fa-f]{2})")
 _ABSOLUTE_PREFIX = f"{_OFFICIAL_HOST}{_WARNING_PATH_PREFIX}"
 
 
-_UNRESERVED_CHAR_RE = re.compile(r"^[A-Za-z0-9._~-]$")
 _WARNING_KIND_PREFIX = "/emergency/warning/"
 
 
@@ -142,18 +140,11 @@ def _canonical_warning_path(path: str) -> str | None:
     """Return the decoded canonical ``/emergency/warning/<id>`` path, or None."""
     if _UNSAFE_CHAR_RE.search(path) or "?" in path or "#" in path:
         return None
-    # Every % must start a valid escape, and each escape must decode to an
-    # unreserved character. This rejects %2F, %5C, %00 and malformed escapes.
-    if re.search(r"%(?![0-9A-Fa-f]{2})", path):
+    # Canonical links carry no percent escapes, so any escape is non-canonical.
+    # This also rejects an encoded kind segment such as %77arning.
+    if "%" in path or not path.startswith(_WARNING_KIND_PREFIX):
         return None
-    for match in _PERCENT_ESCAPE_RE.finditer(path):
-        if _UNRESERVED_CHAR_RE.fullmatch(chr(int(match.group(1), 16))) is None:
-            return None
-    # The literal kind segment is checked before decoding, so %77arning is rejected.
-    if not path.startswith(_WARNING_KIND_PREFIX):
-        return None
-    decoded = _PERCENT_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), path)
-    warning_id = decoded[len(_WARNING_KIND_PREFIX) :]
+    warning_id = path[len(_WARNING_KIND_PREFIX) :]
     if warning_id in {"", ".", ".."} or warning_id.casefold() == "undefined":
         return None
     if _WARNING_SEGMENT_RE.fullmatch(warning_id) is None:

@@ -30,6 +30,7 @@ from custom_components.abcemergency.const import (
     INSTANCE_TYPE_ZONE,
 )
 from custom_components.abcemergency.helpers import calculate_distance
+from custom_components.abcemergency.warning_levels import official_warning_url
 
 from .test_notification_incident import _RADII, HOME_LAT, HOME_LON, _emergency, _response
 
@@ -430,7 +431,9 @@ def _with_instructions(record: dict[str, Any], instructions: str) -> dict[str, A
 
 def _warning_url(record: dict[str, Any]) -> str:
     """Match the normalized official warning link exposed by the integration."""
-    return f"https://www.abc.net.au{record['to']}"
+    warning_url = official_warning_url(record["to"])
+    assert warning_url is not None
+    return warning_url
 
 
 async def _setup_containment(hass: HomeAssistant, entry: MockConfigEntry) -> list[ServiceCall]:

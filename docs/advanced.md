@@ -775,7 +775,7 @@ cards:
         {% for entity_id in entity_ids %}
         {% set incident = states[entity_id.split('.')[0]][entity_id.split('.')[1]] %}
         ## {{ incident.attributes.get('headline') or 'No incident name reported' }}
-        **Issued by:** {{ incident.attributes.get('source') or 'Issuing authority not reported' }}
+        **Issued by:** {{ incident.attributes.get('agency') or 'Issuing authority not reported' }}
         **Official tier:** {{ incident.attributes.get('alert_text') or 'Not stated by source' }}
         **Source updated:** {{ incident.attributes.get('warning_age_text') or 'Source age unavailable' }}
         **Data status:** {{ incident.attributes.get('warning_status') or 'Not reported' }}

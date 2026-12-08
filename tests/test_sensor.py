@@ -141,6 +141,43 @@ class TestGetNearestIncidentAttrs:
         assert result["event_type"] == "Bushfire"
         assert result["direction"] == "S"
 
+    def test_exposes_area_description_summary_and_source_when_present(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """Affected area, summary and source expose on the nearest-incident sensor (#141)."""
+        data = dataclasses.replace(
+            mock_coordinator_data,
+            nearest_incident=dataclasses.replace(
+                mock_coordinator_data.nearest_incident,
+                area_description="North East Pastoral",
+                summary="The Bureau of Meteorology has issued a Severe heatwave warning.",
+                source_name="Bureau of Meteorology",
+                source_url="http://www.bom.gov.au/",
+            ),
+        )
+
+        result = _get_nearest_incident_attrs(data)
+
+        assert result["area_description"] == "North East Pastoral"
+        assert result["summary"] == (
+            "The Bureau of Meteorology has issued a Severe heatwave warning."
+        )
+        assert result["source_name"] == "Bureau of Meteorology"
+        assert result["source_url"] == "http://www.bom.gov.au/"
+
+    def test_omits_detail_fields_when_missing(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """Missing optional detail fields are omitted, not shown blank (#141)."""
+        result = _get_nearest_incident_attrs(mock_coordinator_data)
+
+        assert "area_description" not in result
+        assert "summary" not in result
+        assert "source_name" not in result
+        assert "source_url" not in result
+
 
 class TestGetIncidentsListAttrs:
     """Test the _get_incidents_list_attrs helper function."""

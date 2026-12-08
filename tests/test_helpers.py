@@ -300,6 +300,30 @@ class TestSanitizePlainText:
         """A value made only of tags has nothing left to show."""
         assert sanitize_plain_text("<br/><hr>") is None
 
+    def test_decodes_entity_encoded_tags_before_stripping(self) -> None:
+        """An HTML-entity-encoded tag is decoded, then its tag is still removed.
+
+        Stripping tags before decoding entities would leave the decoded
+        ``<b>``/``</b>`` markup as literal text in the output (issue #141
+        review finding).
+        """
+        result = sanitize_plain_text("&lt;b&gt;Evacuate&lt;/b&gt;")
+        assert result == "Evacuate"
+        assert "<" not in result
+        assert ">" not in result
+
+    def test_decodes_entity_encoded_script_tag_leaves_no_script_text(self) -> None:
+        """An entity-encoded script tag never reaches the output as literal markup."""
+        result = sanitize_plain_text("&lt;script&gt;alert(1)&lt;/script&gt;")
+        assert result is not None
+        assert "<script" not in result
+        assert "</script" not in result
+
+    def test_plain_tag_is_still_removed(self) -> None:
+        """A literal (non-encoded) tag continues to be stripped."""
+        result = sanitize_plain_text("<b>Evacuate</b>")
+        assert result == "Evacuate"
+
 
 class TestSanitizeWebUrl:
     """Test sanitize_web_url for attributed source links (#141)."""

@@ -46,9 +46,16 @@ def sanitize_plain_text(value: str | None) -> str | None:
     """Return a trimmed, HTML-free, single-line version of a source text field.
 
     Source free-text fields (area description, summary) are rendered as plain
-    text attributes. This strips any HTML markup, unescapes HTML entities,
-    collapses whitespace runs into single spaces, and returns None for an
-    empty or missing value so callers can hide the field entirely (issue #141).
+    text attributes. This unescapes HTML entities first, then strips any HTML
+    markup (including markup that was only revealed by decoding entities,
+    such as ``&lt;b&gt;``), collapses whitespace runs into single spaces, and
+    returns None for an empty or missing value so callers can hide the field
+    entirely (issue #141).
+
+    Entities must be decoded before tags are stripped: decoding after
+    stripping would leave an entity-encoded tag (for example
+    ``&lt;b&gt;Evacuate&lt;/b&gt;``) as literal ``<b>Evacuate</b>`` markup in
+    the output.
 
     Args:
         value: Raw text field from the feed, or None.
@@ -58,9 +65,9 @@ def sanitize_plain_text(value: str | None) -> str | None:
     """
     if not value:
         return None
-    without_tags = _HTML_TAG_RE.sub(" ", value)
-    unescaped = html.unescape(without_tags)
-    collapsed = _WHITESPACE_RE.sub(" ", unescaped).strip()
+    unescaped = html.unescape(value)
+    without_tags = _HTML_TAG_RE.sub(" ", unescaped)
+    collapsed = _WHITESPACE_RE.sub(" ", without_tags).strip()
     return collapsed or None
 
 

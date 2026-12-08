@@ -1275,3 +1275,50 @@ The visual automation editor offers these choices for one ABC Emergency entry:
 Each option takes a config entry and an optional hazard (`event_type`).
 
 Decision: the minimum Home Assistant Core is the repository floor 2024.12.0 (set by #133), because the floor is already the supported minimum. Where that Core lacks the class-based trigger and condition API, the module does not import, nothing is registered, and the blueprints remain the fallback.
+
+---
+
+## Stale Feed Detection (#144)
+
+`sensor.*_last_successful_feed_check` is the UTC time of the last ABC
+response this instance processed successfully. It is **not** an incident's
+own `updated` time: a long-running warning's `updated` time can stay
+unchanged for hours while checks keep succeeding, and a snapshot with no
+active warning has no incident `updated` time at all. Use the feed-check
+sensor, not `nearest_incident`, to detect that polling itself has stalled
+(for example the ABC API is unreachable or returning errors).
+
+The sensor is `unknown` before the first successful check. An automation
+built on `as_timestamp()` must treat `unknown`/`unavailable` as "not yet
+stale", never as overdue.
+
+```yaml
+automation:
+  - id: abc_emergency_stale_feed_alert
+    alias: "ABC Emergency - Stale Feed Check"
+    description: "Warn when the ABC feed has not been checked successfully in a while"
+    trigger:
+      # True once the last successful feed check is more than 30 minutes old.
+      # 'unknown' (no success yet) must never be read as stale.
+      - platform: template
+        value_template: >-
+          {{ states('sensor.abc_emergency_home_last_successful_feed_check') not in ['unknown', 'unavailable']
+             and (as_timestamp(now()) - as_timestamp(states('sensor.abc_emergency_home_last_successful_feed_check'))) > 1800 }}
+      # A failed poll makes this sensor unavailable, so the template above
+      # cannot read a value. Stay unavailable for 30 minutes to catch that.
+      - platform: state
+        entity_id: sensor.abc_emergency_home_last_successful_feed_check
+        to: "unavailable"
+        for: "00:30:00"
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: "ABC Emergency Feed Check Stale"
+          message: >
+            The ABC Emergency feed check (sensor.abc_emergency_home_last_successful_feed_check)
+            has not succeeded in over 30 minutes. This is independent of any
+            incident's own update time: a quiet period with no active
+            incident looks the same here as an outage, so check the
+            integration logs. Last successful check:
+            {{ states('sensor.abc_emergency_home_last_successful_feed_check') }}
+```

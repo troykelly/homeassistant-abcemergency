@@ -114,6 +114,12 @@ def test_flagged_unclassified_or_incomplete_data_reports_unknown() -> None:
         )
         == "unknown"
     )
+    assert (
+        desc.value_fn(
+            CoordinatorData(highest_alert_level=AlertLevel.INFORMATION, alert_unclassified=True)
+        )
+        == "unknown"
+    )
 
 
 def test_highest_alert_level_uses_maximum_nearby_or_containing_known_level() -> None:

@@ -279,7 +279,9 @@ def _highest_alert_level_value(data: CoordinatorData) -> str:
     """Return the highest known level while preserving uncertainty signals.
 
     Known levels are a lower bound when other incidents are unclassified or the
-    feed is incomplete. A containing incident with no known level must not be
+    feed is incomplete. When the best known level is only Information (minor) or
+    Advice, another unclassified incident could carry a higher warning, so the
+    result is unknown. A containing incident with no known level must not be
     mistaken for no alert.
     """
     priorities = {

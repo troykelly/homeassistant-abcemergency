@@ -17,6 +17,7 @@ from custom_components.abcemergency.binary_sensor import (
     CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS,
     ABCEmergencyBinarySensor,
     _get_emergency_attrs,
+    _get_location_emergency_attrs,
     async_setup_entry,
 )
 from custom_components.abcemergency.const import (
@@ -75,6 +76,37 @@ class TestBinarySensorDescriptions:
         """Test advice binary sensor description."""
         desc = next(d for d in BINARY_SENSOR_DESCRIPTIONS if d.key == "advice")
         assert desc.translation_key == "advice"
+
+
+class TestGetLocationEmergencyAttrs:
+    """Test nearby and containing warning attribute aggregation."""
+
+    def test_deduplicates_incidents_present_in_nearby_and_containing(self) -> None:
+        """An incident in both sources is represented once in the attributes."""
+        incident = MagicMock(
+            id="same-incident",
+            alert_level=AlertLevel.EMERGENCY,
+            distance_km=4.2,
+            headline="Contained bushfire",
+            direction="N",
+        )
+        distinct = MagicMock(
+            id="other-incident",
+            alert_level=AlertLevel.EMERGENCY,
+            distance_km=8.1,
+            headline="Nearby bushfire",
+            direction="NE",
+        )
+        data = CoordinatorData(
+            instance_type=INSTANCE_TYPE_ZONE,
+            incidents=[incident, distinct],
+            containing_incidents=[incident],
+        )
+
+        attrs = _get_location_emergency_attrs(data, AlertLevel.EMERGENCY)
+
+        assert attrs["count"] == 2
+        assert attrs["nearest_headline"] == "Contained bushfire"
 
 
 class TestGetEmergencyAttrs:

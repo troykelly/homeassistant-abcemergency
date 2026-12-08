@@ -5,8 +5,10 @@ ideal for automations and notifications.
 
 Binary sensors are created for all instance types (state, zone, person).
 For state instances, the sensors indicate if any alert is active in the state.
-For zone and person instances, active_alert is on when the monitored point is
-inside an incident polygon or an incident centroid is within configured radii.
+For zone instances, active_alert is on when the monitored point is inside an
+incident polygon or an incident centroid is within configured radii. For person
+instances, active_alert follows the configured radii only; warning-level sensors
+also account for polygon containment.
 """
 
 from __future__ import annotations
@@ -49,11 +51,12 @@ def _get_location_emergency_attrs(
     """Get warning attributes from nearby and containing incidents."""
     if isinstance(levels, str):
         levels = (levels,)
-    matching = [
-        incident
+    matching_by_id = {
+        incident.id: incident
         for incident in [*data.incidents, *data.containing_incidents]
         if incident.alert_level in levels
-    ]
+    }
+    matching = list(matching_by_id.values())
     if not matching:
         return {}
     nearest = min(

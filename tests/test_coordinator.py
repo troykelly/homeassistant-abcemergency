@@ -5980,6 +5980,44 @@ class TestIssue122OverlappingStateBoxes:
         ids = sorted(i.id for i in data.incidents)
         assert ids == ["AUREMER-nsw-122", "AUREMER-vic-122"]
 
+    async def test_zone_mode_kerang_returns_vic_incident_within_radius(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Kerang (VIC town inside NSW box): a VIC incident within radius is returned."""
+        lat, lon = -35.73, 143.92
+        vic_inc = self._emergency("AUREMER-vic-kerang", 143.93, -35.74)
+        responses = {
+            "nsw": self._response("nsw", [], []),
+            "vic": self._response(
+                "vic",
+                [vic_inc],
+                [_make_feature("AUREMER-vic-kerang", "vic")],
+            ),
+        }
+
+        async def fake_fetch(state: str) -> dict:
+            return responses[state]
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=lat,
+            longitude=lon,
+        )
+
+        data = await coordinator._async_update_data()
+
+        fetched = {c.args[0] for c in mock_client.async_get_emergencies_by_state.call_args_list}
+        assert fetched == {"nsw", "vic"}
+        assert [i.id for i in data.incidents] == ["AUREMER-vic-kerang"]
+
     async def test_person_mode_fetches_and_returns_both_overlapping_states(
         self,
         hass: HomeAssistant,

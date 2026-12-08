@@ -7,6 +7,7 @@ including distance, bearing, and compass direction conversions.
 from __future__ import annotations
 
 import html
+import itertools
 import math
 import re
 
@@ -204,16 +205,28 @@ STATE_BOUNDING_BOXES: dict[str, tuple[float, float, float, float]] = {
 
 
 # NSW/VIC boxes overlap far beyond the real border (inland NSW lies inside the VIC box).
-# A VIC box match is kept as a second state for an NSW point only inside this strip:
-# the southern border (south of -36.8) or the western Murray border (west of 141.5).
-# Points between them, such as Yass, Goulburn, Cooma, Jindabyne and Tumut, stay NSW-only.
-# This strip is an approximation (issue #122); over-fetching a border state is harmless
-# because the state filter (#117) and distance checks still apply.
-_NSW_VIC_BORDER_SOUTH_LAT = -36.8
-_NSW_VIC_BORDER_WEST_LON = 141.5
-# North-east Victoria (for example Corryong) lies inside the NSW box. Keep VIC for it.
-_NE_VIC_LAT_RANGE = (-37.0, -36.0)
-_NE_VIC_LON_MAX = 148.0
+# Policy (issue #122, bounding boxes only; no state polygons are available):
+# - Every point in the NSW and VIC boxes returns both states, so VIC incidents
+#   within a radius of a VIC town (for example Kerang, Swan Hill, Cohuna, Wodonga,
+#   Corryong) are fetched. Over-fetching a state is harmless: the state filter (#117)
+#   and the distance checks still apply.
+# - Inland NSW is the exception: a point more than _INLAND_NSW_MARGIN_DEG (about 111 km)
+#   north of the reference border returns NSW only (Yass, Goulburn, Tumut, Wagga).
+#   The margin exceeds the largest default radius (100 km) plus the border approximation
+#   error, so no VIC incident inside a configured radius is lost for those points.
+# The reference border is a polyline (lon, lat) along the Murray and the Snowy River.
+# It is an approximation, not a sourced polygon.
+_NSW_VIC_REFERENCE_BORDER: tuple[tuple[float, float], ...] = (
+    (141.00, -34.05),
+    (142.15, -34.20),
+    (143.55, -35.34),
+    (144.75, -36.13),
+    (146.90, -36.08),
+    (148.26, -36.46),
+    (149.13, -37.00),
+    (149.98, -37.50),
+)
+_INLAND_NSW_MARGIN_DEG = 1.0
 
 
 def _in_box(latitude: float, longitude: float, state_code: str) -> bool:
@@ -222,14 +235,36 @@ def _in_box(latitude: float, longitude: float, state_code: str) -> bool:
     return min_lat <= latitude <= max_lat and min_lon <= longitude <= max_lon
 
 
+def _reference_border_latitude(longitude: float) -> float:
+    """Return the reference NSW/VIC border latitude at a longitude.
+
+    Linear interpolation along _NSW_VIC_REFERENCE_BORDER. Callers pass only
+    longitudes inside the NSW/VIC box overlap, which the polyline covers.
+    """
+    lon_clamped = min(
+        max(longitude, _NSW_VIC_REFERENCE_BORDER[0][0]), _NSW_VIC_REFERENCE_BORDER[-1][0]
+    )
+    (lon0, lat0), (lon1, lat1) = next(
+        segment
+        for segment in itertools.pairwise(_NSW_VIC_REFERENCE_BORDER)
+        if lon_clamped <= segment[1][0]
+    )
+    return lat0 + (lat1 - lat0) * (lon_clamped - lon0) / (lon1 - lon0)
+
+
+def _is_inland_nsw(latitude: float, longitude: float) -> bool:
+    """Return True when a point lies inland NSW, well north of the NSW/VIC border."""
+    return latitude > _reference_border_latitude(longitude) + _INLAND_NSW_MARGIN_DEG
+
+
 def get_states_from_coordinates(latitude: float, longitude: float) -> list[str]:
     """Return the states a coordinate belongs to, with a constrained overlap policy.
 
     Precedence matches get_state_from_coordinates (issue #122): a point inside the
     ACT box returns ``["act"]`` only, because the ACT is enclosed by NSW and VIC boxes.
     Otherwise the first matching state in STATE_BOUNDING_BOXES order is the primary
-    state. A second matching state is added only for a NSW/VIC overlap inside the
-    border strip (see the _NSW_VIC_* and _NE_VIC_* constants).
+    state. A second matching state is added for a NSW/VIC overlap inside the
+    overlap is kept for every point except inland NSW (see _is_inland_nsw).
     Every other overlap keeps the primary state only.
 
     Args:
@@ -252,15 +287,7 @@ def get_states_from_coordinates(latitude: float, longitude: float) -> list[str]:
 
     primary = matches[0]
     result = [primary]
-    in_border_strip = (
-        latitude <= _NSW_VIC_BORDER_SOUTH_LAT
-        or longitude <= _NSW_VIC_BORDER_WEST_LON
-        or (
-            _NE_VIC_LAT_RANGE[0] <= latitude <= _NE_VIC_LAT_RANGE[1]
-            and longitude <= _NE_VIC_LON_MAX
-        )
-    )
-    if primary == "nsw" and "vic" in matches and in_border_strip:
+    if primary == "nsw" and "vic" in matches and not _is_inland_nsw(latitude, longitude):
         result.append("vic")
     return result
 

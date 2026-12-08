@@ -388,3 +388,58 @@ class TestGetStatesFromCoordinates:
         from custom_components.abcemergency.helpers import get_states_from_coordinates
 
         assert get_states_from_coordinates(51.5074, -0.1278) == []
+
+
+class TestGetStatesOverlapPolicy:
+    """Issue #122 review: overlapping boxes must not over-fetch enclosed or inland points."""
+
+    def test_canberra_returns_act_only(self) -> None:
+        """Canberra sits inside the ACT box, which is enclosed by NSW and VIC boxes."""
+        from custom_components.abcemergency.helpers import get_states_from_coordinates
+
+        assert get_states_from_coordinates(-35.28, 149.13) == ["act"]
+
+    def test_inland_nsw_towns_return_nsw_only(self) -> None:
+        """Inland NSW towns inside the VIC box must not fetch VIC."""
+        from custom_components.abcemergency.helpers import get_states_from_coordinates
+
+        towns = {
+            "Yass": (-34.85, 148.91),
+            "Goulburn": (-34.75, 149.72),
+            "Cooma": (-36.23, 149.13),
+            "Jindabyne": (-36.41, 148.63),
+            "Tumut": (-35.30, 148.22),
+        }
+        for name, (lat, lon) in towns.items():
+            assert get_states_from_coordinates(lat, lon) == ["nsw"], name
+
+    def test_rural_vic_point_still_returns_nsw_and_vic(self) -> None:
+        """The reported rural Victoria point keeps both overlapping states."""
+        from custom_components.abcemergency.helpers import get_states_from_coordinates
+
+        assert get_states_from_coordinates(-37.10359805304484, 144.11629199981692) == [
+            "nsw",
+            "vic",
+        ]
+
+    def test_north_east_victoria_town_keeps_vic(self) -> None:
+        """Corryong (north-east Victoria) stays in VIC despite the NSW exclusion corner."""
+        from custom_components.abcemergency.helpers import get_states_from_coordinates
+
+        assert "vic" in get_states_from_coordinates(-36.19, 147.89)
+
+
+class TestGetStatesLongitudeNormalisation:
+    """Issue #122 review: out-of-range longitudes normalise before the box match."""
+
+    def test_longitude_above_180_is_wrapped(self) -> None:
+        """Sydney longitude plus 360 still resolves to NSW."""
+        from custom_components.abcemergency.helpers import get_states_from_coordinates
+
+        assert get_states_from_coordinates(-33.8688, 151.2093 + 360) == ["nsw"]
+
+    def test_longitude_below_minus_180_is_wrapped(self) -> None:
+        """Sydney longitude minus 360 still resolves to NSW."""
+        from custom_components.abcemergency.helpers import get_states_from_coordinates
+
+        assert get_states_from_coordinates(-33.8688, 151.2093 - 360) == ["nsw"]

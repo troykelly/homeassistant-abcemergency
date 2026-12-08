@@ -6026,3 +6026,140 @@ class TestIssue122OverlappingStateBoxes:
         assert fetched == {"nsw", "vic"}
         ids = sorted(i.id for i in data.incidents)
         assert ids == ["AUREMER-nsw-122p", "AUREMER-vic-122p"]
+
+
+class TestIssue122PartialStateFailure:
+    """Issue #122 review: one failed state must not discard successful state data."""
+
+    @staticmethod
+    def _vic_only_response() -> dict:
+        emergency = TestIssue122OverlappingStateBoxes._emergency(
+            "AUREMER-vic-partial", 144.13, -37.11
+        )
+        return TestIssue122OverlappingStateBoxes._response(
+            "vic",
+            [emergency],
+            [_make_feature("AUREMER-vic-partial", "vic")],
+        )
+
+    async def test_zone_mode_keeps_successful_state_when_other_state_fails(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """NSW fails, VIC succeeds: VIC incidents are kept and the NSW failure is logged."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        vic_response = self._vic_only_response()
+
+        async def fake_fetch(state: str) -> dict:
+            if state == "nsw":
+                raise ABCEmergencyConnectionError("nsw down")
+            return vic_response
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=lat,
+            longitude=lon,
+        )
+
+        with caplog.at_level("WARNING"):
+            data = await coordinator._async_update_data()
+
+        assert [i.id for i in data.incidents] == ["AUREMER-vic-partial"]
+        assert "nsw" in caplog.text
+        assert "AUREMER-vic-partial" not in caplog.text
+
+    async def test_person_mode_keeps_successful_state_when_other_state_fails(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Person: VIC API error, NSW succeeds: NSW incidents are kept and VIC is logged."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        hass.states.async_set("person.john", "home", {"latitude": lat, "longitude": lon})
+        nsw_emergency = TestIssue122OverlappingStateBoxes._emergency(
+            "AUREMER-nsw-partial", 144.12, -37.10
+        )
+        nsw_response = TestIssue122OverlappingStateBoxes._response(
+            "nsw",
+            [nsw_emergency],
+            [_make_feature("AUREMER-nsw-partial", "nsw")],
+        )
+
+        async def fake_fetch(state: str) -> dict:
+            if state == "vic":
+                raise ABCEmergencyAPIError("vic api")
+            return nsw_response
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+
+        with caplog.at_level("WARNING"):
+            data = await coordinator._async_update_data()
+
+        assert [i.id for i in data.incidents] == ["AUREMER-nsw-partial"]
+        assert "vic" in caplog.text
+
+    async def test_zone_mode_raises_when_every_state_fails(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """All requested states fail: UpdateFailed is raised."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=ABCEmergencyConnectionError("down")
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.10359805304484,
+            longitude=144.11629199981692,
+        )
+
+        with pytest.raises(UpdateFailed, match="Connection error"):
+            await coordinator._async_update_data()
+
+
+class TestIssue122DedupeAcrossStates:
+    """Issue #122 review: an incident returned by two state fetches appears once."""
+
+    async def test_incident_returned_by_two_states_is_deduplicated(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Untagged responses keep all emergencies, so the shared ID repeats and is skipped."""
+        shared = TestIssue122OverlappingStateBoxes._emergency("AUREMER-shared", 144.12, -37.10)
+        untagged = TestIssue122OverlappingStateBoxes._response("nsw", [shared], [])
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=untagged)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.10359805304484,
+            longitude=144.11629199981692,
+        )
+
+        data = await coordinator._async_update_data()
+
+        assert mock_client.async_get_emergencies_by_state.await_count == 2
+        assert [i.id for i in data.incidents] == ["AUREMER-shared"]

@@ -543,18 +543,24 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     ) -> tuple[list[Emergency], list[Feature]]:
         """Fetch each state, keep only its own incidents, and dedupe by ID (Issue #122).
 
-        Raises UpdateFailed on the first connection or API error, as before.
+        A failed state is logged and skipped while other states still succeed, so
+        successful incidents are kept (issue #122 review). UpdateFailed is raised
+        only when every requested state fails.
+
+        Raises:
+            UpdateFailed: If every requested state fetch fails.
         """
         filtered_all: list[Emergency] = []
         features_all: list[Feature] = []
         seen_ids: set[str] = set()
+        failures: list[tuple[str, Exception]] = []
         for state in states:
             try:
                 response = await self._client.async_get_emergencies_by_state(state)
-            except ABCEmergencyConnectionError as err:
-                raise UpdateFailed(f"Connection error: {err}") from err
-            except ABCEmergencyAPIError as err:
-                raise UpdateFailed(f"API error: {err}") from err
+            except (ABCEmergencyConnectionError, ABCEmergencyAPIError) as err:
+                _LOGGER.warning("Failed to fetch emergencies for state %s: %s", state, err)
+                failures.append((state, err))
+                continue
 
             # Filter to incidents tagged with this state (Issue #117)
             features = response.get("features", [])
@@ -567,6 +573,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     continue
                 seen_ids.add(emergency_id)
                 filtered_all.append(emergency)
+
+        if failures and len(failures) == len(states):
+            _, first_err = failures[0]
+            if isinstance(first_err, ABCEmergencyConnectionError):
+                raise UpdateFailed(f"Connection error: {first_err}") from first_err
+            raise UpdateFailed(f"API error: {first_err}") from first_err
         return filtered_all, features_all
 
     async def _update_zone_mode(self) -> CoordinatorData:

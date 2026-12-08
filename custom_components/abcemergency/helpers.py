@@ -203,11 +203,34 @@ STATE_BOUNDING_BOXES: dict[str, tuple[float, float, float, float]] = {
 }
 
 
-def get_states_from_coordinates(latitude: float, longitude: float) -> list[str]:
-    """Return every Australian state/territory whose box contains a coordinate.
+# NSW/VIC boxes overlap far beyond the real border (inland NSW lies inside the VIC box).
+# A VIC box match is kept as a second state for an NSW point only inside this strip:
+# the southern border (south of -36.8) or the western Murray border (west of 141.5).
+# Points between them, such as Yass, Goulburn, Cooma, Jindabyne and Tumut, stay NSW-only.
+# This strip is an approximation (issue #122); over-fetching a border state is harmless
+# because the state filter (#117) and distance checks still apply.
+_NSW_VIC_BORDER_SOUTH_LAT = -36.8
+_NSW_VIC_BORDER_WEST_LON = 141.5
+# North-east Victoria (for example Corryong) lies inside the NSW box. Keep VIC for it.
+_NE_VIC_LAT_RANGE = (-37.0, -36.0)
+_NE_VIC_LON_MAX = 148.0
 
-    Bounding boxes overlap at state borders, so a point can match more than one
-    state (issue #122). Callers must fetch every returned state.
+
+def _in_box(latitude: float, longitude: float, state_code: str) -> bool:
+    """Return True when a coordinate lies inside a state's bounding box."""
+    min_lat, max_lat, min_lon, max_lon = STATE_BOUNDING_BOXES[state_code]
+    return min_lat <= latitude <= max_lat and min_lon <= longitude <= max_lon
+
+
+def get_states_from_coordinates(latitude: float, longitude: float) -> list[str]:
+    """Return the states a coordinate belongs to, with a constrained overlap policy.
+
+    Precedence matches get_state_from_coordinates (issue #122): a point inside the
+    ACT box returns ``["act"]`` only, because the ACT is enclosed by NSW and VIC boxes.
+    Otherwise the first matching state in STATE_BOUNDING_BOXES order is the primary
+    state. A second matching state is added only for a NSW/VIC overlap inside the
+    border strip (see the _NSW_VIC_* and _NE_VIC_* constants).
+    Every other overlap keeps the primary state only.
 
     Args:
         latitude: Latitude in degrees.
@@ -221,11 +244,25 @@ def get_states_from_coordinates(latitude: float, longitude: float) -> list[str]:
     while longitude < -180:
         longitude += 360
 
-    return [
-        state_code
-        for state_code, bbox in STATE_BOUNDING_BOXES.items()
-        if bbox[0] <= latitude <= bbox[1] and bbox[2] <= longitude <= bbox[3]
-    ]
+    matches = [code for code in STATE_BOUNDING_BOXES if _in_box(latitude, longitude, code)]
+    if not matches:
+        return []
+    if "act" in matches:
+        return ["act"]
+
+    primary = matches[0]
+    result = [primary]
+    in_border_strip = (
+        latitude <= _NSW_VIC_BORDER_SOUTH_LAT
+        or longitude <= _NSW_VIC_BORDER_WEST_LON
+        or (
+            _NE_VIC_LAT_RANGE[0] <= latitude <= _NE_VIC_LAT_RANGE[1]
+            and longitude <= _NE_VIC_LON_MAX
+        )
+    )
+    if primary == "nsw" and "vic" in matches and in_border_strip:
+        result.append("vic")
+    return result
 
 
 def get_state_from_coordinates(latitude: float, longitude: float) -> str | None:

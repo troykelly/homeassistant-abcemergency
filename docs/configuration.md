@@ -127,11 +127,11 @@ You can set the location by:
 3. **Manual coordinates** - Enter latitude (e.g., `-33.8688`) and longitude (e.g., `151.2093`).
 4. **Using Home Assistant zones** - If you have zones configured, copy a zone's latitude and longitude into the coordinate fields.
 
-> **Privacy:** Place search is part of Home Assistant, not ABC Emergency. Your browser sends your search text directly to OpenStreetMap, which may receive your IP address. Searches run only when you press Enter or select the search button. To avoid sending a search, use the map or enter coordinates.
+> **Privacy:** Place search is part of Home Assistant, not ABC Emergency. Your browser sends your search text directly to OpenStreetMap, which may receive your IP address. Searches run only when you press Enter or select the search button. To avoid sending a search, use the map or enter coordinates. Home Assistant shows this notice under the search box: "Searches are sent directly to OpenStreetMap, which may receive your IP address. See its privacy policy." ([OpenStreetMap Foundation privacy policy](https://wiki.osmfoundation.org/wiki/Privacy_Policy))
 
 > **Check the result:** Results show the place name and state but not the postcode. Many suburbs share a name, such as Richmond in New South Wales, Victoria and Queensland. Check the state before you choose a result. A search result may not pinpoint your home, even if you searched for an address. Check the pin on the map and move it or edit the coordinates if needed.
 
-> **Older Home Assistant versions:** Before 2026.12 there is no search box. Use the map or enter coordinates.
+> **Older Home Assistant versions:** Before 2026.12 there is no search box. Use the map or enter coordinates. Search first shipped in Home Assistant 2026.12.0, which uses frontend 20261125.4 ([frontend pull request 54351](https://github.com/home-assistant/frontend/pull/54351)).
 
 ### Per-Incident-Type Radius
 

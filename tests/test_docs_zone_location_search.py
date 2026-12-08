@@ -19,6 +19,18 @@ def test_location_selection_names_built_in_search_and_version() -> None:
     section = _location_selection_section()
     assert "**Searching for a place** (Home Assistant 2026.12 or later)" in section
     assert "Before 2026.12 there is no search box." in section
+    # HA 2026.12.0 pins home-assistant-frontend 20261125.4, the first release with search.
+    assert "frontend 20261125.4" in section
+
+
+def test_location_selection_quotes_home_assistant_disclosure() -> None:
+    """The privacy note cites the notice Home Assistant itself shows under the box."""
+    section = _location_selection_section()
+    assert (
+        "Searches are sent directly to OpenStreetMap, which may receive your IP "
+        "address. See its privacy policy." in section
+    )
+    assert "https://wiki.osmfoundation.org/wiki/Privacy_Policy" in section
 
 
 def test_location_selection_discloses_openstreetmap() -> None:

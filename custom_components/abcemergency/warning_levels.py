@@ -135,6 +135,7 @@ _ABSOLUTE_PREFIX = f"{_OFFICIAL_HOST}{_WARNING_PATH_PREFIX}"
 
 
 _UNRESERVED_CHAR_RE = re.compile(r"^[A-Za-z0-9._~-]$")
+_WARNING_KIND_PREFIX = "/emergency/warning/"
 
 
 def _canonical_warning_path(path: str) -> str | None:
@@ -148,15 +149,16 @@ def _canonical_warning_path(path: str) -> str | None:
     for match in _PERCENT_ESCAPE_RE.finditer(path):
         if _UNRESERVED_CHAR_RE.fullmatch(chr(int(match.group(1), 16))) is None:
             return None
+    # The literal kind segment is checked before decoding, so %77arning is rejected.
+    if not path.startswith(_WARNING_KIND_PREFIX):
+        return None
     decoded = _PERCENT_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), path)
-    segments = decoded[len(_WARNING_PATH_PREFIX) :].split("/")
-    if len(segments) != 2 or segments[0] != "warning":
+    warning_id = decoded[len(_WARNING_KIND_PREFIX) :]
+    if warning_id in {"", ".", ".."} or warning_id.casefold() == "undefined":
         return None
-    if any(segment in {"", ".", ".."} for segment in segments):
+    if _WARNING_SEGMENT_RE.fullmatch(warning_id) is None:
         return None
-    if _WARNING_SEGMENT_RE.fullmatch(segments[1]) is None:
-        return None
-    return f"{_WARNING_PATH_PREFIX}{segments[0]}/{segments[1]}"
+    return f"{_WARNING_KIND_PREFIX}{warning_id}"
 
 
 def official_warning_url(path: str | None) -> str | None:

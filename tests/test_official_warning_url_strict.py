@@ -112,3 +112,17 @@ def test_rejects_malformed_percent_escape_branch(path: str) -> None:
 def test_rejects_invalid_segment_shapes(path: str) -> None:
     """Empty, dot, extra, wrong-kind, and illegal segments are rejected."""
     assert official_warning_url(path) is None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/emergency/%77arning/AUREMER-1",  # encoded literal 'warning' segment
+        "/emergency/warning/undefined",  # placeholder id
+        "/emergency/warning/%75ndefined",  # encoded placeholder id
+        "/emergency/warning/UNDEFINED",  # case-variant placeholder id
+    ],
+)
+def test_rejects_encoded_prefix_and_placeholder_id(path: str) -> None:
+    """The literal warning prefix must not be decoded; the undefined id is never a link."""
+    assert official_warning_url(path) is None

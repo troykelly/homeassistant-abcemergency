@@ -23,9 +23,11 @@ template:
           {% set is_bushfire = state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') == 'Bushfire' %}
           {% set level = states('sensor.abc_emergency_home_highest_alert_level') %}
 
-          {% if level == 'Emergency' and is_bushfire and nearest < 20 %}
+          {% if level in ['unknown', 'unavailable'] %}
+             Unknown — check official warnings
+           {% elif level == 'extreme' and is_bushfire and nearest < 20 %}
             Extreme
-          {% elif level in ['Emergency', 'Watch and Act'] and is_bushfire and nearest < 50 %}
+          {% elif level in ['extreme', 'severe'] and is_bushfire and nearest < 50 %}
             Very High
           {% elif bushfires > 0 and nearest < 75 %}
             High

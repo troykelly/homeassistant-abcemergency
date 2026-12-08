@@ -136,21 +136,26 @@ incidents:
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_highest_alert_level` |
-| **State** | Alert level string |
+| **State** | Enum machine value: `none`, `minor`, `moderate`, `severe`, `extreme`, or `unknown` |
+| **Device class** | `enum` |
 | **State Class** | None |
 | **Unit** | None |
 
-**Description:** The highest active alert level in the monitored area.
+**Description:** The highest *confirmed explicit warning level* in the monitored area. The frontend translates the machine values for display; templates and automations must compare the machine values, not the displayed labels. The unique ID and established `none`/`minor`/`moderate`/`severe`/`extreme` values remain unchanged.
 
 **Possible states:**
-| State | Australian Warning System | Meaning |
-|-------|---------------------------|---------|
-| `Emergency` | Emergency Warning (Red) | Highest level - immediate danger |
-| `Watch and Act` | Watch and Act (Orange) | Heightened threat - prepare to act |
-| `Advice` | Advice (Yellow) | Incident occurring - stay informed |
-| `none` | No official tier | No Advice, Watch and Act or Emergency Warning tier is confirmed. This is not an all-clear: an untiered hazard can still be active, so check `highest_hazard_severity` (for example `extreme`) and `active_alert` |
+| Machine state | Displayed English label | Meaning |
+|--------------|-------------------------|---------|
+| `extreme` | Emergency Warning | Explicit Australian Warning System (AWS) Emergency Warning (red) |
+| `severe` | Watch and Act | Explicit AWS Watch and Act (orange) |
+| `moderate` | Advice | Explicit AWS Advice (yellow) |
+| `minor` | Information | Known incident without a confirmed AWS warning tier; not an AWS level |
+| `none` | No alert | Successful, complete empty snapshot in the monitored area; not an AWS level or unconditional safety guarantee. Check `highest_hazard_severity` for independent raw hazard data. |
+| `unknown` | Unknown | Incident with no recognized level, unknown upstream level, or incomplete feed without a known level. Check official warnings; never treat this as clear. |
 
-**Example state:** `Watch and Act`
+A failed complete feed (or no initial snapshot) makes the Home Assistant entity `unavailable`; this is **not** an enum option. A partial feed with an explicit recognized level retains that known level as a **lower bound**, not a guarantee that no higher warning exists elsewhere. A partial feed with no known level is `unknown`. Raw hazard severity never creates an AWS tier; check `highest_hazard_severity` and the issuing authority when source severity is `extreme` but no explicit tier exists. The illustrative Gate 1 colours are not guaranteed Home Assistant entity colours.
+
+**Example machine state:** `severe` (displayed in English as Watch and Act)
 
 ---
 

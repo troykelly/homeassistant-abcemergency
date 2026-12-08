@@ -25,6 +25,7 @@ from custom_components.abcemergency.exceptions import ABCEmergencyConnectionErro
 from custom_components.abcemergency.models import CoordinatorData
 from custom_components.abcemergency.sensor import (
     COMMON_SENSOR_DESCRIPTIONS,
+    ABCEmergencySensor,
     ABCEmergencySensorEntityDescription,
 )
 
@@ -110,6 +111,21 @@ def test_unknown_upstream_level_is_not_reported_as_no_alert() -> None:
     assert desc.value_fn(CoordinatorData(highest_alert_level="catastrophic")) == "unknown"
 
 
+def test_documented_machine_values_match_enum_options() -> None:
+    """User examples compare machine states, not translated display labels."""
+    docs = Path(__file__).parents[1] / "docs"
+    entities = (docs / "entities.md").read_text(encoding="utf-8")
+    automations = (docs / "automations.md").read_text(encoding="utf-8")
+    advanced = (docs / "advanced.md").read_text(encoding="utf-8")
+    assert "| `extreme` | Emergency Warning |" in entities
+    assert "| `unknown` | Unknown |" in entities
+    assert 'state: "extreme"' in automations
+    assert 'state: "severe"' in automations
+    assert 'state: "moderate"' in automations
+    assert "level == 'extreme'" in advanced
+    assert "level in ['extreme', 'severe']" in advanced
+
+
 def test_english_translations_label_every_option() -> None:
     """strings.json and en.json give a human label for every enum state."""
     for name in ("strings.json", "translations/en.json"):
@@ -189,6 +205,47 @@ async def _state_sensor_value(
     data = await coordinator._async_update_data()
     desc = _description()
     return desc.value_fn(data)
+
+
+async def test_complete_empty_feed_reports_none(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """A successful, complete empty feed gives the machine value none."""
+    empty = _state_response("minor", "AUREMER-empty")
+    empty["emergencies"] = []
+    empty["features"] = []
+    mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty)
+    assert await _state_sensor_value(hass, mock_client, mock_config_entry_state) == "none"
+
+
+async def test_failed_feed_renders_unavailable_not_a_stale_no_alert(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """A failed refresh makes the real enum entity unavailable, not No alert."""
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+
+    mock_client.async_get_emergencies_by_state = AsyncMock(
+        return_value={**_state_response("minor", "AUREMER-empty"), "emergencies": []}
+    )
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        mock_client,
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+    coordinator.async_set_updated_data(await coordinator._async_update_data())
+    sensor = ABCEmergencySensor(coordinator, mock_config_entry_state, _description())
+    sensor.hass = hass
+    assert sensor.available
+    assert sensor.native_value == "none"
+    coordinator.async_set_update_error(UpdateFailed("feed unavailable"))
+    assert not sensor.available
+    assert sensor.native_value == "none"  # HA hides stale native value as unavailable.
 
 
 async def test_unclassified_incident_reports_unknown_not_no_alert(

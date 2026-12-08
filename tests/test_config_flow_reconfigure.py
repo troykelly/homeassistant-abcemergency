@@ -656,11 +656,25 @@ class TestReconfigurePreservesEntityIdentity:
     what an automation actually references.
     """
 
-    async def test_zone_rename_does_not_change_sensor_entity_id(
+    async def test_zone_rename_does_not_change_geo_location_entity_id(
         self,
         hass: HomeAssistant,
     ) -> None:
-        """Renaming a zone must not rename its sensor entity (review BLOCKING 2)."""
+        """Renaming a zone must not rename its geo_location marker (review BLOCKING 2).
+
+        Sensors and binary_sensors are already stable across Reconfigure
+        because their unique_id is keyed on ``config_entry.entry_id`` (see
+        ``ABCEmergencyEntity.__init__`` via ``_attr_unique_id =
+        f"{config_entry.entry_id}_{description.key}"``), so a sensor-only
+        assertion passes even on the pre-fix code and does not catch the
+        bug. The geo_location platform is the one that keyed its
+        unique_id/entity_id on the live, Reconfigure-mutable entry title
+        (``_get_instance_source`` returning ``entry.title``), so this test
+        creates a real incident marker and checks *its* entity_id and
+        unique_id survive a title-changing reconfigure, read through
+        ``hass.states`` and the entity registry - exactly what an
+        automation referencing the marker depends on.
+        """
         from pytest_homeassistant_custom_component.common import MockConfigEntry as MCE
 
         from custom_components.abcemergency.const import (
@@ -696,38 +710,92 @@ class TestReconfigurePreservesEntityIdentity:
                 CONF_RADIUS_OTHER: DEFAULT_RADIUS_OTHER,
             },
             unique_id="abc_emergency_zone_home",
+            title="ABC Emergency (Home)",
         )
         entry.add_to_hass(hass)
 
-        api_response_empty = {
-            "emergencies": [],
+        # One nearby bushfire so the geo_location platform creates a marker
+        # entity for it (an empty feed creates no geo_location entities at
+        # all, which cannot exercise this bug).
+        api_response_one_incident = {
+            "emergencies": [
+                {
+                    "id": "AUREMER-NEARBY",
+                    "headline": "Bushfire Near Home",
+                    "to": "/emergency/warning/AUREMER-NEARBY",
+                    "alertLevelInfoPrepared": {
+                        "text": "Advice",
+                        "level": "moderate",
+                        "style": "moderate",
+                    },
+                    "emergencyTimestampPrepared": {
+                        "date": "2026-01-01T00:00:00+00:00",
+                        "formattedTime": "12:00:00 pm AEDT",
+                        "prefix": "Effective from",
+                        "updatedTime": "2026-01-01T00:00:00+00:00",
+                    },
+                    "eventLabelPrepared": {
+                        "icon": "fire",
+                        "labelText": "Bushfire",
+                    },
+                    "cardBody": {
+                        "type": "Bush Fire",
+                        "size": "10 ha",
+                        "status": "Going",
+                        "source": "NSW RFS",
+                    },
+                    "geometry": {
+                        "type": "Point",
+                        "coordinates": [151.22, -33.88],
+                    },
+                }
+            ],
             "features": [],
-            "mapBound": None,
+            "mapBound": [[151.0, -34.0], [151.5, -33.5]],
             "stateName": "nsw",
-            "incidentsNumber": 0,
-            "stateCount": 0,
+            "incidentsNumber": 1,
+            "stateCount": 1,
         }
 
         with patch("custom_components.abcemergency.ABCEmergencyClient") as mock_client_class:
             mock_client = mock_client_class.return_value
-            mock_client.async_get_emergencies_by_state = AsyncMock(return_value=api_response_empty)
+            mock_client.async_get_emergencies_by_state = AsyncMock(
+                return_value=api_response_one_incident
+            )
 
             await hass.config_entries.async_setup(entry.entry_id)
             await hass.async_block_till_done()
 
-        # Sensor entity_id and unique_id before reconfigure.
+        # The marker's entity_id/unique_id before reconfigure. Found by
+        # scanning the geo_location domain rather than hardcoding the
+        # expected id, so the assertion is driven by what is actually in
+        # the state machine, not by a guess that happens to match.
         ent_reg = er.async_get(hass)
-        total_entity_id_before = "sensor.abc_emergency_home_total_incidents"
-        state_before = hass.states.get(total_entity_id_before)
-        assert state_before is not None, "sensor entity must exist before reconfigure"
-        registry_entry_before = ent_reg.async_get(total_entity_id_before)
+
+        def find_marker_entity_id() -> str:
+            matches = [
+                state.entity_id
+                for state in hass.states.async_all("geo_location")
+                if state.attributes.get("event_type") == "Bushfire"
+            ]
+            assert len(matches) == 1, f"expected exactly one marker, found {matches}"
+            return matches[0]
+
+        marker_entity_id_before = find_marker_entity_id()
+        registry_entry_before = ent_reg.async_get(marker_entity_id_before)
         assert registry_entry_before is not None
-        unique_id_before = registry_entry_before.unique_id
+        marker_unique_id_before = registry_entry_before.unique_id
+
+        # Sanity: the marker's unique_id/entity_id are keyed on the current
+        # (pre-rename) title, not just "abc_emergency_...".
+        assert "home" in marker_entity_id_before
 
         # Reconfigure: rename the zone (title changes to "ABC Emergency (Treehouse)").
         with patch("custom_components.abcemergency.ABCEmergencyClient") as mock_client_class:
             mock_client = mock_client_class.return_value
-            mock_client.async_get_emergencies_by_state = AsyncMock(return_value=api_response_empty)
+            mock_client.async_get_emergencies_by_state = AsyncMock(
+                return_value=api_response_one_incident
+            )
 
             result = await entry.start_reconfigure_flow(hass)
             result = await hass.config_entries.flow.async_configure(
@@ -747,13 +815,41 @@ class TestReconfigurePreservesEntityIdentity:
         assert updated_entry.title == "ABC Emergency (Treehouse)"
         assert updated_entry.data[CONF_ZONE_NAME] == "Treehouse"
 
-        # The entity's identity (entity_id + unique_id) must be unchanged
-        # even though the entry title changed (review BLOCKING 2).
-        state_after = hass.states.get(total_entity_id_before)
-        assert state_after is not None, "sensor entity_id must survive a Reconfigure title change"
-        registry_entry_after = ent_reg.async_get(total_entity_id_before)
+        # The marker's identity (entity_id + unique_id) must be unchanged
+        # even though the entry title changed (review BLOCKING 2). Under
+        # the pre-fix code, geo_location._get_instance_source returned the
+        # live entry.title, so after this rename a *new* entity_id
+        # (geo_location.abc_emergency_treehouse_auremer_nearby, unique_id
+        # "ABC Emergency (Treehouse)_AUREMER-NEARBY") is created for the
+        # same incident, while the old entity_id is left behind as a
+        # stale "unavailable; restored=True" placeholder in
+        # ``hass.states`` rather than disappearing outright - so merely
+        # checking ``hass.states.get(old_id) is not None`` would pass
+        # even under the buggy pre-fix logic. The correct check is that
+        # the *live* marker for this incident (state not "unavailable")
+        # is still served under the original entity_id/unique_id, and
+        # that no second live marker exists under a different id.
+        state_after = hass.states.get(marker_entity_id_before)
+        assert state_after is not None, (
+            "geo_location marker entity_id must survive a Reconfigure title change"
+        )
+        assert state_after.state != "unavailable", (
+            "the marker at the original entity_id must still be the live entity, "
+            "not a stale 'restored' placeholder left behind by a renamed entity_id"
+        )
+        registry_entry_after = ent_reg.async_get(marker_entity_id_before)
         assert registry_entry_after is not None
-        assert registry_entry_after.unique_id == unique_id_before
+        assert registry_entry_after.unique_id == marker_unique_id_before
+
+        live_markers_after = [
+            state.entity_id
+            for state in hass.states.async_all("geo_location")
+            if state.attributes.get("event_type") == "Bushfire" and state.state != "unavailable"
+        ]
+        assert live_markers_after == [marker_entity_id_before], (
+            "exactly one live marker must exist, under the original entity_id; "
+            f"found {live_markers_after}"
+        )
 
     async def test_pre_existing_entry_without_entity_source_keeps_identity(
         self,

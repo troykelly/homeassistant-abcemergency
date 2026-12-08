@@ -558,7 +558,7 @@ def test_scripts_lone_advice_extreme_keeps_advice_announcement() -> None:
 # present an untiered extreme hazard as all clear.
 
 _CARD = Path(__file__).parents[1] / "examples" / "cards" / "alert_status_card.yaml"
-_TH = "abc_emergency_treehouse"
+_TH = "abc_emergency_your_zone"
 _TH_INCIDENTS = f"sensor.{_TH}_total_incidents"
 _TH_QUIET = {
     f"binary_sensor.{_TH}_emergency_warning": "off",

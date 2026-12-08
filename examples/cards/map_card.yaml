@@ -1,7 +1,7 @@
 # Simple Map Card for ABC Emergency
 #
 # Add this to any Lovelace dashboard to display emergency incidents on a map.
-# Replace "ABC Emergency (Treehouse)" with your config entry title.
+# Replace "ABC Emergency (Your Zone)" with your config entry title.
 #
 # To find your source name:
 # 1. Go to Settings > Devices & Services > ABC Emergency
@@ -10,7 +10,7 @@
 type: map
 title: Emergency Incidents
 geo_location_sources:
-  - "ABC Emergency (Treehouse)"
+  - "ABC Emergency (Your Zone)"
 default_zoom: 10
 dark_mode: false
 theme_mode: auto

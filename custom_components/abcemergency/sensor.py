@@ -252,6 +252,29 @@ def _get_incidents_list_by_alert_level_attrs(
 
 
 # Sensors for all instance types
+_KNOWN_ALERT_STATES: frozenset[str] = frozenset(
+    {
+        AlertLevel.INFORMATION,
+        AlertLevel.ADVICE,
+        AlertLevel.WATCH_AND_ACT,
+        AlertLevel.EMERGENCY,
+    }
+)
+
+
+def _highest_alert_level_state(level: str) -> str:
+    """Map the coordinator alert level to a declared enum state.
+
+    Empty means no incidents (none). A known level passes through. Any other
+    upstream value is unknown, so it never reads as No alert.
+    """
+    if not level:
+        return "none"
+    if level in _KNOWN_ALERT_STATES:
+        return level
+    return "unknown"
+
+
 COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
     ABCEmergencySensorEntityDescription(
         key="incidents_total",
@@ -271,8 +294,9 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
             AlertLevel.ADVICE,
             AlertLevel.WATCH_AND_ACT,
             AlertLevel.EMERGENCY,
+            "unknown",
         ],
-        value_fn=lambda data: data.highest_alert_level or "none",
+        value_fn=lambda data: _highest_alert_level_state(data.highest_alert_level),
     ),
     ABCEmergencySensorEntityDescription(
         key="highest_official_warning_tier",

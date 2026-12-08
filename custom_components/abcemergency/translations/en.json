@@ -17,9 +17,24 @@
       },
       "zone_name": {
         "title": "Zone Configuration",
-        "description": "Configure a monitoring zone for proximity-based alerts.",
+        "description": "Configure a monitoring zone for proximity-based alerts. Optionally search for a suburb or postcode to set the map point.",
         "data": {
           "zone_name": "Zone name",
+          "location": "Location",
+          "locality_query": "Find a suburb or postcode (optional)"
+        }
+      },
+      "zone_locality": {
+        "title": "Choose a locality",
+        "description": "More than one locality matches. Pick the suburb in the state you monitor.",
+        "data": {
+          "locality": "Locality"
+        }
+      },
+      "zone_locality_map": {
+        "title": "Confirm map point",
+        "description": "This point is the centre of {locality}, not your home address. Drag the pin to adjust it. Points outside supported ABC Emergency states are rejected.",
+        "data": {
           "location": "Location"
         }
       },
@@ -84,6 +99,8 @@
       "api_error": "ABC Emergency API returned an error. Please try again later.",
       "unknown": "Unexpected error occurred. Check logs for details.",
       "name_required": "Please enter a zone name",
+      "no_locality_results": "No suburb or postcode matched. Try another name or set the point on the map.",
+      "locality_timeout": "ABC Emergency did not answer in time. Your map point and zone name are kept. Retry the search or set the point manually.",
       "unsupported_location": "The selected point is outside the ABC Emergency coverage area (Australia). Move the pin to a location within an Australian state or territory.",
       "person_required": "Please select a person entity"
     },

@@ -43,7 +43,7 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.util import slugify
 
-from .api import ABCEmergencyClient
+from .api import ABCEmergencyClient, LocalityResult
 from .const import (
     CONF_ENTITY_SOURCE,
     CONF_INSTANCE_TYPE,
@@ -77,6 +77,9 @@ from .helpers import get_state_from_coordinates
 
 _LOGGER = logging.getLogger(__name__)
 
+CONF_LOCALITY_QUERY = "locality_query"
+CONF_LOCALITY_INDEX = "locality"
+
 
 class ABCEmergencyConfigFlow(ConfigFlow, domain=DOMAIN):
     """Config flow for ABC Emergency."""
@@ -86,6 +89,8 @@ class ABCEmergencyConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         """Initialize the config flow."""
         self._data: dict[str, Any] = {}
+        self._localities: list[LocalityResult] = []
+        self._selected_locality: LocalityResult | None = None
 
     async def async_step_user(
         self,
@@ -229,7 +234,25 @@ class ABCEmergencyConfigFlow(ConfigFlow, domain=DOMAIN):
                     self._data[CONF_LATITUDE] = latitude
                     self._data[CONF_LONGITUDE] = longitude
 
-                    return await self.async_step_zone_radius()
+                    locality_query = str(user_input.get(CONF_LOCALITY_QUERY, "")).strip()
+                    if not locality_query:
+                        return await self.async_step_zone_radius()
+
+                    # Locality search runs only on explicit input (never on feed refresh).
+                    try:
+                        session = async_get_clientsession(self.hass)
+                        client = ABCEmergencyClient(session)
+                        localities = await client.async_search_localities(locality_query)
+                    except ABCEmergencyConnectionError:
+                        errors["base"] = "locality_timeout"
+                    except ABCEmergencyAPIError:
+                        errors["base"] = "api_error"
+                    else:
+                        if not localities:
+                            errors["base"] = "no_locality_results"
+                        else:
+                            self._localities = localities
+                            return await self.async_step_zone_locality()
 
         # Default location to the rejected point so it stays editable, else home
         default_location: dict[str, float] = {
@@ -253,8 +276,89 @@ class ABCEmergencyConfigFlow(ConfigFlow, domain=DOMAIN):
                     vol.Required("location", default=default_location): LocationSelector(
                         LocationSelectorConfig(radius=False, icon="mdi:map-marker")
                     ),
+                    vol.Optional(CONF_LOCALITY_QUERY, default=""): TextSelector(
+                        TextSelectorConfig(type=TextSelectorType.TEXT)
+                    ),
                 }
             ),
+            errors=errors,
+        )
+
+    async def async_step_zone_locality(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Let the user pick one of the suburb/postcode search results."""
+        if user_input is not None:
+            index = int(user_input[CONF_LOCALITY_INDEX])
+            self._selected_locality = self._localities[index]
+            return await self.async_step_zone_locality_map()
+
+        options = [
+            SelectOptionDict(
+                value=str(index),
+                label=f"{locality['suburb']}, {locality['state'].upper()} {locality['postcode']}",
+            )
+            for index, locality in enumerate(self._localities)
+        ]
+
+        return self.async_show_form(
+            step_id="zone_locality",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_LOCALITY_INDEX): SelectSelector(
+                        SelectSelectorConfig(
+                            options=options,
+                            mode=SelectSelectorMode.LIST,
+                        )
+                    ),
+                }
+            ),
+        )
+
+    async def async_step_zone_locality_map(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Preview the selected locality point on the map; the user may adjust it."""
+        errors: dict[str, str] = {}
+        locality = self._selected_locality
+        if locality is None:  # pragma: no cover - set by async_step_zone_locality
+            return await self.async_step_zone_locality()
+
+        default_point: dict[str, float] = {
+            "latitude": locality["latitude"],
+            "longitude": locality["longitude"],
+        }
+
+        if user_input is not None:
+            latitude = float(user_input["location"]["latitude"])
+            longitude = float(user_input["location"]["longitude"])
+            # Reject points outside supported coverage before creating the entry (#139)
+            if get_state_from_coordinates(latitude, longitude) is not None:
+                self._data[CONF_LATITUDE] = latitude
+                self._data[CONF_LONGITUDE] = longitude
+                return await self.async_step_zone_radius()
+            errors["base"] = "unsupported_location"
+            default_point = {"latitude": latitude, "longitude": longitude}
+
+        return self.async_show_form(
+            step_id="zone_locality_map",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        "location",
+                        default=default_point,
+                    ): LocationSelector(
+                        LocationSelectorConfig(radius=False, icon="mdi:map-marker")
+                    ),
+                }
+            ),
+            description_placeholders={
+                "locality": (
+                    f"{locality['suburb']}, {locality['state'].upper()} {locality['postcode']}"
+                ),
+            },
             errors=errors,
         )
 

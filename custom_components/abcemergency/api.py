@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, TypedDict, cast
 from urllib.parse import urlencode
 
 from aiohttp import ClientError, ClientResponseError, ClientTimeout
@@ -32,6 +32,43 @@ _LOGGER = logging.getLogger(__name__)
 
 # Default timeout for API requests (30 seconds)
 DEFAULT_TIMEOUT = 30
+
+
+class LocalityResult(TypedDict):
+    """A typed ABC Emergency locality parsed from locationSearch."""
+
+    suburb: str
+    state: str
+    postcode: str
+    latitude: float
+    longitude: float
+
+
+def _parse_locality(item: dict[str, object]) -> LocalityResult | None:
+    """Convert one raw locality record, or return None if it is unusable.
+
+    Args:
+        item: One raw record from byLocalitySearch.
+
+    Returns:
+        The parsed locality, or None when coordinates or state are not usable.
+    """
+    state_obj = item.get("state")
+    state_id = state_obj.get("id") if isinstance(state_obj, dict) else None
+    try:
+        latitude = float(str(item.get("lat", "")))
+        longitude = float(str(item.get("long", "")))
+    except ValueError:
+        return None
+    if not isinstance(state_id, str):
+        return None
+    return LocalityResult(
+        suburb=str(item.get("suburb", "")),
+        state=state_id,
+        postcode=str(item.get("postcode", "")),
+        latitude=latitude,
+        longitude=longitude,
+    )
 
 
 class ABCEmergencyClient:
@@ -175,6 +212,48 @@ class ABCEmergencyClient:
         )
 
         return cast(EmergencySearchResponse, result)
+
+    async def async_search_localities(
+        self,
+        query: str,
+    ) -> list[LocalityResult]:
+        """Search ABC Emergency localities (suburb or postcode).
+
+        Only call this on explicit user input, never on the feed refresh.
+
+        Args:
+            query: Suburb name or postcode text.
+
+        Returns:
+            Localities with suburb, state, postcode and float coordinates.
+            Records whose coordinates or state are not usable are skipped.
+
+        Raises:
+            ABCEmergencyConnectionError: If a connection error occurs.
+            ABCEmergencyAPIError: If the API returns an error.
+        """
+        _LOGGER.debug("Searching localities for: %s", query)
+
+        result = await self._async_request(
+            "locationSearch",
+            params={"searchQuery": query},
+        )
+
+        locations = result.get("locations")
+        if not isinstance(locations, dict):
+            return []
+        raw_items = locations.get("byLocalitySearch")
+        if not isinstance(raw_items, list):
+            return []
+
+        results: list[LocalityResult] = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            locality = _parse_locality(item)
+            if locality is not None:
+                results.append(locality)
+        return results
 
     async def async_get_all_emergencies(self) -> EmergencyFeedResponse:
         """Fetch all emergencies across Australia.

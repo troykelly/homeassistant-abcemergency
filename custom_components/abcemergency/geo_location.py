@@ -336,11 +336,21 @@ class ABCEmergencyGeoLocationManager:
             if incident_id in self._entities:
                 entity = self._entities.pop(incident_id)
                 self._hass.async_create_task(entity.async_remove(force_remove=True))
-                # Also drop the registry entry: removing only the state leaves it,
-                # and Home Assistant restores it as "unavailable" on restart (#124).
-                registry = er.async_get(self._hass)
-                if entity.entity_id is not None and registry.async_get(entity.entity_id):
-                    registry.async_remove(entity.entity_id)
+
+        # Sweep stale registry rows of this entry, including rows restored before setup (#124).
+        registry = er.async_get(self._hass)
+        live_uids = {f"{self._instance_source}_{i}" for i in current_ids}
+        for row in er.async_entries_for_config_entry(
+            registry, self._coordinator.config_entry.entry_id
+        ):
+            if (
+                row.platform == DOMAIN
+                and row.domain == "geo_location"
+                and row.disabled_by is None
+                and row.name is None
+                and row.unique_id not in live_uids
+            ):
+                registry.async_remove(row.entity_id)
 
 
 async def async_setup_entry(

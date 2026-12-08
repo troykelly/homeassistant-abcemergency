@@ -30,6 +30,13 @@ from .const import (
     CONF_ENTITY_SOURCE,
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
+    CONF_RADIUS_BUSHFIRE,
+    CONF_RADIUS_EARTHQUAKE,
+    CONF_RADIUS_FIRE,
+    CONF_RADIUS_FLOOD,
+    CONF_RADIUS_HEAT,
+    CONF_RADIUS_OTHER,
+    CONF_RADIUS_STORM,
     CONF_STATE,
     CONF_ZONE_NAME,
     DOMAIN,
@@ -43,6 +50,21 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
+
+# Per-incident-type radius keys carried over verbatim from a v2 entry to the
+# migrated v3 instance (issue #134 finding 1). These keys and their meaning
+# have been stable since the per-type radius feature (#19); copying them
+# unconditionally preserves whatever coverage the user configured instead of
+# silently falling back to the library defaults.
+_V2_RADIUS_KEYS: tuple[str, ...] = (
+    CONF_RADIUS_BUSHFIRE,
+    CONF_RADIUS_EARTHQUAKE,
+    CONF_RADIUS_STORM,
+    CONF_RADIUS_FLOOD,
+    CONF_RADIUS_FIRE,
+    CONF_RADIUS_HEAT,
+    CONF_RADIUS_OTHER,
+)
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -208,6 +230,32 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         else:
             _LOGGER.error("Cannot migrate v2 entry: no states or enabled zone configured")
             return False
+
+        # Carry over every per-type radius the user configured (issue #134
+        # finding 1). Only copy keys actually present on the v2 entry so an
+        # entry that never set a given radius keeps falling back to the
+        # library default instead of having one baked in.
+        for radius_key in _V2_RADIUS_KEYS:
+            if radius_key in old_data:
+                v2_data[radius_key] = old_data[radius_key]
+
+        # V2 allowed overlapping entries (different full state lists sharing
+        # the same first state, or two zones that slugify to the same name)
+        # to coexist. Recomputing the v3 unique id purely from the kept
+        # state/zone can therefore collide with another entry already
+        # migrated to the same target id. Detect that and make this entry's
+        # id distinct instead of silently reindexing onto the other entry's
+        # id, which would merge the two entries' identity without creating a
+        # duplicate and without any record of the collision (issue #134
+        # finding 2).
+        colliding_entry = hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, unique_id)
+        if colliding_entry is not None and colliding_entry.entry_id != entry.entry_id:
+            unique_id = f"{unique_id}_{entry.entry_id[:8].lower()}"
+            _LOGGER.warning(
+                "Migrated v2 entry unique id collided with %s; using %s instead",
+                colliding_entry.entry_id,
+                unique_id,
+            )
 
         hass.config_entries.async_update_entry(entry, data=v2_data, unique_id=unique_id, version=3)
 

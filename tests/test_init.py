@@ -23,6 +23,13 @@ from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
     CONF_PERSON_NAME,
+    CONF_RADIUS_BUSHFIRE,
+    CONF_RADIUS_EARTHQUAKE,
+    CONF_RADIUS_FIRE,
+    CONF_RADIUS_FLOOD,
+    CONF_RADIUS_HEAT,
+    CONF_RADIUS_OTHER,
+    CONF_RADIUS_STORM,
     CONF_STATE,
     CONF_STATES,
     CONF_ZONE_NAME,
@@ -501,6 +508,109 @@ class TestLegacyV2Migration:
         entry.add_to_hass(hass)
 
         assert await async_migrate_entry(hass, entry) is False
+
+    async def test_zone_only_v2_keeps_custom_radii(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """A zone-only v2 entry keeps every non-default CONF_RADIUS_* value (#134).
+
+        Before the fix, the zone branch of the v2 migration only copied
+        zone_name/latitude/longitude/enable_zone_* and silently dropped every
+        per-type radius the user had configured, so the migrated entry fell
+        back to the library defaults and monitored a different area.
+        """
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={
+                CONF_STATES: [],
+                CONF_ZONE_NAME: "Home",
+                CONF_LATITUDE: -33.8688,
+                CONF_LONGITUDE: 151.2093,
+                CONF_ENABLE_ZONE_SENSORS: True,
+                CONF_ENABLE_ZONE_GEO: True,
+                CONF_RADIUS_BUSHFIRE: 5,
+                CONF_RADIUS_EARTHQUAKE: 6,
+                CONF_RADIUS_STORM: 7,
+                CONF_RADIUS_FLOOD: 8,
+                CONF_RADIUS_FIRE: 9,
+                CONF_RADIUS_HEAT: 11,
+                CONF_RADIUS_OTHER: 12,
+            },
+            unique_id="abc_emergency_zone_home_legacy",
+            version=2,
+        )
+        entry.add_to_hass(hass)
+
+        result = await async_migrate_entry(hass, entry)
+
+        assert result is True
+        assert entry.data[CONF_RADIUS_BUSHFIRE] == 5
+        assert entry.data[CONF_RADIUS_EARTHQUAKE] == 6
+        assert entry.data[CONF_RADIUS_STORM] == 7
+        assert entry.data[CONF_RADIUS_FLOOD] == 8
+        assert entry.data[CONF_RADIUS_FIRE] == 9
+        assert entry.data[CONF_RADIUS_HEAT] == 11
+        assert entry.data[CONF_RADIUS_OTHER] == 12
+
+    async def test_overlapping_v2_entries_do_not_collide_on_unique_id(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """Two v2 entries sharing a first state must not collide after migration (#134).
+
+        V2 allowed different, overlapping state lists (e.g. ["nsw", "vic"] and
+        ["nsw", "qld"]) to coexist as separate entries. The migration keeps
+        only the first state, so recomputing the unique id as
+        f"abc_emergency_state_{states[0]}" for both produces the same target
+        id. Before the fix this silently reindexed the second entry onto the
+        first entry's unique id without creating a duplicate entry and
+        without any coverage-loss detection, so the collision was invisible
+        and the shared coverage (vic / qld) was lost with no repair record.
+        """
+        entry_a = MockConfigEntry(
+            domain=DOMAIN,
+            data={CONF_STATES: ["nsw", "vic"]},
+            unique_id="abc_emergency_nsw_vic",
+            version=2,
+        )
+        entry_b = MockConfigEntry(
+            domain=DOMAIN,
+            data={CONF_STATES: ["nsw", "qld"]},
+            unique_id="abc_emergency_nsw_qld",
+            version=2,
+        )
+        entry_a.add_to_hass(hass)
+        entry_b.add_to_hass(hass)
+
+        result_a = await async_migrate_entry(hass, entry_a)
+        result_b = await async_migrate_entry(hass, entry_b)
+
+        assert result_a is True
+        assert result_b is True
+
+        # Both entries must still exist in the registry; the collision must
+        # not have silently merged or dropped either config entry.
+        all_entries = hass.config_entries.async_entries(DOMAIN)
+        assert entry_a.entry_id in {e.entry_id for e in all_entries}
+        assert entry_b.entry_id in {e.entry_id for e in all_entries}
+
+        # No duplicate unique_id: the two entries must end up with distinct
+        # unique ids even though both originally led with "nsw".
+        assert entry_a.unique_id != entry_b.unique_id
+
+        # Coverage must not be lost: every dropped state's coverage must be
+        # named in a restore repair issue for the entry it was dropped from.
+        registry = ir.async_get(hass)
+        issue_a = registry.async_get_issue(DOMAIN, f"legacy_v2_restore_{entry_a.entry_id}")
+        issue_b = registry.async_get_issue(DOMAIN, f"legacy_v2_restore_{entry_b.entry_id}")
+        restore_text = ""
+        if issue_a is not None:
+            restore_text += str(issue_a.translation_placeholders["restore"])
+        if issue_b is not None:
+            restore_text += str(issue_b.translation_placeholders["restore"])
+        assert "vic" in restore_text
+        assert "qld" in restore_text
 
 
 class TestAsyncSetupEntryErrors:

@@ -247,3 +247,21 @@ async def test_live_incident_row_is_kept(hass: HomeAssistant) -> None:
     await _setup_with(hass, entry, feed=_feed([LIVE]))
 
     assert _uid(entry, LIVE) in _geo_unique_ids(hass)
+
+
+async def test_failed_refresh_after_success_preserves_orphan(hass: HomeAssistant) -> None:
+    """A failed later refresh must not sweep a row the last good feed did not clear."""
+    entry = _entry()
+    entry.add_to_hass(hass)
+    await _setup_with(hass, entry, feed=_feed([LIVE]))
+    orphan = _seed(hass, entry, STALE)
+    assert orphan.unique_id in _geo_unique_ids(hass)
+
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator._client.async_get_emergencies_by_state = AsyncMock(
+        side_effect=ABCEmergencyConnectionError("offline")
+    )
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert orphan.unique_id in _geo_unique_ids(hass)

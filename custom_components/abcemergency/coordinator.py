@@ -474,7 +474,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             data = await self._update_person_mode()
         else:
             raise UpdateFailed(f"Unknown instance type: {self._instance_type}")
-        data = replace(data, last_successful_feed_check=self._last_successful_feed_check)
+        # A refresh confirms a complete feed only when it processed a fresh,
+        # successful response with incidents in scope (issue #124). Cached or
+        # failed refreshes never confirm completeness.
+        confirmed = (
+            data.feed_complete
+            and self._last_successful_feed_check is not None
+            and bool(data.incidents)
+        )
+        data = replace(
+            data,
+            last_successful_feed_check=self._last_successful_feed_check,
+            feed_complete=confirmed,
+        )
 
         # Detect new incidents and fire events
         await self._handle_new_incident_detection(data)
@@ -536,7 +548,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             response.get("features", []),
         )
         self._last_successful_feed_check = datetime.now(UTC)
-        return data
+        return replace(data, feed_complete=True)
 
     async def _update_zone_mode(self) -> CoordinatorData:
         """Fetch data for zone mode (incidents near a fixed location)."""
@@ -574,7 +586,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             response.get("features", []),
         )
         self._last_successful_feed_check = datetime.now(UTC)
-        return data
+        return replace(data, feed_complete=True)
 
     async def _update_person_mode(self) -> CoordinatorData:
         """Fetch data for person mode (incidents near a person's location)."""
@@ -600,6 +612,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     location_available=False,
                     # Never carry a stale winner for an unknown location.
                     notification_incident=None,
+                    # This refresh fetched nothing: it confirms no feed (#124).
+                    feed_complete=False,
                 )
             return CoordinatorData(
                 instance_type=INSTANCE_TYPE_PERSON,
@@ -645,7 +659,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             response.get("features", []),
         )
         self._last_successful_feed_check = datetime.now(UTC)
-        return data
+        return replace(data, feed_complete=True)
 
     def _process_state_emergencies(
         self,

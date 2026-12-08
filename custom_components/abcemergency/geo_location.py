@@ -275,6 +275,37 @@ class ABCEmergencyGeolocationEvent(
         # Incident no longer exists - it will be removed by the manager
 
 
+def _is_sweepable_row(row: er.RegistryEntry) -> bool:
+    """Return whether a geo registry row is an untouched integration row (#124).
+
+    A row is swept only when the user has not customized it. Any of these
+    means the user owns the row and it must survive: a disabled row, a
+    user-set name, an entity_id that differs from the one the integration
+    derives from the unique ID, or user options, labels, icon, aliases, area,
+    category or hidden state.
+
+    Args:
+        row: The entity registry row to check.
+
+    Returns:
+        True only for an untouched row the integration may remove.
+    """
+    derived_entity_id = f"geo_location.{slugify(row.unique_id)}"
+    return (
+        row.disabled_by is None
+        and row.name is None
+        and row.entity_id == derived_entity_id
+        and not row.options
+        and not row.labels
+        and row.icon is None
+        and not row.aliases
+        and row.hidden_by is None
+        and row.area_id is None
+        and not row.categories
+        and row.entity_category is None
+    )
+
+
 class ABCEmergencyGeoLocationManager:
     """Manager for geo location entities.
 
@@ -337,7 +368,10 @@ class ABCEmergencyGeoLocationManager:
                 entity = self._entities.pop(incident_id)
                 self._hass.async_create_task(entity.async_remove(force_remove=True))
 
-        # Sweep stale registry rows of this entry, including rows restored before setup (#124).
+        # Sweep only on a confirmed, complete feed (#124). A failed, cached,
+        # empty or partial refresh is not proof that any row has cleared.
+        if not (self._coordinator.last_update_success and self._coordinator.data.feed_complete):
+            return
         registry = er.async_get(self._hass)
         live_uids = {f"{self._instance_source}_{i}" for i in current_ids}
         for row in er.async_entries_for_config_entry(
@@ -346,9 +380,8 @@ class ABCEmergencyGeoLocationManager:
             if (
                 row.platform == DOMAIN
                 and row.domain == "geo_location"
-                and row.disabled_by is None
-                and row.name is None
                 and row.unique_id not in live_uids
+                and _is_sweepable_row(row)
             ):
                 registry.async_remove(row.entity_id)
 

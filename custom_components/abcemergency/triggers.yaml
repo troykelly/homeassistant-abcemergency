@@ -1,7 +1,4 @@
 warning_entered:
-  target:
-    entity:
-      integration: abcemergency
   fields:
     config_entry_id:
       required: true
@@ -11,12 +8,34 @@ warning_entered:
     event_type:
       required: false
       selector:
-        text:
-
+        select:
+          custom_value: true
+          mode: dropdown
+          options:
+            - Assist Agency
+            - Burn Off
+            - Bushfire
+            - Earthquake
+            - Extreme Heat
+            - Fire
+            - Fire ban
+            - Flood
+            - Fuel Reduction Burn
+            - Grass Fire
+            - Hazardous Materials
+            - Heatwave
+            - Motor Vehicle Accident
+            - Other Non-Urgent Alerts
+            - Planned Burn
+            - Rescue
+            - Sheep Grazier Warning
+            - Storm
+            - Structure Fire
+            - Thunderstorm
+            - Vehicle Fire
+            - Weather
+            - Wind
 warning_escalated:
-  target:
-    entity:
-      integration: abcemergency
   fields:
     config_entry_id:
       required: true
@@ -26,4 +45,30 @@ warning_escalated:
     event_type:
       required: false
       selector:
-        text:
+        select:
+          custom_value: true
+          mode: dropdown
+          options:
+            - Assist Agency
+            - Burn Off
+            - Bushfire
+            - Earthquake
+            - Extreme Heat
+            - Fire
+            - Fire ban
+            - Flood
+            - Fuel Reduction Burn
+            - Grass Fire
+            - Hazardous Materials
+            - Heatwave
+            - Motor Vehicle Accident
+            - Other Non-Urgent Alerts
+            - Planned Burn
+            - Rescue
+            - Sheep Grazier Warning
+            - Storm
+            - Structure Fire
+            - Thunderstorm
+            - Vehicle Fire
+            - Weather
+            - Wind

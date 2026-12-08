@@ -1272,9 +1272,13 @@ The visual automation editor offers these choices for one ABC Emergency entry:
 - **Warning escalated while covering this location** (`warning_escalated`): a covering warning moves to a higher alert level.
 - **Currently covered by a warning** (`currently_covered`): true while the latest snapshot shows a covering warning. It never fetches the feed. It raises an explicit error when the data is unavailable.
 
-Each option takes a config entry and an optional hazard (`event_type`).
+Each option takes a zone or person entry and an optional hazard (`event_type`). A state-wide entry is rejected, because it has no monitored location. Actions can use `{{ trigger.incident_id }}` and `{{ trigger.headline }}`.
 
-Decision: the minimum Home Assistant Core is the repository floor 2024.12.0 (set by #133), because the floor is already the supported minimum. Where that Core lacks the class-based trigger and condition API, the module does not import, nothing is registered, and the blueprints remain the fallback.
+If the location or feed is unknown, or the entry is not loaded, the condition raises an error. The negated condition (`not`) does not pass either.
+
+### Older Home Assistant versions
+
+The integration supports Home Assistant 2024.12.0 and later (#133). The picker entries need the class-based trigger and condition API. Older versions, including 2024.12.0, do not have it, so nothing is registered there. Use the supplied blueprints instead, for example `abc_emergency_entered_zone.yaml` and `abc_emergency_severity_escalation.yaml`.
 
 ---
 

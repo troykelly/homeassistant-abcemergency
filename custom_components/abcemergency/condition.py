@@ -14,7 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN
+from .const import CONF_INSTANCE_TYPE, DOMAIN, INSTANCE_TYPE_STATE
 from .coordinator import ABCEmergencyCoordinator
 
 CONF_CONFIG_ENTRY_ID = "config_entry_id"
@@ -42,6 +42,20 @@ except ImportError:  # Core without the class-based condition API (e.g. 2024.12.
 else:
     HAS_CLASS_CONDITION_API = True
 
+
+def _require_monitored_location(hass: HomeAssistant, entry_id: str) -> None:
+    """Reject a state-wide entry: it has no point that a warning can cover."""
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if (
+        entry is not None
+        and entry.domain == DOMAIN
+        and entry.data.get(CONF_INSTANCE_TYPE, INSTANCE_TYPE_STATE) == INSTANCE_TYPE_STATE
+    ):
+        raise vol.Invalid(
+            "This ABC Emergency entry has no monitored location. Choose a zone or person entry."
+        )
+
+
 if HAS_CLASS_CONDITION_API:
 
     class CurrentlyCoveredCondition(Condition):
@@ -50,7 +64,9 @@ if HAS_CLASS_CONDITION_API:
         @classmethod
         async def async_validate_config(cls, hass: HomeAssistant, config: ConfigType) -> ConfigType:
             """Validate the entry and optional hazard options."""
-            return {**config, "options": OPTIONS_SCHEMA(config.get("options") or {})}
+            options = OPTIONS_SCHEMA(config.get("options") or {})
+            _require_monitored_location(hass, options[CONF_CONFIG_ENTRY_ID])
+            return {**config, "options": options}
 
         def __init__(self, hass: HomeAssistant, config: ConditionConfig) -> None:
             """Store the selected entry and hazard."""
@@ -58,28 +74,28 @@ if HAS_CLASS_CONDITION_API:
             options = config.options or {}
             self._entry_id: str = str(options[CONF_CONFIG_ENTRY_ID])
             event_type = options.get(CONF_EVENT_TYPE)
-            self._event_type: str | None = str(event_type) if event_type is not None else None
+            self._event_type: str | None = str(event_type) if event_type else None
 
         async def async_get_checker(self) -> ConditionChecker:
-            """Return a checker that reads the latest snapshot only."""
+            """Return the checker for Core before 2026.5."""
+            return self._async_check
 
-            def _check(**kwargs: Unpack[ConditionCheckParams]) -> bool:
-                coordinator = self._coordinator()
-                data = coordinator.data
-                if data is None:
-                    raise ConditionErrorMessage("currently_covered", "no data snapshot available")
-                if not coordinator.last_update_success:
-                    raise ConditionErrorMessage(
-                        "currently_covered", "latest feed update failed; coverage unknown"
-                    )
-                if not data.location_available:
-                    raise ConditionErrorMessage("currently_covered", "location unavailable")
-                return any(
-                    self._event_type is None or incident.event_type == self._event_type
-                    for incident in data.containing_incidents
+        def _async_check(self, **kwargs: Unpack[ConditionCheckParams]) -> bool:
+            """Read the latest snapshot only. Core 2026.5 and later call this."""
+            coordinator = self._coordinator()
+            data = coordinator.data
+            if data is None:
+                raise ConditionErrorMessage("currently_covered", "no data snapshot available")
+            if not coordinator.last_update_success:
+                raise ConditionErrorMessage(
+                    "currently_covered", "latest feed update failed; coverage unknown"
                 )
-
-            return _check
+            if not data.location_available:
+                raise ConditionErrorMessage("currently_covered", "location unavailable")
+            return any(
+                self._event_type is None or incident.event_type == self._event_type
+                for incident in data.containing_incidents
+            )
 
         def _coordinator(self) -> ABCEmergencyCoordinator:
             """Return the entry's coordinator or raise when the entry is not loaded."""

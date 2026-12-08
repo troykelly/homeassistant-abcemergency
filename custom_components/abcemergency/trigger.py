@@ -15,6 +15,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
+from .const import CONF_INSTANCE_TYPE, DOMAIN, INSTANCE_TYPE_STATE
+
 try:
     from homeassistant.core import CALLBACK_TYPE, Event, callback
     from homeassistant.helpers.trigger import (
@@ -41,6 +43,20 @@ OPTIONS_SCHEMA: vol.Schema = vol.Schema(
     }
 )
 
+
+def _require_monitored_location(hass: HomeAssistant, entry_id: str) -> None:
+    """Reject a state-wide entry: it has no point that a warning can cover."""
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if (
+        entry is not None
+        and entry.domain == DOMAIN
+        and entry.data.get(CONF_INSTANCE_TYPE, INSTANCE_TYPE_STATE) == INSTANCE_TYPE_STATE
+    ):
+        raise vol.Invalid(
+            "This ABC Emergency entry has no monitored location. Choose a zone or person entry."
+        )
+
+
 if HAS_CLASS_TRIGGER_API:
 
     class _WarningTrigger(Trigger):
@@ -52,7 +68,9 @@ if HAS_CLASS_TRIGGER_API:
         @classmethod
         async def async_validate_config(cls, hass: HomeAssistant, config: ConfigType) -> ConfigType:
             """Validate the entry and optional hazard options."""
-            return {**config, CONF_OPTIONS: OPTIONS_SCHEMA(config[CONF_OPTIONS])}
+            options = OPTIONS_SCHEMA(config.get(CONF_OPTIONS) or {})
+            _require_monitored_location(hass, options[CONF_CONFIG_ENTRY_ID])
+            return {**config, CONF_OPTIONS: options}
 
         def __init__(self, hass: HomeAssistant, config: TriggerConfig) -> None:
             """Store the selected entry and hazard."""
@@ -60,9 +78,11 @@ if HAS_CLASS_TRIGGER_API:
             options = config.options or {}
             self._entry_id: str = str(options[CONF_CONFIG_ENTRY_ID])
             event_type = options.get(CONF_EVENT_TYPE)
-            self._event_type: str | None = str(event_type) if event_type is not None else None
+            self._event_type: str | None = str(event_type) if event_type else None
 
-        async def async_attach_runner(self, run_action: TriggerActionRunner) -> CALLBACK_TYPE:
+        async def async_attach_runner(
+            self, run_action: TriggerActionRunner, did_not_trigger: object = None
+        ) -> CALLBACK_TYPE:
             """Listen on the bus and run the action for each matching event."""
 
             @callback

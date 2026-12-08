@@ -197,17 +197,47 @@
   "triggers": {
     "warning_entered": {
       "name": "Warning area started covering this location",
-      "description": "Fires when a warning area starts covering the monitored location of the selected ABC Emergency entry."
+      "description": "Matches when a warning area starts covering the selected entry’s monitored location.",
+      "fields": {
+        "config_entry_id": {
+          "name": "ABC Emergency entry",
+          "description": "Choose the configured entry whose monitored location you want to check."
+        },
+        "event_type": {
+          "name": "Hazard",
+          "description": "Match warnings for this incident type. Leave blank to match any hazard."
+        }
+      }
     },
     "warning_escalated": {
       "name": "Warning escalated while covering this location",
-      "description": "Fires when a warning covering the monitored location of the selected ABC Emergency entry escalates."
+      "description": "Matches when a warning already covering the selected entry’s location increases in severity. It does not fire for a new area entry.",
+      "fields": {
+        "config_entry_id": {
+          "name": "ABC Emergency entry",
+          "description": "Choose the configured entry whose monitored location you want to check."
+        },
+        "event_type": {
+          "name": "Hazard",
+          "description": "Match warnings for this incident type. Leave blank to match any hazard."
+        }
+      }
     }
   },
   "conditions": {
     "currently_covered": {
       "name": "Currently covered by a warning",
-      "description": "True while a warning covers the monitored location of the selected ABC Emergency entry, from the latest snapshot."
+      "description": "True while the latest available incident snapshot contains a warning that covers the selected entry’s monitored location. False when none match.",
+      "fields": {
+        "config_entry_id": {
+          "name": "ABC Emergency entry",
+          "description": "Choose the configured entry whose monitored location you want to check."
+        },
+        "event_type": {
+          "name": "Hazard",
+          "description": "Match warnings of this incident type when checking whether a warning covers this entry. Leave blank to match any hazard."
+        }
+      }
     }
   }
 }

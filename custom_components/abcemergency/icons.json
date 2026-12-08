@@ -1,0 +1,15 @@
+{
+  "conditions": {
+    "currently_covered": {
+      "condition": "mdi:map-marker-radius"
+    }
+  },
+  "triggers": {
+    "warning_entered": {
+      "trigger": "mdi:map-marker-alert"
+    },
+    "warning_escalated": {
+      "trigger": "mdi:alert-plus"
+    }
+  }
+}

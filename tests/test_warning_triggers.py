@@ -18,8 +18,8 @@ if not (trigger_module.HAS_CLASS_TRIGGER_API and condition_module.HAS_CLASS_COND
         "class-based trigger/condition API unavailable on this Core", allow_module_level=True
     )
 
-from homeassistant.exceptions import ConditionErrorMessage
-from homeassistant.helpers.condition import ConditionConfig
+from homeassistant.exceptions import ConditionError
+from homeassistant.helpers import condition as condition_helper
 from homeassistant.helpers.trigger import TriggerConfig
 
 from custom_components.abcemergency.const import DOMAIN
@@ -210,10 +210,16 @@ def _snapshot(
 
 
 async def _checker(hass: HomeAssistant, options: dict[str, object]) -> Callable[[], bool]:
-    """Create the currently-covered checker for the given options."""
-    conditions = await condition_module.async_get_conditions(hass)
-    cond = conditions["currently_covered"](hass, ConditionConfig(options=options))
-    return await cond.async_get_checker()  # type: ignore[no-any-return]
+    """Create the currently-covered checker the way Core builds it."""
+    config = await condition_helper.async_validate_condition_config(
+        hass, {"condition": "abcemergency.currently_covered", "options": options}
+    )
+    checker = await condition_helper.async_from_config(hass, config)
+
+    def _check(**kwargs: object) -> bool:
+        return bool(checker(hass, None))
+
+    return _check
 
 
 class TestCurrentlyCoveredCondition:
@@ -243,7 +249,7 @@ class TestCurrentlyCoveredCondition:
             "entry-a": _coordinator(_snapshot([], location_available=False)),
         }
         checker = await _checker(hass, {"config_entry_id": "entry-a"})
-        with pytest.raises(ConditionErrorMessage):
+        with pytest.raises(ConditionError):
             checker(variables=None)
 
     async def test_failed_feed_raises_explicit_error(self, hass: HomeAssistant) -> None:
@@ -251,17 +257,17 @@ class TestCurrentlyCoveredCondition:
             "entry-a": _coordinator(_snapshot([_incident("inc-1")]), last_update_success=False),
         }
         checker = await _checker(hass, {"config_entry_id": "entry-a"})
-        with pytest.raises(ConditionErrorMessage):
+        with pytest.raises(ConditionError):
             checker(variables=None)
 
     async def test_no_snapshot_raises_explicit_error(self, hass: HomeAssistant) -> None:
         hass.data[DOMAIN] = {"entry-a": _coordinator(None)}
         checker = await _checker(hass, {"config_entry_id": "entry-a"})
-        with pytest.raises(ConditionErrorMessage):
+        with pytest.raises(ConditionError):
             checker(variables=None)
 
     async def test_unloaded_entry_raises_explicit_error(self, hass: HomeAssistant) -> None:
         hass.data[DOMAIN] = {}
         checker = await _checker(hass, {"config_entry_id": "entry-a"})
-        with pytest.raises(ConditionErrorMessage):
+        with pytest.raises(ConditionError):
             checker(variables=None)

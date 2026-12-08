@@ -177,6 +177,27 @@ class TestGetNearestIncidentAttrs:
         assert "summary" not in result
         assert "source_name" not in result
         assert "source_url" not in result
+        assert "abc_radio_station" not in result
+        assert "abc_radio_url" not in result
+
+    def test_exposes_abc_radio_station_and_url_when_present(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """The affected ABC local radio station and its link expose on the nearest-incident sensor (#147)."""
+        data = dataclasses.replace(
+            mock_coordinator_data,
+            nearest_incident=dataclasses.replace(
+                mock_coordinator_data.nearest_incident,
+                abc_radio_station="ABC Radio Sydney",
+                abc_radio_url="https://www.abc.net.au/sydney/live",
+            ),
+        )
+
+        result = _get_nearest_incident_attrs(data)
+
+        assert result["abc_radio_station"] == "ABC Radio Sydney"
+        assert result["abc_radio_url"] == "https://www.abc.net.au/sydney/live"
 
 
 class TestGetIncidentsListAttrs:
@@ -1287,6 +1308,58 @@ def test_incident_dict_exposes_authority_age_and_status_for_cards() -> None:
     assert result["warning_url"] == "https://www.abc.net.au/emergency/warning/AUREMER-card"
     assert result["warning_age_text"] == "2 hours ago"
     assert result["warning_status"] == "last known; current validity unknown"
+
+
+def test_incident_dict_exposes_abc_radio_station_and_url() -> None:
+    """Each incidents-list entry carries the affected ABC local radio station and link (#147)."""
+    from datetime import UTC, datetime
+
+    from custom_components.abcemergency.models import Coordinate, EmergencyIncident
+
+    incident = EmergencyIncident(
+        id="AUREMER-radio-card",
+        headline="Koolewong",
+        alert_level="severe",
+        alert_text="Watch and Act",
+        event_type="Bushfire",
+        event_icon="fire",
+        status="Going",
+        size=None,
+        source="NSW RFS",
+        location=Coordinate(latitude=-33.5, longitude=151.3),
+        updated=datetime(2026, 12, 4, tzinfo=UTC),
+        abc_radio_station="ABC Radio Sydney",
+        abc_radio_url="https://www.abc.net.au/sydney/live",
+    )
+    result = _incident_to_dict(incident)
+
+    assert result["abc_radio_station"] == "ABC Radio Sydney"
+    assert result["abc_radio_url"] == "https://www.abc.net.au/sydney/live"
+
+
+def test_incident_dict_omits_abc_radio_fields_when_absent() -> None:
+    """No affected region means no station/url keys, not blank placeholders (#147)."""
+    from datetime import UTC, datetime
+
+    from custom_components.abcemergency.models import Coordinate, EmergencyIncident
+
+    incident = EmergencyIncident(
+        id="AUREMER-no-radio",
+        headline="Koolewong",
+        alert_level="severe",
+        alert_text="Watch and Act",
+        event_type="Bushfire",
+        event_icon="fire",
+        status="Going",
+        size=None,
+        source="NSW RFS",
+        location=Coordinate(latitude=-33.5, longitude=151.3),
+        updated=datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    result = _incident_to_dict(incident)
+
+    assert "abc_radio_station" not in result
+    assert "abc_radio_url" not in result
 
 
 class TestZeroKilometreNearestIncident:

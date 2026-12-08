@@ -46,6 +46,7 @@ from .const import (
     INSTANCE_TYPE_PERSON,
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
+    AffectedAbcRegion,
     AlertLevel,
     AlertLevelInfo,
     ContainmentState,
@@ -73,6 +74,7 @@ from .helpers_geo import point_in_incident
 from .models import Coordinate, CoordinatorData, EmergencyIncident
 from .notification import select_notification_incident
 from .warning_levels import (
+    abc_local_radio_url,
     highest_hazard_severity,
     official_warning_url,
     resolve_warning_levels,
@@ -118,7 +120,8 @@ class _FeatureMetadata(NamedTuple):
 
     Carries AWS tier evidence alongside the affected-area description, plain
     text summary, and attributed source agency fields that the feature array
-    provides but the emergency card omits (issue #141).
+    provides but the emergency card omits (issue #141), plus the affected ABC
+    local radio region, if any (issue #147).
     """
 
     alert_level: str | None
@@ -128,6 +131,7 @@ class _FeatureMetadata(NamedTuple):
     summary: str | None
     source_name: str | None
     source_url: str | None
+    affected_abc_region: AffectedAbcRegion | None
 
 
 # Shared default when a card's id has no matching feature; every field is None.
@@ -139,6 +143,7 @@ _EMPTY_FEATURE_METADATA = _FeatureMetadata(
     summary=None,
     source_name=None,
     source_url=None,
+    affected_abc_region=None,
 )
 
 
@@ -270,9 +275,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Joins the AWS tier evidence used for warning resolution together with
         the optional affected-area description, plain-text summary, and
         attributed source agency fields the feature array carries but the
-        emergency card does not (issue #141). A feature with no matching ID
-        contributes nothing; a feature missing one of these optional fields
-        leaves that slot None for the caller to handle without error.
+        emergency card does not (issue #141), plus the affected ABC local
+        radio region, if the feed provides one (issue #147). A feature with
+        no matching ID contributes nothing; a feature missing one of these
+        optional fields leaves that slot None for the caller to handle
+        without error.
         """
         metadata: dict[str, _FeatureMetadata] = {}
         for feature in features:
@@ -288,6 +295,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     summary=properties.get("textSummary"),
                     source_name=properties.get("orgName"),
                     source_url=properties.get("orgWeb"),
+                    affected_abc_region=properties.get("affectedAbcRegion"),
                 )
         return metadata
 
@@ -652,6 +660,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 feature_summary=matched.summary,
                 feature_source_name=matched.source_name,
                 feature_source_url=matched.source_url,
+                feature_affected_abc_region=matched.affected_abc_region,
             )
             if incident:
                 incidents.append(incident)
@@ -720,6 +729,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 feature_summary=matched.summary,
                 feature_source_name=matched.source_name,
                 feature_source_url=matched.source_url,
+                feature_affected_abc_region=matched.affected_abc_region,
             )
             if incident:
                 all_incidents.append(incident)
@@ -863,6 +873,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         feature_summary: str | None = None,
         feature_source_name: str | None = None,
         feature_source_url: str | None = None,
+        feature_affected_abc_region: AffectedAbcRegion | None = None,
     ) -> EmergencyIncident | None:
         """Create an EmergencyIncident from raw API data.
 
@@ -878,6 +889,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 (``orgName``), or None when the source omits it (issue #141).
             feature_source_url: Matched feature's attributed agency homepage
                 (``orgWeb``), or None when the source omits it (issue #141).
+            feature_affected_abc_region: Matched feature's affected ABC local
+                radio region (``affectedAbcRegion``), or None when the source
+                omits it (issue #147). A station lookup failure here never
+                affects the warning tier or instructions.
 
         Returns:
             Processed EmergencyIncident or None if coordinates can't be extracted.
@@ -937,6 +952,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
         freshness, age_seconds = warning_freshness(updated)
 
+        # Affected ABC local radio station: a plain brand name plus a verified
+        # user-initiated link, built only from feed data already present on
+        # the matched feature. A missing or unsafe region slug (station
+        # lookup failure) silently yields no link; it never raises and never
+        # affects the warning tier/instructions computed above (issue #147).
+        abc_radio_station: str | None = None
+        abc_radio_url: str | None = None
+        if feature_affected_abc_region is not None:
+            abc_radio_station = sanitize_plain_text(feature_affected_abc_region.get("brandName"))
+            abc_radio_url = abc_local_radio_url(feature_affected_abc_region.get("region"))
+
         return EmergencyIncident(
             id=emergency["id"],
             headline=emergency["headline"],
@@ -965,6 +991,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             summary=sanitize_plain_text(feature_summary),
             source_name=sanitize_plain_text(feature_source_name),
             source_url=sanitize_web_url(feature_source_url),
+            abc_radio_station=abc_radio_station,
+            abc_radio_url=abc_radio_url,
         )
 
     def _extract_location_and_geometry(

@@ -836,6 +836,17 @@ When enabled, the integration creates geo-location entities for mapping incident
 | `direction` | string | Compass direction from monitored location |
 | `updated` | string | ISO 8601 timestamp of last update |
 | `size` | string | Affected area size (for fires, when available) |
+| `abc_radio_station` | string | Affected ABC local radio station brand name (e.g., `ABC Radio Sydney`), present only when the source carries this regional metadata |
+| `abc_radio_url` | string | Public ABC local radio live-audio page for that station (e.g., `https://www.abc.net.au/sydney/live`), present only when a safe link could be built |
+
+Both `abc_radio_station` and `abc_radio_url` are a regional broadcast reference,
+not the official warning. The station may be relevant to the affected area, but
+it carries no guarantee of covering this specific incident, and it is never a
+substitute for `warning_url` or `instructions`. A failed or missing lookup
+(no regional metadata, or an unrecognized region slug) simply omits both
+attributes; it never affects the incident's warning tier or instructions
+(issue #147). See [Accessible Radio Station Links](#accessible-radio-station-links)
+below for a links-only dashboard presentation.
 
 **GeoJSON Geometry Attributes:**
 
@@ -885,6 +896,42 @@ type: map
 geo_location_sources:
   - "ABC Emergency (Home)"  # Must be quoted due to spaces/parentheses
 ```
+
+---
+
+### Accessible Radio Station Links
+
+`abc_radio_station` and `abc_radio_url` (issue #147) describe the ABC local
+radio station that may cover the affected area, with a plain, user-initiated
+link to that station's public live-audio page. The integration never plays,
+polls, or streams that page itself: opening it is the listener's own action.
+
+A links-only markdown card keeps the distinction clear — regional broadcast
+versus official warning — and gives the link a real accessible name instead of
+a bare URL, so a keyboard or screen-reader user hears "Listen to ABC Radio
+Sydney" rather than just the link text:
+
+```yaml
+type: markdown
+content: |
+  {% set station = state_attr('sensor.abc_emergency_home_nearest_incident', 'abc_radio_station') %}
+  {% set station_url = state_attr('sensor.abc_emergency_home_nearest_incident', 'abc_radio_url') %}
+  {% if station %}
+  **Regional radio ({{ station }}):** This is a regional broadcast reference,
+  not the official warning instruction.
+  {% if station_url %}
+  [Listen to {{ station }}]({{ station_url }})
+  {% endif %}
+  {% endif %}
+```
+
+The link text names the station (`Listen to ABC Radio Sydney`), which is
+itself the accessible label a screen reader announces for a markdown link —
+no separate `aria-label` markup is needed or supported in the Lovelace
+markdown card. When `abc_radio_url` is absent (a station lookup failure, or no
+regional metadata at all), the card shows the station name alone with no
+dead link, and when `abc_radio_station` is also absent the whole block is
+skipped.
 
 ---
 

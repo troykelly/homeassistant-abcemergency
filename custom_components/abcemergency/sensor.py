@@ -11,7 +11,8 @@ Sensors created depend on instance type:
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.sensor import (
@@ -32,7 +33,12 @@ from .const import (
     AlertLevel,
 )
 from .coordinator import ABCEmergencyCoordinator
-from .entity import ABCEmergencyEntity
+from .dashboard_state import (
+    dashboard_state_attributes,
+    dashboard_state_unknown_attributes,
+    dashboard_state_value,
+)
+from .entity import ABCEmergencyEntity, entity_source_for_entry
 from .models import CoordinatorData, EmergencyIncident
 from .warning_levels import format_warning_age, warning_status_label
 
@@ -44,9 +50,14 @@ if TYPE_CHECKING:
 class ABCEmergencySensorEntityDescription(SensorEntityDescription):
     """Entity description for ABC Emergency sensors."""
 
-    value_fn: Callable[[CoordinatorData], int | float | str | None]
+    value_fn: Callable[[CoordinatorData], int | float | str | datetime | None]
     attr_fn: Callable[[CoordinatorData], dict[str, Any]] | None = None
     location_only: bool = False  # Only for zone/person instances
+    # True when value_fn already reports its own "unknown" state for a lost
+    # GPS/feed, so the entity itself must stay available instead of becoming
+    # unavailable (which would hide that explicit unknown behind a blank
+    # dashboard tile). See issue #148, review finding 1.
+    reports_own_unknown: bool = False
 
 
 def _notification_incident_attr(data: CoordinatorData) -> dict[str, Any] | None:
@@ -74,19 +85,40 @@ def _get_nearest_incident_attrs(data: CoordinatorData) -> dict[str, Any]:
     if not data.nearest_incident:
         record = _notification_incident_attr(data)
         return {} if record is None else {"notification_incident": record}
-    return {
-        "headline": data.nearest_incident.headline,
-        "alert_level": data.nearest_incident.alert_level,
-        "official_warning_tier": data.nearest_incident.official_warning_tier,
-        "hazard_severity": data.nearest_incident.hazard_severity,
-        "warning_freshness": data.nearest_incident.warning_freshness,
-        "warning_age_seconds": data.nearest_incident.warning_age_seconds,
-        "event_type": data.nearest_incident.event_type,
-        "direction": data.nearest_incident.direction,
-        "contains_point": data.nearest_incident.contains_point,
-        "has_polygon": data.nearest_incident.has_polygon,
+    nearest = data.nearest_incident
+    attrs: dict[str, Any] = {
+        "headline": nearest.headline,
+        "alert_level": nearest.alert_level,
+        "official_warning_tier": nearest.official_warning_tier,
+        "hazard_severity": nearest.hazard_severity,
+        "warning_freshness": nearest.warning_freshness,
+        "warning_age_seconds": nearest.warning_age_seconds,
+        "event_type": nearest.event_type,
+        "direction": nearest.direction,
+        "contains_point": nearest.contains_point,
+        "has_polygon": nearest.has_polygon,
         "notification_incident": _notification_incident_attr(data),
     }
+    # Affected area, plain-text summary, and attributed source for this one
+    # incident's detail view. Missing fields are omitted, not shown blank
+    # (issue #141). This sensor describes a single incident, so the detail
+    # text is not repeated across every aggregate incidents-list sensor.
+    if nearest.area_description:
+        attrs["area_description"] = nearest.area_description
+    if nearest.summary:
+        attrs["summary"] = nearest.summary
+    if nearest.source_name:
+        attrs["source_name"] = nearest.source_name
+    if nearest.source_url:
+        attrs["source_url"] = nearest.source_url
+    # Affected ABC local radio station: plain brand name plus a verified,
+    # user-initiated link only (issue #147). Omitted, not blank, when the
+    # source carries no regional metadata.
+    if nearest.abc_radio_station:
+        attrs["abc_radio_station"] = nearest.abc_radio_station
+    if nearest.abc_radio_url:
+        attrs["abc_radio_url"] = nearest.abc_radio_url
+    return attrs
 
 
 def _warning_age_text(age_seconds: int | None) -> str | None:
@@ -104,7 +136,7 @@ def _incident_to_dict(incident: EmergencyIncident) -> dict[str, Any]:
         Dictionary containing id, headline, alert_level, event_type, distance_km,
         direction, contains_point, and has_polygon.
     """
-    return {
+    result: dict[str, Any] = {
         "id": incident.id,
         "headline": incident.headline,
         "alert_level": incident.alert_level,
@@ -122,6 +154,14 @@ def _incident_to_dict(incident: EmergencyIncident) -> dict[str, Any]:
         "contains_point": incident.contains_point,
         "has_polygon": incident.has_polygon,
     }
+    # Affected ABC local radio station: plain brand name plus a verified,
+    # user-initiated link only (issue #147). Omitted, not blank, when the
+    # source carries no regional metadata.
+    if incident.abc_radio_station:
+        result["abc_radio_station"] = incident.abc_radio_station
+    if incident.abc_radio_url:
+        result["abc_radio_url"] = incident.abc_radio_url
+    return result
 
 
 def _get_incidents_list_attrs(data: CoordinatorData) -> dict[str, Any]:
@@ -279,6 +319,12 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
         ),
     ),
     ABCEmergencySensorEntityDescription(
+        key="last_successful_feed_check",
+        translation_key="last_successful_feed_check",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda data: data.last_successful_feed_check,
+    ),
+    ABCEmergencySensorEntityDescription(
         key="advices",
         translation_key="advices",
         state_class=SensorStateClass.MEASUREMENT,
@@ -306,11 +352,24 @@ LOCATION_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = 
         device_class=SensorDeviceClass.DISTANCE,
         native_unit_of_measurement=UnitOfLength.KILOMETERS,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: (
-            round(data.nearest_distance_km, 1) if data.nearest_distance_km is not None else None
-        ),
+        # Keep the native value at full precision so small distances (for
+        # example 40 metres / 0.04 km) are not rounded away to 0.0 before
+        # Home Assistant performs unit conversion or a numeric automation
+        # compares it to a threshold. Display rounding is delegated to
+        # suggested_display_precision, which HA applies only for display
+        # (issue #153).
+        suggested_display_precision=1,
+        value_fn=lambda data: data.nearest_distance_km,
         attr_fn=_get_nearest_incident_attrs,
         location_only=True,
+    ),
+    ABCEmergencySensorEntityDescription(
+        key="warning_state",
+        translation_key="warning_state",
+        value_fn=dashboard_state_value,
+        attr_fn=dashboard_state_attributes,
+        location_only=True,
+        reports_own_unknown=True,
     ),
 )
 
@@ -336,7 +395,7 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         super().__init__(coordinator, config_entry)
         self.entity_description = description
         self._attr_unique_id = f"{config_entry.entry_id}_{description.key}"
-        self._instance_source = config_entry.title or "ABC Emergency"
+        self._instance_source = entity_source_for_entry(config_entry)
 
     def _get_geo_location_entity_id(self, incident_id: str) -> str:
         """Generate geo_location entity ID for a given incident.
@@ -354,9 +413,46 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         return f"geo_location.{slugify(unique_id)}"
 
     @property
-    def native_value(self) -> int | float | str | None:
-        """Return the sensor value."""
-        return self.entity_description.value_fn(self.data)
+    def available(self) -> bool:
+        """Return whether this entity is available.
+
+        A sensor whose value function already reports its own explicit
+        ``unknown`` state for a lost GPS or feed (``reports_own_unknown``)
+        must stay available so that explicit state reaches the dashboard,
+        instead of the base per-location ``available`` hiding it behind a
+        blank "unavailable" tile (issue #148, review finding 1). It still
+        goes unavailable while the coordinator has never completed its
+        first refresh, since there is no data at all to derive a value from.
+        """
+        if self.entity_description.reports_own_unknown:
+            return self.coordinator.data is not None
+        return super().available
+
+    @property
+    def native_value(self) -> int | float | str | datetime | None:
+        """Return the sensor value.
+
+        When the entity description reports its own unknown state and the
+        coordinator's most recent poll failed (lost GPS, lost feed, or any
+        other ``UpdateFailed``), the value function receives a reset dataset
+        rather than the coordinator's own stale success-time snapshot.
+        """
+        return self.entity_description.value_fn(self._effective_data())
+
+    def _effective_data(self) -> CoordinatorData:
+        """Return the data value_fn/attr_fn should read for this sensor.
+
+        For most sensors this is simply the latest coordinator snapshot. A
+        sensor that reports its own unknown state instead receives a reset
+        "unavailable" snapshot whenever the coordinator's last poll failed,
+        so a failed feed poll reads as unknown rather than silently serving
+        stale data because self.available no longer gates the entity.
+        """
+        data = self.data
+        reports_own_unknown = self.entity_description.reports_own_unknown
+        if reports_own_unknown and not self.coordinator.last_update_success:
+            return replace(data, location_available=False, nearby_count=None)
+        return data
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
@@ -366,6 +462,11 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         to dynamically discover geo_location entities.
         """
         if self.entity_description.attr_fn:
+            if (
+                self.entity_description.reports_own_unknown
+                and not self.coordinator.last_update_success
+            ):
+                return dashboard_state_unknown_attributes()
             attrs = self.entity_description.attr_fn(self.data)
             # Add entity_ids for any sensor that has an incidents list
             if "incidents" in attrs:

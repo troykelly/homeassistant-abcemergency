@@ -2,6 +2,10 @@
 
 Display ABC Emergency incidents on Home Assistant dashboard maps.
 
+> Looking for a single-tile warning status view instead of a map? See the
+> [Dashboard Walkthrough](dashboard-walkthrough.md) for a no-custom-card
+> inside/nearby/none/unknown status card.
+
 ---
 
 ## Quick Start
@@ -17,7 +21,7 @@ Each ABC Emergency instance uses its **configuration title** as the source name:
 | State (NSW) | ABC Emergency (NSW) | `"ABC Emergency (NSW)"` |
 | State (VIC) | ABC Emergency (VIC) | `"ABC Emergency (VIC)"` |
 | Zone | ABC Emergency (Home) | `"ABC Emergency (Home)"` |
-| Zone | ABC Emergency (Treehouse) | `"ABC Emergency (Treehouse)"` |
+| Zone | ABC Emergency (Your Zone) | `"ABC Emergency (Your Zone)"` |
 | Person | ABC Emergency (Dad) | `"ABC Emergency (Dad)"` |
 
 The source name is exactly what you see in **Settings → Devices & Services → ABC Emergency**.
@@ -149,7 +153,7 @@ cards:
   - type: horizontal-stack
     cards:
       - type: entity
-        entity: sensor.abc_emergency_home_incidents_nearby
+        entity: sensor.abc_emergency_home_nearby_incidents
         name: Nearby
       - type: entity
         entity: sensor.abc_emergency_home_bushfires
@@ -288,10 +292,10 @@ automation:
   - alias: "Show Emergency Map"
     trigger:
       - platform: state
-        entity_id: sensor.abc_emergency_home_incidents_nearby
+        entity_id: sensor.abc_emergency_home_nearby_incidents
     condition:
       - condition: numeric_state
-        entity_id: sensor.abc_emergency_home_incidents_nearby
+        entity_id: sensor.abc_emergency_home_nearby_incidents
         above: 0
     action:
       - service: browser_mod.popup

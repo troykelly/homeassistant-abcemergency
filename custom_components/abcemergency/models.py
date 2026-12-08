@@ -56,6 +56,20 @@ class EmergencyIncident:
         geometry_type: Original geometry type (Point, Polygon, MultiPolygon, GeometryCollection).
         polygons: List of stored polygons for point-in-polygon testing.
         has_polygon: Whether this incident has polygon data for containment testing.
+        area_description: Concise plain-text description of the affected area
+            (feature ``areaDesc``), or None when the source omits it.
+        summary: Plain-text incident summary (feature ``textSummary``), or None
+            when the source omits it. Never the official protective action.
+        source_name: Attributed source agency name (feature ``orgName``), or
+            None when the source omits it. Falls back to ``source`` for display.
+        source_url: Attributed source agency homepage (feature ``orgWeb``), or
+            None when the source omits it. Never the official warning action.
+        abc_radio_station: Affected ABC local radio station brand name
+            (feature ``affectedAbcRegion.brandName``), or None when the source
+            omits regional metadata. Never a frequency or streaming address.
+        abc_radio_url: Public, user-initiated ABC local radio live-audio link
+            built only from a safe region slug, or None when no safe link can
+            be built. Never fetched, polled, or autoplayed by the integration.
     """
 
     id: str
@@ -82,6 +96,12 @@ class EmergencyIncident:
     polygons: list[StoredPolygon] | None = None
     has_polygon: bool = False
     contains_point: bool | None = None
+    area_description: str | None = None
+    summary: str | None = None
+    source_name: str | None = None
+    source_url: str | None = None
+    abc_radio_station: str | None = None
+    abc_radio_url: str | None = None
     # Cache for prepared Shapely geometries (not serializable, excluded from repr)
     _prepared_polygons: list[Any] | None = field(default=None, repr=False, compare=False)
 
@@ -143,6 +163,8 @@ class CoordinatorData:
         highest_containing_alert_level: Compatibility level bucket among containing incidents.
         highest_containing_official_warning_tier: Highest explicitly issued AWS tier in containment.
         notification_incident: Single incident selected for notifications (zone/person only).
+        last_successful_feed_check: UTC time of the last ABC response processed successfully,
+            or None before the first success. Separate from incident update times.
     """
 
     incidents: list[EmergencyIncident] = field(default_factory=list)
@@ -166,3 +188,4 @@ class CoordinatorData:
     highest_containing_alert_level: str = ""
     highest_containing_official_warning_tier: str = ""
     notification_incident: NotificationIncident | None = None
+    last_successful_feed_check: datetime | None = None

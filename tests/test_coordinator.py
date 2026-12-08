@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import Event
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -5216,6 +5217,188 @@ async def test_feature_alert_type_incident_cannot_create_aws_warning_tier(
     assert incident.alert_level == ""
 
 
+def _build_metadata_emergency(emergency_id: str | None, headline: str) -> dict:
+    """Build a minimal state-mode emergency card for feature-metadata tests (#141)."""
+    card: dict = {
+        "headline": headline,
+        "to": "/emergency/warning/metadata-card",
+        "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate", "style": "moderate"},
+        "emergencyTimestampPrepared": {"updatedTime": "2025-12-06T05:53:02+00:00"},
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {"type": "Bushfire", "size": None, "status": "Active", "source": "RFS"},
+        "geometry": {"type": "Point", "coordinates": [151.2, -33.8]},
+    }
+    if emergency_id is not None:
+        card["id"] = emergency_id
+    return card
+
+
+def _build_metadata_feature(feature_id: str, properties: dict) -> dict:
+    """Build a minimal Feature with the given optional metadata properties (#141)."""
+    return {
+        "type": "Feature",
+        "id": feature_id,
+        "geometry": {"type": "Point", "coordinates": [151.2, -33.8]},
+        "properties": {"id": feature_id, **properties},
+    }
+
+
+@pytest.mark.asyncio
+async def test_create_incident_joins_area_description_summary_and_source_from_feature(
+    hass: HomeAssistant,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """The matched feature's areaDesc/textSummary/orgName/orgWeb populate incident details."""
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        MagicMock(),
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+
+    incident = coordinator._create_incident(
+        _build_metadata_emergency("AUREMER-detail-1", "Bulloo River"),
+        latitude=None,
+        longitude=None,
+        feature_area_description="Queensland: Bulloo River downstream of Quilpie",
+        feature_summary="The Bureau of Meteorology has issued a Flood Warning.",
+        feature_source_name="Bureau of Meteorology",
+        feature_source_url="http://www.bom.gov.au/",
+    )
+
+    assert incident is not None
+    assert incident.area_description == "Queensland: Bulloo River downstream of Quilpie"
+    assert incident.summary == "The Bureau of Meteorology has issued a Flood Warning."
+    assert incident.source_name == "Bureau of Meteorology"
+    assert incident.source_url == "http://www.bom.gov.au/"
+
+
+@pytest.mark.asyncio
+async def test_create_incident_missing_optional_feature_fields_leaves_them_none(
+    hass: HomeAssistant,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """A feature missing areaDesc/textSummary/org fields leaves them None, no error."""
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        MagicMock(),
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+
+    incident = coordinator._create_incident(
+        _build_metadata_emergency("AUREMER-detail-2", "No metadata"),
+        latitude=None,
+        longitude=None,
+    )
+
+    assert incident is not None
+    assert incident.area_description is None
+    assert incident.summary is None
+    assert incident.source_name is None
+    assert incident.source_url is None
+
+
+@pytest.mark.asyncio
+async def test_process_state_emergencies_joins_metadata_by_id_reordered_and_missing(
+    hass: HomeAssistant,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """Join is by ID, independent of array order, across two different warnings.
+
+    Covers: a reordered feature array, missing optional fields on one feature,
+    a card with no matching feature at all, and two distinct warning types.
+    """
+    first_emergency = _build_metadata_emergency("AUREMER-first", "North East Pastoral")
+    second_emergency = _build_metadata_emergency("AUREMER-second", "Nimbin Rd, Koolewong")
+    unmatched_emergency = _build_metadata_emergency("AUREMER-unmatched", "No feature at all")
+
+    # Features are listed in a different order than the emergencies, and the
+    # second feature omits textSummary/orgWeb entirely (observed for some
+    # incident types, issue #141 evidence).
+    second_feature = _build_metadata_feature(
+        "AUREMER-second",
+        {
+            "areaDesc": "Nimbin Rd area",
+            "orgName": "NSW Rural Fire Service",
+            # textSummary and orgWeb intentionally omitted.
+        },
+    )
+    first_feature = _build_metadata_feature(
+        "AUREMER-first",
+        {
+            "areaDesc": "North East Pastoral",
+            "textSummary": "The Bureau of Meteorology has issued a Severe heatwave warning.",
+            "orgName": "Bureau of Meteorology",
+            "orgWeb": "http://www.bom.gov.au/",
+        },
+    )
+
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        MagicMock(),
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+
+    result = coordinator._process_state_emergencies(
+        [first_emergency, second_emergency, unmatched_emergency],
+        [second_feature, first_feature],
+    )
+
+    by_id = {incident.id: incident for incident in result.incidents}
+    assert len(by_id) == 3
+
+    first = by_id["AUREMER-first"]
+    assert first.area_description == "North East Pastoral"
+    assert first.summary == "The Bureau of Meteorology has issued a Severe heatwave warning."
+    assert first.source_name == "Bureau of Meteorology"
+    assert first.source_url == "http://www.bom.gov.au/"
+
+    second = by_id["AUREMER-second"]
+    assert second.area_description == "Nimbin Rd area"
+    assert second.source_name == "NSW Rural Fire Service"
+    assert second.summary is None
+    assert second.source_url is None
+
+    unmatched = by_id["AUREMER-unmatched"]
+    assert unmatched.area_description is None
+    assert unmatched.summary is None
+    assert unmatched.source_name is None
+    assert unmatched.source_url is None
+
+
+@pytest.mark.asyncio
+async def test_create_incident_strips_html_and_rejects_bogus_source_url(
+    hass: HomeAssistant,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """A summary with HTML is rendered as plain text; an unsafe link is dropped."""
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        MagicMock(),
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+
+    incident = coordinator._create_incident(
+        _build_metadata_emergency("AUREMER-detail-3", "HTML summary"),
+        latitude=None,
+        longitude=None,
+        feature_summary="<p>Evacuate <b>now</b>.</p>",
+        feature_source_url="javascript:alert(1)",
+    )
+
+    assert incident is not None
+    assert incident.summary == "Evacuate now ."
+    assert "<" not in incident.summary
+    assert incident.source_url is None
+
+
 @pytest.mark.asyncio
 async def test_process_emergencies_uses_nested_explicit_tier_and_preserves_unknown_hazard(
     hass: HomeAssistant,
@@ -5419,3 +5602,299 @@ async def test_geometry_collection_flattens_multipolygon_members(
     assert len(incident.polygons) == 2
     assert incident.polygons[0]["outer_ring"] == multipolygon["coordinates"][0][0]
     assert incident.polygons[1]["outer_ring"] == multipolygon["coordinates"][1][0]
+
+
+def _variant_emergency(emergency_id: str | None) -> dict:
+    """Build a minimal state-mode card; id is omitted when None (issue #146)."""
+    card: dict = {
+        "headline": "Variant card",
+        "to": "/emergency/warning/variant",
+        "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate", "style": "moderate"},
+        "emergencyTimestampPrepared": {"updatedTime": "2026-12-04T06:33:00+00:00"},
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {"type": None, "size": None, "status": "Active", "source": "RFS"},
+        "geometry": {"type": "Point", "coordinates": [151.2, -33.8]},
+    }
+    if emergency_id is not None:
+        card["id"] = emergency_id
+    return card
+
+
+class TestLiveApiVariants:
+    """Pin documented live API variants (issue #146): missing IDs, absent keys, zero counters."""
+
+    async def test_response_without_features_key_does_not_crash(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """A response that omits the optional features key is processed, not raised."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={
+                "emergencies": [_variant_emergency("AUREMER-nofeatures")],
+                "stateName": "nsw",
+                "incidentsNumber": 1,
+                "stateCount": 1,
+            }
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+
+        data = await coordinator._async_update_data()
+
+        assert data.total_count == 1
+        assert data.incidents[0].id == "AUREMER-nofeatures"
+
+    async def test_card_without_id_is_skipped_and_valid_card_kept(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """An id-less card never crashes or merges; identified cards still publish."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={
+                "emergencies": [
+                    _variant_emergency(None),
+                    _variant_emergency("AUREMER-with-id"),
+                ],
+                "features": [],
+                "stateName": "nsw",
+                "incidentsNumber": 2,
+                "stateCount": 2,
+            }
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+
+        data = await coordinator._async_update_data()
+
+        assert data.total_count == 1
+        assert [incident.id for incident in data.incidents] == ["AUREMER-with-id"]
+
+    async def test_zero_counters_with_nonempty_emergencies_are_ignored(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Zero incidentsNumber/stateCount never replaces the non-empty emergencies list."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={
+                "emergencies": [_variant_emergency("AUREMER-zero-counter")],
+                "features": [],
+                "stateName": "nsw",
+                "incidentsNumber": 0,
+                "stateCount": 0,
+            }
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+
+        data = await coordinator._async_update_data()
+
+        assert data.total_count == 1
+        assert data.highest_alert_level is not None
+
+
+class TestLastSuccessfulFeedCheck:
+    """Issue #144: last successful ABC feed check is separate from incident update time."""
+
+    async def test_initial_value_is_none_before_any_success(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Truthful initial state: no successful check has happened yet."""
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+
+        assert coordinator._last_successful_feed_check is None
+
+    async def test_successful_state_poll_sets_timestamp(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        empty_api_response: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """A successful ABC response sets the feed check time to now (UTC)."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        freezer.move_to("2026-12-04T01:00:00+00:00")
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+
+        data = await coordinator._async_update_data()
+
+        assert data.last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
+
+    async def test_unchanged_empty_success_advances_timestamp(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        empty_api_response: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """An empty successful response on a later poll advances the feed check time."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        freezer.move_to("2026-12-04T01:00:00+00:00")
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        await coordinator._async_update_data()
+
+        freezer.move_to("2026-12-04T01:05:00+00:00")
+        data = await coordinator._async_update_data()
+
+        assert data.last_successful_feed_check == datetime(2026, 12, 4, 1, 5, tzinfo=UTC)
+
+    async def test_connection_error_keeps_last_success(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        empty_api_response: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """A connection error does not advance the feed check time."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        freezer.move_to("2026-12-04T01:00:00+00:00")
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        await coordinator._async_update_data()
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=ABCEmergencyConnectionError("timeout")
+        )
+        freezer.move_to("2026-12-04T01:05:00+00:00")
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+        assert coordinator._last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
+
+    async def test_api_error_keeps_last_success(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        empty_api_response: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """An ABC API error does not advance the feed check time."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        freezer.move_to("2026-12-04T01:00:00+00:00")
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        await coordinator._async_update_data()
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=ABCEmergencyAPIError("500")
+        )
+        freezer.move_to("2026-12-04T01:05:00+00:00")
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+        assert coordinator._last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
+
+    async def test_parse_failure_does_not_advance_timestamp(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        empty_api_response: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """A response that fails to process does not count as a successful check."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        freezer.move_to("2026-12-04T01:00:00+00:00")
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        await coordinator._async_update_data()
+
+        # Emergency without the fields the processor requires -> KeyError while parsing.
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={"emergencies": [{"id": "bad"}], "features": []}
+        )
+        freezer.move_to("2026-12-04T01:05:00+00:00")
+        with pytest.raises(KeyError):
+            await coordinator._async_update_data()
+
+        assert coordinator._last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
+
+    async def test_person_without_location_does_not_request_or_advance(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        empty_api_response: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """A skipped GPS poll makes no ABC request and keeps the last success time."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        hass.states.async_set("person.john", "home", {"latitude": -33.8688, "longitude": 151.2093})
+        freezer.move_to("2026-12-04T01:00:00+00:00")
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+        await coordinator._async_update_data()
+
+        hass.states.async_set("person.john", "unknown", {})
+        mock_client.async_get_emergencies_by_state.reset_mock()
+        freezer.move_to("2026-12-04T01:05:00+00:00")
+        data = await coordinator._async_update_data()
+
+        mock_client.async_get_emergencies_by_state.assert_not_called()
+        assert data.location_available is False
+        assert data.last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)

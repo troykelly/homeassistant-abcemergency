@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
@@ -46,6 +46,7 @@ from .const import (
     INSTANCE_TYPE_PERSON,
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
+    AffectedAbcRegion,
     AlertLevel,
     AlertLevelInfo,
     ContainmentState,
@@ -66,11 +67,14 @@ from .helpers import (
     calculate_distance,
     get_bearing,
     get_state_from_coordinates,
+    sanitize_plain_text,
+    sanitize_web_url,
 )
 from .helpers_geo import point_in_incident
 from .models import Coordinate, CoordinatorData, EmergencyIncident
 from .notification import select_notification_incident
 from .warning_levels import (
+    abc_local_radio_url,
     highest_hazard_severity,
     official_warning_url,
     resolve_warning_levels,
@@ -109,6 +113,38 @@ class _ContainmentSummary(TypedDict):
     inside_advice: bool
     highest_containing_alert_level: str
     highest_containing_official_warning_tier: str
+
+
+class _FeatureMetadata(NamedTuple):
+    """Optional per-incident metadata joined from the matched GeoJSON feature.
+
+    Carries AWS tier evidence alongside the affected-area description, plain
+    text summary, and attributed source agency fields that the feature array
+    provides but the emergency card omits (issue #141), plus the affected ABC
+    local radio region, if any (issue #147).
+    """
+
+    alert_level: str | None
+    alert_type: FeatureAlertTypeLiteral | None
+    alert_info: AlertLevelInfo | None
+    area_description: str | None
+    summary: str | None
+    source_name: str | None
+    source_url: str | None
+    affected_abc_region: AffectedAbcRegion | None
+
+
+# Shared default when a card's id has no matching feature; every field is None.
+_EMPTY_FEATURE_METADATA = _FeatureMetadata(
+    alert_level=None,
+    alert_type=None,
+    alert_info=None,
+    area_description=None,
+    summary=None,
+    source_name=None,
+    source_url=None,
+    affected_abc_region=None,
+)
 
 
 class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
@@ -168,6 +204,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._seen_incidents: dict[str, str] = {}
         self._first_refresh: bool = True
 
+        # Last time an ABC response was fetched and processed successfully (UTC).
+        # Not advanced by failed requests, parse failures, or skipped GPS polls.
+        self._last_successful_feed_check: datetime | None = None
+
         # Containment tracking for enter/exit events
         # Maps incident ID to its previous containment state (was_containing, alert_level)
         # This tracks actual containment state, not just ID presence, to detect:
@@ -195,6 +235,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         return self._instance_type
 
+    @property
+    def selected_state(self) -> str | None:
+        """Return the configured state code, or None when not in state mode.
+
+        Returns:
+            The state/territory code used for state mode, otherwise None.
+        """
+        return self._state
+
     def _load_radii(self) -> dict[str, int]:
         """Load radius configuration from entry data/options."""
 
@@ -220,21 +269,33 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     @staticmethod
     def _feature_alert_metadata(
         features: list[Feature],
-    ) -> dict[str, tuple[str | None, FeatureAlertTypeLiteral | None, AlertLevelInfo | None]]:
-        """Map feature AWS fields to source incidents by matching feature ID."""
-        metadata: dict[
-            str,
-            tuple[str | None, FeatureAlertTypeLiteral | None, AlertLevelInfo | None],
-        ] = {}
+    ) -> dict[str, _FeatureMetadata]:
+        """Map feature fields to source incidents by matching feature ID.
+
+        Joins the AWS tier evidence used for warning resolution together with
+        the optional affected-area description, plain-text summary, and
+        attributed source agency fields the feature array carries but the
+        emergency card does not (issue #141), plus the affected ABC local
+        radio region, if the feed provides one (issue #147). A feature with
+        no matching ID contributes nothing; a feature missing one of these
+        optional fields leaves that slot None for the caller to handle
+        without error.
+        """
+        metadata: dict[str, _FeatureMetadata] = {}
         for feature in features:
             properties = feature.get("properties", {})
             feature_id = feature.get("id") or properties.get("id")
             if feature_id:
                 nested = properties.get("alertLevelInfoPrepared")
-                metadata[feature_id] = (
-                    properties.get("alertLevel"),
-                    properties.get("alertType"),
-                    nested,
+                metadata[feature_id] = _FeatureMetadata(
+                    alert_level=properties.get("alertLevel"),
+                    alert_type=properties.get("alertType"),
+                    alert_info=nested,
+                    area_description=properties.get("areaDesc"),
+                    summary=properties.get("textSummary"),
+                    source_name=properties.get("orgName"),
+                    source_url=properties.get("orgWeb"),
+                    affected_abc_region=properties.get("affectedAbcRegion"),
                 )
         return metadata
 
@@ -413,6 +474,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             data = await self._update_person_mode()
         else:
             raise UpdateFailed(f"Unknown instance type: {self._instance_type}")
+        data = replace(data, last_successful_feed_check=self._last_successful_feed_check)
 
         # Detect new incidents and fire events
         await self._handle_new_incident_detection(data)
@@ -465,14 +527,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
             response["emergencies"],
-            response["features"],
+            response.get("features", []),
             self._state,
         )
 
-        return self._process_state_emergencies(
+        data = self._process_state_emergencies(
             filtered_emergencies,
-            response["features"],
+            response.get("features", []),
         )
+        self._last_successful_feed_check = datetime.now(UTC)
+        return data
 
     async def _update_zone_mode(self) -> CoordinatorData:
         """Fetch data for zone mode (incidents near a fixed location)."""
@@ -498,17 +562,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
             response["emergencies"],
-            response["features"],
+            response.get("features", []),
             state,
         )
 
-        return self._process_location_emergencies(
+        data = self._process_location_emergencies(
             filtered_emergencies,
             self._latitude,
             self._longitude,
             INSTANCE_TYPE_ZONE,
-            response["features"],
+            response.get("features", []),
         )
+        self._last_successful_feed_check = datetime.now(UTC)
+        return data
 
     async def _update_person_mode(self) -> CoordinatorData:
         """Fetch data for person mode (incidents near a person's location)."""
@@ -567,17 +633,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
             response["emergencies"],
-            response["features"],
+            response.get("features", []),
             state,
         )
 
-        return self._process_location_emergencies(
+        data = self._process_location_emergencies(
             filtered_emergencies,
             latitude,
             longitude,
             INSTANCE_TYPE_PERSON,
-            response["features"],
+            response.get("features", []),
         )
+        self._last_successful_feed_check = datetime.now(UTC)
+        return data
 
     def _process_state_emergencies(
         self,
@@ -596,16 +664,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         feature_metadata = self._feature_alert_metadata(features or [])
 
         for emergency in emergencies:
-            feature_level, feature_type, feature_info = feature_metadata.get(
-                emergency["id"], (None, None, None)
-            )
+            matched = feature_metadata.get(emergency.get("id", ""), _EMPTY_FEATURE_METADATA)
             incident = self._create_incident(
                 emergency,
                 latitude=None,
                 longitude=None,
-                feature_alert_level=feature_level,
-                feature_alert_type=feature_type,
-                feature_alert_info=feature_info,
+                feature_alert_level=matched.alert_level,
+                feature_alert_type=matched.alert_type,
+                feature_alert_info=matched.alert_info,
+                feature_area_description=matched.area_description,
+                feature_summary=matched.summary,
+                feature_source_name=matched.source_name,
+                feature_source_url=matched.source_url,
+                feature_affected_abc_region=matched.affected_abc_region,
             )
             if incident:
                 incidents.append(incident)
@@ -662,16 +733,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         feature_metadata = self._feature_alert_metadata(features or [])
 
         for emergency in emergencies:
-            feature_level, feature_type, feature_info = feature_metadata.get(
-                emergency["id"], (None, None, None)
-            )
+            matched = feature_metadata.get(emergency.get("id", ""), _EMPTY_FEATURE_METADATA)
             incident = self._create_incident(
                 emergency,
                 latitude=latitude,
                 longitude=longitude,
-                feature_alert_level=feature_level,
-                feature_alert_type=feature_type,
-                feature_alert_info=feature_info,
+                feature_alert_level=matched.alert_level,
+                feature_alert_type=matched.alert_type,
+                feature_alert_info=matched.alert_info,
+                feature_area_description=matched.area_description,
+                feature_summary=matched.summary,
+                feature_source_name=matched.source_name,
+                feature_source_url=matched.source_url,
+                feature_affected_abc_region=matched.affected_abc_region,
             )
             if incident:
                 all_incidents.append(incident)
@@ -811,6 +885,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         feature_alert_level: str | None = None,
         feature_alert_type: FeatureAlertTypeLiteral | None = None,
         feature_alert_info: AlertLevelInfo | None = None,
+        feature_area_description: str | None = None,
+        feature_summary: str | None = None,
+        feature_source_name: str | None = None,
+        feature_source_url: str | None = None,
+        feature_affected_abc_region: AffectedAbcRegion | None = None,
     ) -> EmergencyIncident | None:
         """Create an EmergencyIncident from raw API data.
 
@@ -818,10 +897,28 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             emergency: Emergency object from the API.
             latitude: Reference latitude for distance calculation (None for state mode).
             longitude: Reference longitude for distance calculation (None for state mode).
+            feature_area_description: Matched feature's affected-area description
+                (``areaDesc``), or None when the source omits it (issue #141).
+            feature_summary: Matched feature's plain-text summary (``textSummary``),
+                or None when the source omits it (issue #141).
+            feature_source_name: Matched feature's attributed agency name
+                (``orgName``), or None when the source omits it (issue #141).
+            feature_source_url: Matched feature's attributed agency homepage
+                (``orgWeb``), or None when the source omits it (issue #141).
+            feature_affected_abc_region: Matched feature's affected ABC local
+                radio region (``affectedAbcRegion``), or None when the source
+                omits it (issue #147). A station lookup failure here never
+                affects the warning tier or instructions.
 
         Returns:
             Processed EmergencyIncident or None if coordinates can't be extracted.
         """
+        # Cards without a stable id cannot be tracked or de-duplicated (issue #146).
+        # Skip them rather than merge unidentified warnings under one entity.
+        if not emergency.get("id"):
+            _LOGGER.warning("Skipping emergency card without an id: %s", emergency.get("headline"))
+            return None
+
         # Extract coordinates and geometry from raw geometry
         location, geometry_type, polygons = self._extract_location_and_geometry(
             emergency["geometry"]
@@ -871,6 +968,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
         freshness, age_seconds = warning_freshness(updated)
 
+        # Affected ABC local radio station: a plain brand name plus a verified
+        # user-initiated link, built only from feed data already present on
+        # the matched feature. A missing or unsafe region slug (station
+        # lookup failure) silently yields no link; it never raises and never
+        # affects the warning tier/instructions computed above (issue #147).
+        abc_radio_station: str | None = None
+        abc_radio_url: str | None = None
+        if feature_affected_abc_region is not None:
+            abc_radio_station = sanitize_plain_text(feature_affected_abc_region.get("brandName"))
+            abc_radio_url = abc_local_radio_url(feature_affected_abc_region.get("region"))
+
         return EmergencyIncident(
             id=emergency["id"],
             headline=emergency["headline"],
@@ -895,6 +1003,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             geometry_type=geometry_type,
             polygons=polygons,
             has_polygon=polygons is not None and len(polygons) > 0,
+            area_description=sanitize_plain_text(feature_area_description),
+            summary=sanitize_plain_text(feature_summary),
+            source_name=sanitize_plain_text(feature_source_name),
+            source_url=sanitize_web_url(feature_source_url),
+            abc_radio_station=abc_radio_station,
+            abc_radio_url=abc_radio_url,
         )
 
     def _extract_location_and_geometry(
@@ -1158,6 +1272,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 "size": incident.size,
                 "source": incident.source,
                 "updated": incident.updated.isoformat(),
+                "warning_url": incident.warning_url,
             }
 
             # Fire generic event

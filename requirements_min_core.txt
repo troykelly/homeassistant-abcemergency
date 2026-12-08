@@ -3,4 +3,4 @@
 pytest-homeassistant-custom-component==0.13.190
 shapely==2.0.6
 # Newer pycares starts a shutdown thread that the 2024.12 test harness flags as lingering.
-pycares==4.4.0
+pycares==4.9.0

@@ -40,10 +40,10 @@ Copy the YAML from any card file and paste it into your Lovelace dashboard using
 
 All examples use placeholder entity names. You must update them to match your installation:
 
-1. **Entity names**: Replace `treehouse` with your zone name (lowercase, underscores for spaces)
-   - Example: `sensor.abc_emergency_treehouse_bushfires` -> `sensor.abc_emergency_sydney_bushfires`
+1. **Entity names**: Replace `your_zone` with your zone name (lowercase, underscores for spaces)
+   - Example: `sensor.abc_emergency_your_zone_bushfires` -> `sensor.abc_emergency_sydney_bushfires`
 
-2. **Map source**: Replace `ABC Emergency (Treehouse)` with your config entry title
+2. **Map source**: Replace `ABC Emergency (Your Zone)` with your config entry title
    - Find this in Settings > Devices & Services > ABC Emergency
    - Example: `ABC Emergency (Sydney)`, `ABC Emergency (Melbourne)`
 

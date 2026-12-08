@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
@@ -1006,3 +1007,88 @@ class TestManagerIndexesIncidentsOncePerRefresh:
         assert _synthetic_incident(495).id not in manager._entities
         assert _synthetic_incident(502).id in manager._entities
         assert len(manager._entities) == 498
+
+
+class TestPersonModeMarkerAvailabilityDuringGpsLoss:
+    """Issue #162: person-mode markers must not expose stale distance/direction.
+
+    ``ABCEmergencyGeolocationEvent`` extends ``CoordinatorEntity`` directly
+    rather than ``ABCEmergencyEntity``, so it previously ignored
+    ``CoordinatorData.location_available`` entirely. In person mode, a marker
+    must become unavailable the moment the tracked person's current
+    coordinates are lost, matching the behaviour already applied to the
+    sensors and binary sensors in #160. State and zone markers, which always
+    report ``location_available=True``, must be unaffected.
+    """
+
+    def test_person_marker_unavailable_when_gps_is_lost(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """A person-mode marker is unavailable while coordinates are missing."""
+        mock_coordinator.data = dataclasses.replace(
+            mock_coordinator.data,
+            location_available=False,
+        )
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+
+        assert event.available is False
+
+    def test_person_marker_available_with_current_position(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """A person-mode marker with a current position stays available."""
+        mock_coordinator.data = dataclasses.replace(
+            mock_coordinator.data,
+            location_available=True,
+        )
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+
+        assert event.available is True
+        assert event.distance == mock_incident_bushfire.distance_km
+
+    def test_person_marker_returns_available_once_gps_recovers(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """A marker goes unavailable during GPS loss and recovers with fresh coordinates."""
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+        assert event.available is True
+
+        mock_coordinator.data = dataclasses.replace(
+            mock_coordinator.data,
+            location_available=False,
+        )
+        assert event.available is False
+
+        mock_coordinator.data = dataclasses.replace(
+            mock_coordinator.data,
+            location_available=True,
+        )
+        assert event.available is True
+
+    def test_state_marker_unaffected_by_location_flag(
+        self,
+        mock_coordinator_state: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """State markers always report location_available=True and stay available."""
+        assert mock_coordinator_state.data.location_available is True
+        event = ABCEmergencyGeolocationEvent(mock_coordinator_state, mock_incident_bushfire)
+
+        assert event.available is True
+
+    def test_marker_unavailable_when_coordinator_update_failed(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """A marker with a failed coordinator update stays unavailable regardless of GPS."""
+        mock_coordinator.last_update_success = False
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+
+        assert event.available is False

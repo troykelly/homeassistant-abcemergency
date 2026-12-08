@@ -6150,6 +6150,7 @@ class TestIssue122PartialStateFailure:
             data = await coordinator._async_update_data()
 
         assert [i.id for i in data.incidents] == ["AUREMER-nsw-partial"]
+        assert data.feed_complete is False
         assert "vic" in caplog.text
 
     async def test_zone_mode_marks_feed_incomplete_when_one_state_fails(

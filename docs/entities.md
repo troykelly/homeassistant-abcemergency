@@ -356,6 +356,47 @@ notification_incident:
 
 ---
 
+#### warning_state
+
+| Property | Value |
+|----------|-------|
+| **Entity ID** | `sensor.abc_emergency_*_warning_state` |
+| **State** | `inside`, `nearby`, `none`, or `unknown` |
+
+**Description:** A single dashboard-friendly state for a monitored point (zone or person). It separates four distinct outcomes so a dashboard never shows a false "safe" reading:
+
+| State | Meaning |
+|-------|---------|
+| `inside` | The monitored point is inside at least one incident polygon. Takes precedence over `nearby`. |
+| `nearby` | No containing incident, but at least one incident centroid is within the configured radius. |
+| `none` | Location is known and no incident qualifies as inside or nearby. |
+| `unknown` | The location or feed is unavailable (for example, a tracked person has lost GPS), or this is a state/region instance with no single monitored point. **Never** reported as `none`. |
+
+**Example state:** `inside`
+
+**Attributes:**
+
+| Attribute | Type | Description |
+|-----------|------|-------------|
+| `location_available` | bool | Whether the monitored point currently has a usable location |
+| `inside_count` | int | Number of incidents whose polygon contains the monitored point |
+| `inside_official_warning_tier` | string or null | Highest explicit AWS tier among containing incidents, or `null` |
+| `nearby_count` | int or null | Number of incidents within the configured radius, or `null` when location is unavailable |
+| `nearby_official_warning_tier` | string or null | Highest explicit AWS tier among nearby incidents, or `null` |
+
+**Example attributes:**
+```yaml
+location_available: true
+inside_count: 1
+inside_official_warning_tier: "Emergency Warning"
+nearby_count: 2
+nearby_official_warning_tier: "Watch and Act"
+```
+
+See [Dashboard Walkthrough](dashboard-walkthrough.md) for a no-custom-card dashboard built on this sensor.
+
+---
+
 ### Alert-Level Count Sensors
 
 These sensors count incidents by Australian Warning System alert level. Available for all instance types.

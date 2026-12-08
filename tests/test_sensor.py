@@ -47,7 +47,7 @@ class TestSensorDescriptions:
 
     def test_location_sensor_descriptions_exist(self) -> None:
         """Test that location sensor descriptions are defined."""
-        assert len(LOCATION_SENSOR_DESCRIPTIONS) == 2
+        assert len(LOCATION_SENSOR_DESCRIPTIONS) == 3
 
     def test_sensor_descriptions_have_required_fields(self) -> None:
         """Test that sensor descriptions have required fields."""
@@ -74,6 +74,16 @@ class TestSensorDescriptions:
         assert desc.native_unit_of_measurement == UnitOfLength.KILOMETERS
         assert desc.attr_fn is not None
         assert desc.location_only is True
+
+    def test_nearest_incident_suggested_display_precision(self) -> None:
+        """Issue #153: display precision comes from suggested_display_precision.
+
+        Home Assistant's own rounding for display must be used instead of
+        rounding the native value, so the entity description declares a
+        one-decimal suggested display precision.
+        """
+        desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
+        assert desc.suggested_display_precision == 1
 
     def test_highest_alert_level_description(self) -> None:
         """Test highest_alert_level sensor description."""
@@ -130,6 +140,43 @@ class TestGetNearestIncidentAttrs:
         assert result["alert_level"] == AlertLevel.EMERGENCY
         assert result["event_type"] == "Bushfire"
         assert result["direction"] == "S"
+
+    def test_exposes_area_description_summary_and_source_when_present(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """Affected area, summary and source expose on the nearest-incident sensor (#141)."""
+        data = dataclasses.replace(
+            mock_coordinator_data,
+            nearest_incident=dataclasses.replace(
+                mock_coordinator_data.nearest_incident,
+                area_description="North East Pastoral",
+                summary="The Bureau of Meteorology has issued a Severe heatwave warning.",
+                source_name="Bureau of Meteorology",
+                source_url="http://www.bom.gov.au/",
+            ),
+        )
+
+        result = _get_nearest_incident_attrs(data)
+
+        assert result["area_description"] == "North East Pastoral"
+        assert result["summary"] == (
+            "The Bureau of Meteorology has issued a Severe heatwave warning."
+        )
+        assert result["source_name"] == "Bureau of Meteorology"
+        assert result["source_url"] == "http://www.bom.gov.au/"
+
+    def test_omits_detail_fields_when_missing(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """Missing optional detail fields are omitted, not shown blank (#141)."""
+        result = _get_nearest_incident_attrs(mock_coordinator_data)
+
+        assert "area_description" not in result
+        assert "summary" not in result
+        assert "source_name" not in result
+        assert "source_url" not in result
 
 
 class TestGetIncidentsListAttrs:
@@ -293,6 +340,34 @@ class TestSensorValueFunctions:
         """Test nearest_incident returns distance."""
         desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
         assert desc.value_fn(mock_coordinator_data) == 10.5
+
+    def test_nearest_incident_value_retains_full_precision(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """Issue #153: a 1.234 km distance keeps its full native precision.
+
+        The native value must not be rounded to one decimal before Home
+        Assistant sees it; display rounding belongs to
+        suggested_display_precision instead.
+        """
+        data = dataclasses.replace(mock_coordinator_data, nearest_distance_km=1.234)
+        desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
+        assert desc.value_fn(data) == 1.234
+
+    def test_nearest_incident_value_does_not_round_away_40_metres(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """Issue #153: 40 metres (0.04 km) must not collapse to 0.0.
+
+        Rounding the native value to one decimal turns a real 40 metre
+        distance into 0.0 km, losing the information before unit
+        conversion or a numeric automation threshold below 0.1 km.
+        """
+        data = dataclasses.replace(mock_coordinator_data, nearest_distance_km=0.04)
+        desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
+        assert desc.value_fn(data) == 0.04
 
     def test_nearest_incident_value_none(
         self,
@@ -606,8 +681,8 @@ class TestAsyncSetupEntry:
 
         await async_setup_entry(hass, entry, mock_add_entities)
 
-        # Zone instances get common (10) + location (2) = 12 sensors.
-        assert len(entities_added) == 13
+        # Zone instances get common (11) + location (3, including warning_state) = 14 sensors.
+        assert len(entities_added) == 14
         assert all(isinstance(e, ABCEmergencySensor) for e in entities_added)
 
 

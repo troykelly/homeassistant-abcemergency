@@ -2,6 +2,10 @@
 
 Display ABC Emergency incidents on Home Assistant dashboard maps.
 
+> Looking for a single-tile warning status view instead of a map? See the
+> [Dashboard Walkthrough](dashboard-walkthrough.md) for a no-custom-card
+> inside/nearby/none/unknown status card.
+
 ---
 
 ## Quick Start

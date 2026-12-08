@@ -136,6 +136,22 @@ def test_trigger_fires_when_feed_check_is_stale() -> None:
     assert fired is True
 
 
+def test_trigger_also_fires_when_feed_check_sensor_stays_unavailable() -> None:
+    """A failed poll makes the sensor unavailable, so a template alone never fires.
+
+    The timestamp sensor is unavailable after a failed poll. The example must
+    therefore also trigger when the sensor stays unavailable for the threshold.
+    """
+    automation = _find_automation(AUTOMATION_ID)
+    state_triggers = [t for t in automation["trigger"] if t.get("platform") == "state"]
+
+    assert state_triggers, "expected a state trigger for an unavailable feed-check sensor"
+    trigger = state_triggers[0]
+    assert trigger["entity_id"] == FEED_CHECK_ENTITY
+    assert trigger["to"] == "unavailable"
+    assert trigger["for"] == "00:30:00"
+
+
 def test_message_distinguishes_feed_check_from_incident_update_time() -> None:
     """The example must explain this timestamp is not an incident's update time.
 

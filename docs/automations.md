@@ -1304,6 +1304,12 @@ automation:
         value_template: >-
           {{ states('sensor.abc_emergency_home_last_successful_feed_check') not in ['unknown', 'unavailable']
              and (as_timestamp(now()) - as_timestamp(states('sensor.abc_emergency_home_last_successful_feed_check'))) > 1800 }}
+      # A failed poll makes this sensor unavailable, so the template above
+      # cannot read a value. Stay unavailable for 30 minutes to catch that.
+      - platform: state
+        entity_id: sensor.abc_emergency_home_last_successful_feed_check
+        to: "unavailable"
+        for: "00:30:00"
     action:
       - service: notify.mobile_app_your_phone
         data:

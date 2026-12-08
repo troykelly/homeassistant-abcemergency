@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.components.geo_location import GeolocationEvent
 from homeassistant.const import UnitOfLength
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import slugify
@@ -335,6 +336,11 @@ class ABCEmergencyGeoLocationManager:
             if incident_id in self._entities:
                 entity = self._entities.pop(incident_id)
                 self._hass.async_create_task(entity.async_remove(force_remove=True))
+                # Also drop the registry entry: removing only the state leaves it,
+                # and Home Assistant restores it as "unavailable" on restart (#124).
+                registry = er.async_get(self._hass)
+                if entity.entity_id is not None and registry.async_get(entity.entity_id):
+                    registry.async_remove(entity.entity_id)
 
 
 async def async_setup_entry(

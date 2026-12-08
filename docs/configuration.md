@@ -105,6 +105,7 @@ If you want to use an existing Home Assistant zone, view your zones first.
 1. Select **"Monitor a fixed location (zone)"**
 2. Enter a **name** for the zone (e.g., "Home", "Office", "Farm")
 3. Set the **location**:
+   - Search for a place (Home Assistant 2026.12 or later), OR
    - Click on the map to set coordinates, OR
    - Enter latitude and longitude manually
 4. Configure **alert radii** for each incident type
@@ -121,9 +122,16 @@ Use descriptive names that are easy to identify in automations.
 
 You can set the location by:
 
-1. **Clicking on the map** - Zoom to your location and click
-2. **Manual coordinates** - Enter latitude (e.g., `-33.8688`) and longitude (e.g., `151.2093`)
-3. **Using Home Assistant zones** - If you have zones configured, you can match coordinates
+1. **Searching for a place** (Home Assistant 2026.12 or later) - Type a suburb, town or address in the search box above the map. Press Enter or select the search button. Choose one of up to three results. The map pin moves to that place.
+2. **Clicking on the map** - Zoom to your location and click to place the pin.
+3. **Manual coordinates** - Enter latitude (e.g., `-33.8688`) and longitude (e.g., `151.2093`).
+4. **Using Home Assistant zones** - If you have zones configured, copy a zone's latitude and longitude into the coordinate fields.
+
+> **Privacy:** Place search is part of Home Assistant, not ABC Emergency. Your browser sends your search text directly to OpenStreetMap, which may receive your IP address. Searches run only when you press Enter or select the search button. To avoid sending a search, use the map or enter coordinates.
+
+> **Check the result:** Results show the place name and state but not the postcode. Many suburbs share a name, such as Richmond in New South Wales, Victoria and Queensland. Check the state before you choose a result. A search result may not pinpoint your home, even if you searched for an address. Check the pin on the map and move it or edit the coordinates if needed.
+
+> **Older Home Assistant versions:** Before 2026.12 there is no search box. Use the map or enter coordinates.
 
 ### Per-Incident-Type Radius
 

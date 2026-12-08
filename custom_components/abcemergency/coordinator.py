@@ -66,7 +66,7 @@ from .helpers import (
     bearing_to_direction,
     calculate_distance,
     get_bearing,
-    get_states_from_coordinates,
+    get_states_for_radius,
     sanitize_plain_text,
     sanitize_web_url,
 )
@@ -586,8 +586,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if self._latitude is None or self._longitude is None:
             raise UpdateFailed("No location configured")
 
-        # Overlapping state boxes can match one point (Issue #122)
-        states = get_states_from_coordinates(self._latitude, self._longitude)
+        # Fetch every state whose box meets the largest configured radius (Issue #122)
+        states = get_states_for_radius(self._latitude, self._longitude, max(self._radii.values()))
         if not states:
             raise UpdateFailed("Could not determine state from coordinates")
 
@@ -634,8 +634,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 location_available=False,
             )
 
-        # Overlapping state boxes can match one point (Issue #122)
-        states = get_states_from_coordinates(latitude, longitude)
+        # Fetch every state whose box meets the largest configured radius (Issue #122)
+        states = get_states_for_radius(latitude, longitude, max(self._radii.values()))
         if not states:
             # Person might be outside Australia
             _LOGGER.debug("Person %s is outside tracked area", self._person_entity_id)

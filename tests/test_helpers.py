@@ -357,160 +357,85 @@ class TestSanitizeWebUrl:
         assert sanitize_web_url("www.rfs.nsw.gov.au") is None
 
 
-class TestGetStatesFromCoordinates:
-    """Issue #122: every overlapping state box must be returned."""
+class TestGetStatesForRadius:
+    """Issue #122 blocker: state feeds are chosen from the monitored circle.
 
-    def test_reported_rural_vic_point_returns_nsw_and_vic(self) -> None:
-        """The reported rural Victoria point sits in both NSW and VIC boxes."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
+    A state is returned when its bounding box intersects the circle of the
+    given radius. Configured per-type radii range 1-500 km, so the selection
+    must honour any radius, not a fixed border margin.
+    """
 
-        result = get_states_from_coordinates(-37.10359805304484, 144.11629199981692)
-        assert result == ["nsw", "vic"]
+    def test_yass_with_radius_crossing_into_vic_returns_vic(self) -> None:
+        """Yass with a 150 km radius reaches VIC; the VIC box must be fetched."""
+        from custom_components.abcemergency.helpers import get_states_for_radius
 
-    def test_issue_border_point_returns_nsw_and_vic_boxes(self) -> None:
-        """Issue #122 border point (-34.019, 141.003) matches NSW and VIC boxes.
+        assert "vic" in get_states_for_radius(-34.85, 148.91, 150)
 
-        The SA box east edge is 141.00, so this point is outside SA's box.
-        """
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
+    def test_goulburn_with_radius_above_100_km_returns_vic(self) -> None:
+        """Goulburn with a 200 km radius reaches the VIC box."""
+        from custom_components.abcemergency.helpers import get_states_for_radius
 
-        result = get_states_from_coordinates(-34.01922168756282, 141.00332704867142)
-        assert set(result) == {"nsw", "vic"}
+        assert "vic" in get_states_for_radius(-34.75, 149.72, 200)
 
-    def test_single_state_point_returns_one_state(self) -> None:
-        """Sydney returns only NSW."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
+    def test_yass_with_500_km_radius_still_returns_vic(self) -> None:
+        """The largest configurable radius (500 km) is honoured."""
+        from custom_components.abcemergency.helpers import get_states_for_radius
 
-        assert get_states_from_coordinates(-33.8688, 151.2093) == ["nsw"]
+        assert "vic" in get_states_for_radius(-34.85, 148.91, 500)
+
+    def test_yass_with_narrow_radius_includes_nsw(self) -> None:
+        """A 50 km radius around Yass always includes its own state (NSW)."""
+        from custom_components.abcemergency.helpers import get_states_for_radius
+
+        assert "nsw" in get_states_for_radius(-34.85, 148.91, 50)
+
+    def test_canberra_with_small_radius_includes_act(self) -> None:
+        """A 10 km radius inside the ACT box always includes ACT."""
+        from custom_components.abcemergency.helpers import get_states_for_radius
+
+        assert "act" in get_states_for_radius(-35.28, 149.13, 10)
+
+    def test_canberra_with_large_radius_includes_nsw_and_vic(self) -> None:
+        """A 100 km radius around Canberra reaches NSW and VIC boxes."""
+        from custom_components.abcemergency.helpers import get_states_for_radius
+
+        states = set(get_states_for_radius(-35.28, 149.13, 100))
+        assert "nsw" in states
+        assert "vic" in states
+
+    def test_sydney_small_radius_returns_nsw_only(self) -> None:
+        """Sydney with a 25 km radius stays inside NSW."""
+        from custom_components.abcemergency.helpers import get_states_for_radius
+
+        assert get_states_for_radius(-33.8688, 151.2093, 25) == ["nsw"]
 
     def test_outside_australia_returns_empty_list(self) -> None:
-        """A point outside every box returns an empty list."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
+        """A point outside every box returns an empty list even with a radius."""
+        from custom_components.abcemergency.helpers import get_states_for_radius
 
-        assert get_states_from_coordinates(51.5074, -0.1278) == []
+        assert get_states_for_radius(51.5074, -0.1278, 100) == []
 
+    def test_rural_vic_point_returns_nsw_and_vic(self) -> None:
+        """Rural Victoria point (-37.10, 144.12) keeps both overlapping boxes."""
+        from custom_components.abcemergency.helpers import get_states_for_radius
 
-class TestGetStatesOverlapPolicy:
-    """Issue #122 review: overlapping boxes must not over-fetch enclosed or inland points."""
-
-    def test_canberra_returns_act_only(self) -> None:
-        """Canberra sits inside the ACT box, which is enclosed by NSW and VIC boxes."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
-
-        assert get_states_from_coordinates(-35.28, 149.13) == ["act"]
-
-    def test_inland_nsw_towns_return_nsw_only(self) -> None:
-        """Inland NSW towns inside the VIC box must not fetch VIC."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
-
-        towns = {
-            "Yass": (-34.85, 148.91),
-            "Goulburn": (-34.75, 149.72),
-            "Tumut": (-35.30, 148.22),
-        }
-        for name, (lat, lon) in towns.items():
-            assert get_states_from_coordinates(lat, lon) == ["nsw"], name
-
-    def test_inland_nsw_near_border_keeps_vic_for_radius_coverage(self) -> None:
-        """Cooma and Jindabyne lie within a 100 km radius of VIC: both states are kept."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
-
-        assert set(get_states_from_coordinates(-36.23, 149.13)) == {"nsw", "vic"}
-        assert set(get_states_from_coordinates(-36.41, 148.63)) == {"nsw", "vic"}
-
-    def test_rural_vic_point_still_returns_nsw_and_vic(self) -> None:
-        """The reported rural Victoria point keeps both overlapping states."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
-
-        assert get_states_from_coordinates(-37.10359805304484, 144.11629199981692) == [
+        assert set(get_states_for_radius(-37.10359805304484, 144.11629199981692, 50)) == {
             "nsw",
             "vic",
-        ]
-
-    def test_north_east_victoria_town_keeps_vic(self) -> None:
-        """Corryong (north-east Victoria) stays in VIC despite the NSW exclusion corner."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
-
-        assert "vic" in get_states_from_coordinates(-36.19, 147.89)
+        }
 
 
-class TestGetStatesLongitudeNormalisation:
-    """Issue #122 review: out-of-range longitudes normalise before the box match."""
+class TestGetStatesForRadiusLongitude:
+    """Out-of-range longitudes normalise before the radius check."""
 
     def test_longitude_above_180_is_wrapped(self) -> None:
         """Sydney longitude plus 360 still resolves to NSW."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
+        from custom_components.abcemergency.helpers import get_states_for_radius
 
-        assert get_states_from_coordinates(-33.8688, 151.2093 + 360) == ["nsw"]
+        assert get_states_for_radius(-33.8688, 151.2093 + 360, 25) == ["nsw"]
 
     def test_longitude_below_minus_180_is_wrapped(self) -> None:
         """Sydney longitude minus 360 still resolves to NSW."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
+        from custom_components.abcemergency.helpers import get_states_for_radius
 
-        assert get_states_from_coordinates(-33.8688, 151.2093 - 360) == ["nsw"]
-
-
-class TestNswVicOverlapPolicy:
-    """Issue #122 blocker: every NSW/VIC box overlap point selects both states.
-
-    Policy (bounding boxes only, no state polygons): a NSW/VIC overlap returns
-    ["nsw", "vic"] except inside the documented inland NSW exclusion, and the
-    ACT box returns ["act"] only.
-    """
-
-    def test_northern_vic_wodonga_side_point_returns_nsw_and_vic(self) -> None:
-        """Wodonga side point (-36.35, 146.3) lies in both boxes and must keep VIC."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
-
-        assert set(get_states_from_coordinates(-36.35, 146.3)) == {"nsw", "vic"}
-
-    def test_vic_side_points_outside_strips_return_nsw_and_vic(self) -> None:
-        """Kerang, Swan Hill and Cohuna are VIC towns inside the NSW box."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
-
-        points = {
-            "Kerang": (-35.73, 143.92),
-            "Swan Hill": (-35.34, 143.55),
-            "Cohuna": (-35.80, 144.20),
-        }
-        for name, (lat, lon) in points.items():
-            assert set(get_states_from_coordinates(lat, lon)) == {"nsw", "vic"}, name
-
-    def test_border_towns_keep_their_home_state(self) -> None:
-        """Echuca keeps VIC and Moama keeps NSW; both states may be returned."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
-
-        assert "vic" in get_states_from_coordinates(-36.13, 144.75)
-        assert "nsw" in get_states_from_coordinates(-35.92, 144.75)
-
-    def test_canberra_act_only_no_vic(self) -> None:
-        """Canberra returns ACT only: no false VIC."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
-
-        assert get_states_from_coordinates(-35.28, 149.13) == ["act"]
-
-    def test_inland_nsw_exclusion_towns_return_nsw_only(self) -> None:
-        """Yass, Goulburn, Tumut and Wagga are far inland NSW: NSW only."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
-
-        towns = {
-            "Yass": (-34.85, 148.91),
-            "Goulburn": (-34.75, 149.72),
-            "Tumut": (-35.30, 148.22),
-            "Wagga Wagga": (-35.12, 147.37),
-        }
-        for name, (lat, lon) in towns.items():
-            assert get_states_from_coordinates(lat, lon) == ["nsw"], name
-
-    def test_north_east_vic_high_country_keeps_vic(self) -> None:
-        """Mt Beauty and Corryong (north-east VIC) keep VIC."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
-
-        assert "vic" in get_states_from_coordinates(-36.73, 147.25)
-        assert "vic" in get_states_from_coordinates(-36.19, 147.89)
-
-    def test_gippsland_vic_only(self) -> None:
-        """Genoa (south of the NSW box) is VIC only."""
-        from custom_components.abcemergency.helpers import get_states_from_coordinates
-
-        assert get_states_from_coordinates(-37.60, 149.70) == ["vic"]
+        assert get_states_for_radius(-33.8688, 151.2093 - 360, 25) == ["nsw"]

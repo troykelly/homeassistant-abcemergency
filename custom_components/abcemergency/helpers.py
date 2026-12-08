@@ -7,7 +7,6 @@ including distance, bearing, and compass direction conversions.
 from __future__ import annotations
 
 import html
-import itertools
 import math
 import re
 
@@ -204,94 +203,6 @@ STATE_BOUNDING_BOXES: dict[str, tuple[float, float, float, float]] = {
 }
 
 
-# NSW/VIC boxes overlap far beyond the real border (inland NSW lies inside the VIC box).
-# Policy (issue #122, bounding boxes only; no state polygons are available):
-# - Every point in the NSW and VIC boxes returns both states, so VIC incidents
-#   within a radius of a VIC town (for example Kerang, Swan Hill, Cohuna, Wodonga,
-#   Corryong) are fetched. Over-fetching a state is harmless: the state filter (#117)
-#   and the distance checks still apply.
-# - Inland NSW is the exception: a point more than _INLAND_NSW_MARGIN_DEG (about 111 km)
-#   north of the reference border returns NSW only (Yass, Goulburn, Tumut, Wagga).
-#   The margin exceeds the largest default radius (100 km) plus the border approximation
-#   error, so no VIC incident inside a configured radius is lost for those points.
-# The reference border is a polyline (lon, lat) along the Murray and the Snowy River.
-# It is an approximation, not a sourced polygon.
-_NSW_VIC_REFERENCE_BORDER: tuple[tuple[float, float], ...] = (
-    (141.00, -34.05),
-    (142.15, -34.20),
-    (143.55, -35.34),
-    (144.75, -36.13),
-    (146.90, -36.08),
-    (148.26, -36.46),
-    (149.13, -37.00),
-    (149.98, -37.50),
-)
-_INLAND_NSW_MARGIN_DEG = 1.0
-
-
-def _in_box(latitude: float, longitude: float, state_code: str) -> bool:
-    """Return True when a coordinate lies inside a state's bounding box."""
-    min_lat, max_lat, min_lon, max_lon = STATE_BOUNDING_BOXES[state_code]
-    return min_lat <= latitude <= max_lat and min_lon <= longitude <= max_lon
-
-
-def _reference_border_latitude(longitude: float) -> float:
-    """Return the reference NSW/VIC border latitude at a longitude.
-
-    Linear interpolation along _NSW_VIC_REFERENCE_BORDER. Callers pass only
-    longitudes inside the NSW/VIC box overlap, which the polyline covers.
-    """
-    lon_clamped = min(
-        max(longitude, _NSW_VIC_REFERENCE_BORDER[0][0]), _NSW_VIC_REFERENCE_BORDER[-1][0]
-    )
-    (lon0, lat0), (lon1, lat1) = next(
-        segment
-        for segment in itertools.pairwise(_NSW_VIC_REFERENCE_BORDER)
-        if lon_clamped <= segment[1][0]
-    )
-    return lat0 + (lat1 - lat0) * (lon_clamped - lon0) / (lon1 - lon0)
-
-
-def _is_inland_nsw(latitude: float, longitude: float) -> bool:
-    """Return True when a point lies inland NSW, well north of the NSW/VIC border."""
-    return latitude > _reference_border_latitude(longitude) + _INLAND_NSW_MARGIN_DEG
-
-
-def get_states_from_coordinates(latitude: float, longitude: float) -> list[str]:
-    """Return the states a coordinate belongs to, with a constrained overlap policy.
-
-    Precedence matches get_state_from_coordinates (issue #122): a point inside the
-    ACT box returns ``["act"]`` only, because the ACT is enclosed by NSW and VIC boxes.
-    Otherwise the first matching state in STATE_BOUNDING_BOXES order is the primary
-    state. A second matching state is added for a NSW/VIC overlap inside the
-    overlap is kept for every point except inland NSW (see _is_inland_nsw).
-    Every other overlap keeps the primary state only.
-
-    Args:
-        latitude: Latitude in degrees.
-        longitude: Longitude in degrees (will be normalized to -180 to 180).
-
-    Returns:
-        State codes in STATE_BOUNDING_BOXES order, or an empty list outside Australia.
-    """
-    while longitude > 180:
-        longitude -= 360
-    while longitude < -180:
-        longitude += 360
-
-    matches = [code for code in STATE_BOUNDING_BOXES if _in_box(latitude, longitude, code)]
-    if not matches:
-        return []
-    if "act" in matches:
-        return ["act"]
-
-    primary = matches[0]
-    result = [primary]
-    if primary == "nsw" and "vic" in matches and not _is_inland_nsw(latitude, longitude):
-        result.append("vic")
-    return result
-
-
 def get_state_from_coordinates(latitude: float, longitude: float) -> str | None:
     """Determine which Australian state/territory contains a coordinate.
 
@@ -324,3 +235,49 @@ def get_state_from_coordinates(latitude: float, longitude: float) -> str | None:
             return state_code
 
     return None
+
+
+def _distance_to_box_km(
+    latitude: float,
+    longitude: float,
+    bbox: tuple[float, float, float, float],
+) -> float:
+    """Return the distance from a point to the nearest point of a bounding box.
+
+    A point inside the box has distance 0. The nearest box point is found by
+    clamping the coordinate to the box edges, which is exact for the box corners
+    and conservative for the sides at this scale.
+    """
+    min_lat, max_lat, min_lon, max_lon = bbox
+    nearest_lat = min(max(latitude, min_lat), max_lat)
+    nearest_lon = min(max(longitude, min_lon), max_lon)
+    return calculate_distance(latitude, longitude, nearest_lat, nearest_lon)
+
+
+def get_states_for_radius(latitude: float, longitude: float, radius_km: float) -> list[str]:
+    """Return every state whose bounding box intersects the monitored circle.
+
+    A state is fetched when the distance from the point to its box is at most
+    the radius. This follows the configured radius, so a 100 km or 500 km
+    radius reaches a neighbouring state even when the point is far from its
+    border. No state polygon is used; the boxes are the only geometry source.
+
+    Args:
+        latitude: Latitude in degrees.
+        longitude: Longitude in degrees (normalized to -180 to 180).
+        radius_km: Monitored radius in kilometers.
+
+    Returns:
+        State codes in STATE_BOUNDING_BOXES order, or an empty list outside
+        the tracked boxes.
+    """
+    while longitude > 180:
+        longitude -= 360
+    while longitude < -180:
+        longitude += 360
+
+    matches: list[str] = []
+    for state_code, bbox in STATE_BOUNDING_BOXES.items():
+        if _distance_to_box_km(latitude, longitude, bbox) <= radius_km:
+            matches.append(state_code)
+    return matches

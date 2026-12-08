@@ -6201,3 +6201,93 @@ class TestIssue122DedupeAcrossStates:
 
         assert mock_client.async_get_emergencies_by_state.await_count == 2
         assert [i.id for i in data.incidents] == ["AUREMER-shared"]
+
+
+_ALL_RADIUS_KEYS = (
+    CONF_RADIUS_BUSHFIRE,
+    CONF_RADIUS_EARTHQUAKE,
+    CONF_RADIUS_STORM,
+    CONF_RADIUS_FLOOD,
+    CONF_RADIUS_FIRE,
+    CONF_RADIUS_HEAT,
+    CONF_RADIUS_OTHER,
+)
+
+
+def _zone_entry_with_radii(overrides: dict[str, int]) -> MockConfigEntry:
+    """Build a zone config entry with every radius set and the given overrides."""
+    data: dict[str, object] = {
+        CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE,
+        CONF_ZONE_NAME: "Radius test",
+        CONF_LATITUDE: -33.8688,
+        CONF_LONGITUDE: 151.2093,
+        **dict.fromkeys(_ALL_RADIUS_KEYS, 50),
+        **overrides,
+    }
+    return MockConfigEntry(domain=DOMAIN, data=data, unique_id="abc_emergency_zone_radius")
+
+
+class TestRadiusAwareStateFetch:
+    """Issue #122 blocker: the state feed follows the configured radius."""
+
+    async def test_yass_large_radius_fetches_vic_feed(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Yass with a 150 km bushfire radius must fetch the VIC feed too."""
+        entry = _zone_entry_with_radii({CONF_RADIUS_BUSHFIRE: 150})
+        empty = {
+            "emergencies": [],
+            "features": [],
+            "mapBound": [],
+            "stateName": "x",
+            "incidentsNumber": 0,
+            "stateCount": 0,
+        }
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty)
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            entry,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-34.85,
+            longitude=148.91,
+        )
+        await coordinator._async_update_data()
+
+        fetched = {c.args[0] for c in mock_client.async_get_emergencies_by_state.call_args_list}
+        assert "vic" in fetched
+
+    async def test_narrow_radius_zone_does_not_fetch_far_vic(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Sydney with a 25 km radius fetches NSW only."""
+        entry = _zone_entry_with_radii(dict.fromkeys(_ALL_RADIUS_KEYS, 25))
+        empty = {
+            "emergencies": [],
+            "features": [],
+            "mapBound": [],
+            "stateName": "x",
+            "incidentsNumber": 0,
+            "stateCount": 0,
+        }
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty)
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            entry,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        await coordinator._async_update_data()
+
+        fetched = {c.args[0] for c in mock_client.async_get_emergencies_by_state.call_args_list}
+        assert fetched == {"nsw"}

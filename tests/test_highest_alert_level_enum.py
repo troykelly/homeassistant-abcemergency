@@ -124,6 +124,14 @@ def test_documented_machine_values_match_enum_options() -> None:
     assert 'state: "moderate"' in automations
     assert "level == 'extreme'" in advanced
     assert "level in ['extreme', 'severe']" in advanced
+    blueprint = (
+        Path(__file__).parents[1] / "blueprints/automation/abc_emergency_light_alert.yaml"
+    ).read_text(encoding="utf-8")
+    assert 'state: "extreme"' in blueprint
+    assert 'state: "severe"' in blueprint
+    assert 'state: "moderate"' in blueprint
+    assert 'state: "none"' in blueprint
+    assert "    default:\n      - service: light.turn_off" not in blueprint
 
 
 def test_english_translations_label_every_option() -> None:

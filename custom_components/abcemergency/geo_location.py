@@ -210,6 +210,14 @@ class ABCEmergencyGeolocationEvent(
         if self._incident.source_url:
             attrs["source_url"] = self._incident.source_url
 
+        # Affected ABC local radio station: plain brand name plus a verified,
+        # user-initiated link only (issue #147). Omitted, not blank, when the
+        # source carries no regional metadata.
+        if self._incident.abc_radio_station:
+            attrs["abc_radio_station"] = self._incident.abc_radio_station
+        if self._incident.abc_radio_url:
+            attrs["abc_radio_url"] = self._incident.abc_radio_url
+
         # Expose geometry information
         attrs["has_polygon"] = self._incident.has_polygon
         if self._incident.geometry_type:

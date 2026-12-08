@@ -318,6 +318,39 @@ class TestABCEmergencyGeolocationEvent:
 
         assert "size" not in attrs
 
+    def test_extra_state_attributes_exposes_abc_radio_station_and_url(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """The affected ABC local radio station and its link expose on the map marker (#147)."""
+        import dataclasses
+
+        incident = dataclasses.replace(
+            mock_incident_bushfire,
+            abc_radio_station="ABC Radio Sydney",
+            abc_radio_url="https://www.abc.net.au/sydney/live",
+        )
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, incident)
+
+        attrs = event.extra_state_attributes
+
+        assert attrs["abc_radio_station"] == "ABC Radio Sydney"
+        assert attrs["abc_radio_url"] == "https://www.abc.net.au/sydney/live"
+
+    def test_extra_state_attributes_omits_abc_radio_fields_when_absent(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """No affected region means no station/url keys, not blank placeholders (#147)."""
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+
+        attrs = event.extra_state_attributes
+
+        assert "abc_radio_station" not in attrs
+        assert "abc_radio_url" not in attrs
+
     def test_extra_state_attributes_no_geojson_for_point_only(
         self,
         mock_coordinator: MagicMock,

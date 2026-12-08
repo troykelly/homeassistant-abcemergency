@@ -495,9 +495,23 @@ GET /emergency/warning/{id}
 
 ### Radio Endpoints
 
-All radio-related URL patterns return 404 HTML pages:
+All `emergency-web/api` radio-related URL patterns return 404 HTML pages:
 - `/radio`
 - `/radio/{region}`
+
+### ABC Local Radio Live-Audio Page
+
+```
+GET https://www.abc.net.au/{region}/live
+```
+
+This is a separate, public ABC web page (not the `emergency-web/api`), confirmed
+for every region in the known-regions list (see Affected ABC Region below) by
+its `og:title` metadata matching the region's `brandName` (for example
+`sydney` to-day returns `og:title` `"ABC Sydney Live Audio - ABC listen"`).
+The integration only builds this link as a user-initiated reference from the
+feed's own `affectedAbcRegion.region` slug; it never fetches, polls, or plays
+this page itself (issue #147).
 
 ### Collection Load More
 

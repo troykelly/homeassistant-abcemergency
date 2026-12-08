@@ -111,6 +111,13 @@ def _get_nearest_incident_attrs(data: CoordinatorData) -> dict[str, Any]:
         attrs["source_name"] = nearest.source_name
     if nearest.source_url:
         attrs["source_url"] = nearest.source_url
+    # Affected ABC local radio station: plain brand name plus a verified,
+    # user-initiated link only (issue #147). Omitted, not blank, when the
+    # source carries no regional metadata.
+    if nearest.abc_radio_station:
+        attrs["abc_radio_station"] = nearest.abc_radio_station
+    if nearest.abc_radio_url:
+        attrs["abc_radio_url"] = nearest.abc_radio_url
     return attrs
 
 
@@ -129,7 +136,7 @@ def _incident_to_dict(incident: EmergencyIncident) -> dict[str, Any]:
         Dictionary containing id, headline, alert_level, event_type, distance_km,
         direction, contains_point, and has_polygon.
     """
-    return {
+    result: dict[str, Any] = {
         "id": incident.id,
         "headline": incident.headline,
         "alert_level": incident.alert_level,
@@ -147,6 +154,14 @@ def _incident_to_dict(incident: EmergencyIncident) -> dict[str, Any]:
         "contains_point": incident.contains_point,
         "has_polygon": incident.has_polygon,
     }
+    # Affected ABC local radio station: plain brand name plus a verified,
+    # user-initiated link only (issue #147). Omitted, not blank, when the
+    # source carries no regional metadata.
+    if incident.abc_radio_station:
+        result["abc_radio_station"] = incident.abc_radio_station
+    if incident.abc_radio_url:
+        result["abc_radio_url"] = incident.abc_radio_url
+    return result
 
 
 def _get_incidents_list_attrs(data: CoordinatorData) -> dict[str, Any]:

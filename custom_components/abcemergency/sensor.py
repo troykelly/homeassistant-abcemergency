@@ -85,19 +85,33 @@ def _get_nearest_incident_attrs(data: CoordinatorData) -> dict[str, Any]:
     if not data.nearest_incident:
         record = _notification_incident_attr(data)
         return {} if record is None else {"notification_incident": record}
-    return {
-        "headline": data.nearest_incident.headline,
-        "alert_level": data.nearest_incident.alert_level,
-        "official_warning_tier": data.nearest_incident.official_warning_tier,
-        "hazard_severity": data.nearest_incident.hazard_severity,
-        "warning_freshness": data.nearest_incident.warning_freshness,
-        "warning_age_seconds": data.nearest_incident.warning_age_seconds,
-        "event_type": data.nearest_incident.event_type,
-        "direction": data.nearest_incident.direction,
-        "contains_point": data.nearest_incident.contains_point,
-        "has_polygon": data.nearest_incident.has_polygon,
+    nearest = data.nearest_incident
+    attrs: dict[str, Any] = {
+        "headline": nearest.headline,
+        "alert_level": nearest.alert_level,
+        "official_warning_tier": nearest.official_warning_tier,
+        "hazard_severity": nearest.hazard_severity,
+        "warning_freshness": nearest.warning_freshness,
+        "warning_age_seconds": nearest.warning_age_seconds,
+        "event_type": nearest.event_type,
+        "direction": nearest.direction,
+        "contains_point": nearest.contains_point,
+        "has_polygon": nearest.has_polygon,
         "notification_incident": _notification_incident_attr(data),
     }
+    # Affected area, plain-text summary, and attributed source for this one
+    # incident's detail view. Missing fields are omitted, not shown blank
+    # (issue #141). This sensor describes a single incident, so the detail
+    # text is not repeated across every aggregate incidents-list sensor.
+    if nearest.area_description:
+        attrs["area_description"] = nearest.area_description
+    if nearest.summary:
+        attrs["summary"] = nearest.summary
+    if nearest.source_name:
+        attrs["source_name"] = nearest.source_name
+    if nearest.source_url:
+        attrs["source_url"] = nearest.source_url
+    return attrs
 
 
 def _warning_age_text(age_seconds: int | None) -> str | None:

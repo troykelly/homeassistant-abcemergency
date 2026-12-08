@@ -189,6 +189,17 @@ class ABCEmergencyGeolocationEvent(
         if self._incident.size:
             attrs["size"] = self._incident.size
 
+        # Affected area, plain-text summary, and attributed source (issue #141).
+        # Missing fields are omitted rather than shown as empty/placeholder text.
+        if self._incident.area_description:
+            attrs["area_description"] = self._incident.area_description
+        if self._incident.summary:
+            attrs["summary"] = self._incident.summary
+        if self._incident.source_name:
+            attrs["source_name"] = self._incident.source_name
+        if self._incident.source_url:
+            attrs["source_url"] = self._incident.source_url
+
         # Expose geometry information
         attrs["has_polygon"] = self._incident.has_polygon
         if self._incident.geometry_type:

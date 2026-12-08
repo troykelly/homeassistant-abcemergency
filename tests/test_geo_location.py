@@ -920,6 +920,56 @@ class TestWarningUrlAttribute:
         assert attrs["warning_url"] is None
 
 
+class TestIncidentDetailAttributes:
+    """Geo location entities expose affected area, summary and source (#141)."""
+
+    def test_exposes_area_description_summary_and_source(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """All four optional detail fields are exposed when the feed provides them."""
+        incident = dataclasses.replace(
+            mock_incident_bushfire,
+            area_description="North East Pastoral",
+            summary="The Bureau of Meteorology has issued a Severe heatwave warning.",
+            source_name="Bureau of Meteorology",
+            source_url="http://www.bom.gov.au/",
+        )
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, incident)
+
+        attrs = event.extra_state_attributes
+
+        assert attrs["area_description"] == "North East Pastoral"
+        assert attrs["summary"] == (
+            "The Bureau of Meteorology has issued a Severe heatwave warning."
+        )
+        assert attrs["source_name"] == "Bureau of Meteorology"
+        assert attrs["source_url"] == "http://www.bom.gov.au/"
+
+    def test_missing_detail_fields_are_omitted_without_error(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """Missing optional fields are omitted from attributes, not shown blank."""
+        incident = dataclasses.replace(
+            mock_incident_bushfire,
+            area_description=None,
+            summary=None,
+            source_name=None,
+            source_url=None,
+        )
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, incident)
+
+        attrs = event.extra_state_attributes
+
+        assert "area_description" not in attrs
+        assert "summary" not in attrs
+        assert "source_name" not in attrs
+        assert "source_url" not in attrs
+
+
 def _synthetic_incident(index: int, headline: str | None = None) -> EmergencyIncident:
     """Build a synthetic incident for the large-feed regression test (#135)."""
     from custom_components.abcemergency.models import Coordinate

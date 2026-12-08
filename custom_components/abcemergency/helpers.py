@@ -6,12 +6,62 @@ including distance, bearing, and compass direction conversions.
 
 from __future__ import annotations
 
+import html
 import math
+import re
 
 from .const import INCIDENT_TYPE_TO_RADIUS_CATEGORY, RadiusCategoryLiteral
 
 # Earth's radius in kilometers
 EARTH_RADIUS_KM = 6371.0
+
+# Matches any HTML/XML tag so source free-text fields render as plain text.
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+# Collapses runs of whitespace (including newlines) left by tag removal.
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def sanitize_web_url(value: str | None) -> str | None:
+    """Return a trusted http(s) link, or None for an empty or unsafe value.
+
+    Source agency links (``orgWeb``) must never surface a non-web scheme such
+    as ``javascript:`` into an attribute that a dashboard could render as a
+    clickable link (issue #141).
+
+    Args:
+        value: Raw URL field from the feed, or None.
+
+    Returns:
+        The trimmed URL when it has an http/https scheme, otherwise None.
+    """
+    if not value:
+        return None
+    trimmed = value.strip()
+    if trimmed.lower().startswith(("http://", "https://")):
+        return trimmed
+    return None
+
+
+def sanitize_plain_text(value: str | None) -> str | None:
+    """Return a trimmed, HTML-free, single-line version of a source text field.
+
+    Source free-text fields (area description, summary) are rendered as plain
+    text attributes. This strips any HTML markup, unescapes HTML entities,
+    collapses whitespace runs into single spaces, and returns None for an
+    empty or missing value so callers can hide the field entirely (issue #141).
+
+    Args:
+        value: Raw text field from the feed, or None.
+
+    Returns:
+        A sanitized plain-text string, or None if there is nothing to show.
+    """
+    if not value:
+        return None
+    without_tags = _HTML_TAG_RE.sub(" ", value)
+    unescaped = html.unescape(without_tags)
+    collapsed = _WHITESPACE_RE.sub(" ", unescaped).strip()
+    return collapsed or None
 
 
 def calculate_distance(

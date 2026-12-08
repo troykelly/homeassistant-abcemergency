@@ -275,6 +275,19 @@ def _highest_alert_level_state(level: str) -> str:
     return "unknown"
 
 
+def _highest_alert_level_value(data: CoordinatorData) -> str:
+    """Return the enum state, using the flags for unclassified or incomplete data.
+
+    A known level always wins. With no known level, unclassified incidents or an
+    incomplete feed report unknown. Only a complete, empty snapshot reports none.
+    """
+    if data.highest_alert_level in _KNOWN_ALERT_STATES:
+        return _highest_alert_level_state(data.highest_alert_level)
+    if data.alert_unclassified or data.feed_incomplete:
+        return "unknown"
+    return _highest_alert_level_state(data.highest_alert_level)
+
+
 COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
     ABCEmergencySensorEntityDescription(
         key="incidents_total",
@@ -296,7 +309,7 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
             AlertLevel.EMERGENCY,
             "unknown",
         ],
-        value_fn=lambda data: _highest_alert_level_state(data.highest_alert_level),
+        value_fn=lambda data: _highest_alert_level_value(data),
     ),
     ABCEmergencySensorEntityDescription(
         key="highest_official_warning_tier",

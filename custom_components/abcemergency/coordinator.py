@@ -198,6 +198,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
+        self._last_feed_incomplete: bool = False
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
@@ -574,6 +575,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 seen_ids.add(emergency_id)
                 filtered_all.append(emergency)
 
+        # Partial failure keeps successful incidents (issue #122), but the snapshot is
+        # incomplete: an empty result must not read as No alert (issue #149).
+        self._last_feed_incomplete = bool(failures) and len(failures) < len(states)
         if failures and len(failures) == len(states):
             _, first_err = failures[0]
             if isinstance(first_err, ABCEmergencyConnectionError):
@@ -719,6 +723,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             incidents_by_type=incidents_by_type,
             instance_type=INSTANCE_TYPE_STATE,
             location_available=True,
+            alert_unclassified=bool(incidents) and not highest_alert_level,
+            feed_incomplete=self._last_feed_incomplete,
         )
 
     def _process_location_emergencies(
@@ -832,6 +838,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             location_available=True,
             current_latitude=latitude,
             current_longitude=longitude,
+            alert_unclassified=bool(nearby_incidents) and not highest_alert_level,
+            feed_incomplete=self._last_feed_incomplete,
             containing_incidents=containment_data["containing_incidents"],
             inside_polygon=containment_data["inside_polygon"],
             inside_emergency_warning=containment_data["inside_emergency_warning"],

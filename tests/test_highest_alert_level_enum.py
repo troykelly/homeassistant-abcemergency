@@ -4,10 +4,24 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from homeassistant.components.sensor import SensorDeviceClass
+from homeassistant.core import HomeAssistant
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.abcemergency.const import AlertLevel
+from custom_components.abcemergency.const import (
+    CONF_INSTANCE_TYPE,
+    CONF_STATE,
+    DOMAIN,
+    INSTANCE_TYPE_STATE,
+    INSTANCE_TYPE_ZONE,
+    AlertLevel,
+)
+from custom_components.abcemergency.coordinator import ABCEmergencyCoordinator
+from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
 from custom_components.abcemergency.models import CoordinatorData
 from custom_components.abcemergency.sensor import (
     COMMON_SENSOR_DESCRIPTIONS,
@@ -15,6 +29,23 @@ from custom_components.abcemergency.sensor import (
 )
 
 COMPONENT_DIR = Path(__file__).parents[1] / "custom_components" / "abcemergency"
+
+
+@pytest.fixture
+def mock_client() -> MagicMock:
+    """Create a mock API client."""
+    return MagicMock()
+
+
+@pytest.fixture
+def mock_config_entry_state() -> MockConfigEntry:
+    """Create a mock config entry for state mode."""
+    return MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "nsw"},
+        unique_id="abc_emergency_state_nsw",
+    )
+
 
 # Machine states stay unchanged so existing templates and automations keep working.
 EXPECTED_OPTIONS: list[str] = [
@@ -49,16 +80,28 @@ def test_highest_alert_level_is_enum_sensor() -> None:
 
 
 def test_every_supported_value_is_a_declared_option() -> None:
-    """Every value the sensor can emit is a declared enum option."""
+    """Every recognised level maps to its exact machine state."""
     desc = _description()
-    for level in (
-        AlertLevel.EMERGENCY,
-        AlertLevel.WATCH_AND_ACT,
-        AlertLevel.ADVICE,
-        AlertLevel.INFORMATION,
-    ):
-        assert desc.value_fn(CoordinatorData(highest_alert_level=level)) in EXPECTED_OPTIONS
+    expected = {
+        AlertLevel.EMERGENCY: "extreme",
+        AlertLevel.WATCH_AND_ACT: "severe",
+        AlertLevel.ADVICE: "moderate",
+        AlertLevel.INFORMATION: "minor",
+    }
+    for level, state in expected.items():
+        assert desc.value_fn(CoordinatorData(highest_alert_level=level)) == state
+        assert state in EXPECTED_OPTIONS
     assert desc.value_fn(CoordinatorData(highest_alert_level="")) == "none"
+
+
+def test_flagged_unclassified_or_incomplete_data_reports_unknown() -> None:
+    """The flags turn unclassified incidents or an incomplete feed into unknown."""
+    desc = _description()
+    assert desc.value_fn(CoordinatorData(alert_unclassified=True)) == "unknown"
+    assert desc.value_fn(CoordinatorData(feed_incomplete=True)) == "unknown"
+    # A known level still wins over an incomplete flag.
+    known = CoordinatorData(highest_alert_level=AlertLevel.ADVICE, feed_incomplete=True)
+    assert desc.value_fn(known) == "moderate"
 
 
 def test_unknown_upstream_level_is_not_reported_as_no_alert() -> None:
@@ -73,3 +116,146 @@ def test_english_translations_label_every_option() -> None:
         payload = json.loads((COMPONENT_DIR / name).read_text(encoding="utf-8"))
         states = payload["entity"]["sensor"]["highest_alert_level"]["state"]
         assert states == EXPECTED_LABELS, name
+
+
+_OFFICIAL_TEXT: dict[str, str] = {
+    "moderate": "Advice",
+    "severe": "Watch and Act",
+    "extreme": "Emergency Warning",
+}
+
+
+def _state_response(level: str, emergency_id: str) -> dict[str, Any]:
+    """Return one state API response with one incident at the given level."""
+    return {
+        "emergencies": [
+            {
+                "id": emergency_id,
+                "headline": "Test incident",
+                "to": f"/emergency/warning/{emergency_id}",
+                "alertLevelInfoPrepared": {
+                    "text": _OFFICIAL_TEXT.get(level, ""),
+                    "level": level,
+                    "style": level,
+                },
+                "emergencyTimestampPrepared": {
+                    "date": "2025-12-06T05:34:00+00:00",
+                    "formattedTime": "4:34:00 pm AEDT",
+                    "prefix": "Effective from",
+                    "updatedTime": "2025-12-06T05:53:02.97994+00:00",
+                },
+                "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+                "cardBody": {"type": "Bush Fire", "size": "1 ha", "status": "", "source": ""},
+                "geometry": {
+                    "crs": {"type": "name", "properties": {"name": "EPSG:4326"}},
+                    "type": "GeometryCollection",
+                    "geometries": [{"type": "Point", "coordinates": [151.2, -33.87]}],
+                },
+            }
+        ],
+        "features": [
+            {
+                "type": "Feature",
+                "id": emergency_id,
+                "geometry": {"type": "Point", "coordinates": [151.2, -33.87]},
+                "properties": {
+                    "id": emergency_id,
+                    "state": "nsw",
+                    "headline": "Test",
+                    "alertLevel": level,
+                },
+            }
+        ],
+        "mapBound": [],
+        "stateName": "nsw",
+        "incidentsNumber": 1,
+        "stateCount": 1,
+    }
+
+
+async def _state_sensor_value(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry: MockConfigEntry,
+) -> str:
+    """Run the real state-mode coordinator and return the sensor state value."""
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        mock_client,
+        mock_config_entry,
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+    data = await coordinator._async_update_data()
+    desc = _description()
+    return desc.value_fn(data)
+
+
+async def test_unclassified_incident_reports_unknown_not_no_alert(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """An incident with an unrecognised level must never produce No alert."""
+    mock_client.async_get_emergencies_by_state = AsyncMock(
+        return_value=_state_response("catastrophic", "AUREMER-x1")
+    )
+    assert await _state_sensor_value(hass, mock_client, mock_config_entry_state) == "unknown"
+
+
+async def test_partial_feed_failure_with_no_incidents_reports_unknown(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """A failed state fetch must never let an empty snapshot read as No alert.
+
+    Zone mode fetches several states. One failing and one returning no incidents
+    must not publish a complete-looking No alert snapshot.
+    """
+    empty = _state_response("minor", "AUREMER-x2")
+    empty["emergencies"] = []
+
+    async def fake_fetch(state: str) -> dict[str, object]:
+        if state == "nsw":
+            raise ABCEmergencyConnectionError("boom")
+        return empty
+
+    mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        mock_client,
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_ZONE,
+        latitude=-33.87,
+        longitude=151.2,
+    )
+    with patch(
+        "custom_components.abcemergency.coordinator.get_states_for_radius",
+        return_value=["nsw", "vic"],
+    ):
+        data = await coordinator._async_update_data()
+    assert _description().value_fn(data) == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("level", "expected"),
+    [
+        (AlertLevel.INFORMATION, "minor"),
+        (AlertLevel.ADVICE, "moderate"),
+        (AlertLevel.WATCH_AND_ACT, "severe"),
+        (AlertLevel.EMERGENCY, "extreme"),
+    ],
+)
+async def test_each_known_level_maps_exactly(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_state: MockConfigEntry,
+    level: str,
+    expected: str,
+) -> None:
+    """Each recognised level keeps its exact machine state."""
+    mock_client.async_get_emergencies_by_state = AsyncMock(
+        return_value=_state_response(level, f"AUREMER-{level}")
+    )
+    assert await _state_sensor_value(hass, mock_client, mock_config_entry_state) == expected

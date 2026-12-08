@@ -26,7 +26,7 @@
       },
       "zone_locality": {
         "title": "Choose a locality",
-        "description": "More than one locality matches. Pick the suburb in the state you monitor.",
+        "description": "One or more localities match. Pick the suburb in the state you monitor.",
         "data": {
           "locality": "Locality"
         }

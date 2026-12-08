@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from typing import TYPE_CHECKING, TypedDict, cast
 from urllib.parse import urlencode
 
@@ -52,6 +53,8 @@ def _parse_locality(item: dict[str, object]) -> LocalityResult | None:
 
     Returns:
         The parsed locality, or None when coordinates or state are not usable.
+            Coordinates must be finite, with latitude in [-90, 90] and longitude
+            in [-180, 180].
     """
     state_obj = item.get("state")
     state_id = state_obj.get("id") if isinstance(state_obj, dict) else None
@@ -61,6 +64,10 @@ def _parse_locality(item: dict[str, object]) -> LocalityResult | None:
     except ValueError:
         return None
     if not isinstance(state_id, str):
+        return None
+    if not (math.isfinite(latitude) and math.isfinite(longitude)):
+        return None
+    if not (-90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0):
         return None
     return LocalityResult(
         suburb=str(item.get("suburb", "")),

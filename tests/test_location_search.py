@@ -254,3 +254,69 @@ async def test_http_error_raises_api_error(
 
     with pytest.raises(ABCEmergencyAPIError):
         await client.async_search_localities("Sydney")
+
+
+@pytest.mark.parametrize(
+    ("lat", "long"),
+    [
+        ("nan", "151.2093"),
+        ("-33.8688", "nan"),
+        ("inf", "151.2093"),
+        ("-33.8688", "-inf"),
+        ("Infinity", "151.2093"),
+        ("-33.8688", "-Infinity"),
+    ],
+)
+async def test_non_finite_coordinates_are_dropped(
+    client: ABCEmergencyClient,
+    mock_session: MagicMock,
+    lat: str,
+    long: str,
+) -> None:
+    """NaN and infinite coordinates never reach the locality result list."""
+    payload = {"locations": {"byLocalitySearch": [_location("Sydney", "nsw", "2000", lat, long)]}}
+    mock_session.get = MagicMock(return_value=_Ctx(_response(payload)))
+
+    assert await client.async_search_localities("Sydney") == []
+
+
+@pytest.mark.parametrize(
+    ("lat", "long"),
+    [
+        ("90.0001", "151.2093"),
+        ("-90.0001", "151.2093"),
+        ("-33.8688", "180.0001"),
+        ("-33.8688", "-180.0001"),
+        ("-33.8688", "482.884394"),
+    ],
+)
+async def test_out_of_range_coordinates_are_dropped(
+    client: ABCEmergencyClient,
+    mock_session: MagicMock,
+    lat: str,
+    long: str,
+) -> None:
+    """Latitude outside [-90, 90] or longitude outside [-180, 180] is rejected."""
+    payload = {"locations": {"byLocalitySearch": [_location("Sydney", "nsw", "2000", lat, long)]}}
+    mock_session.get = MagicMock(return_value=_Ctx(_response(payload)))
+
+    assert await client.async_search_localities("Sydney") == []
+
+
+async def test_boundary_coordinates_are_kept(
+    client: ABCEmergencyClient, mock_session: MagicMock
+) -> None:
+    """Exact range limits are valid coordinates."""
+    payload = {
+        "locations": {
+            "byLocalitySearch": [
+                _location("North", "nsw", "2000", "90", "180"),
+                _location("South", "nsw", "2001", "-90", "-180"),
+            ]
+        }
+    }
+    mock_session.get = MagicMock(return_value=_Ctx(_response(payload)))
+
+    results = await client.async_search_localities("x")
+
+    assert [(r["latitude"], r["longitude"]) for r in results] == [(90.0, 180.0), (-90.0, -180.0)]

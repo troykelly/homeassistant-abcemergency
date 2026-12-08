@@ -355,6 +355,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 self._last_cards_dropped = True
                 continue
             emergency_state = feature_state_map.get(emergency_id, "")
+            if not emergency_state:
+                # A card with no matching feature cannot be safely excluded.
+                self._last_cards_dropped = True
+                filtered.append(emergency)
+                continue
 
             if emergency_state == target_state_lower:
                 filtered.append(emergency)

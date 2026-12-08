@@ -101,13 +101,19 @@ def test_flagged_unclassified_or_incomplete_data_reports_unknown() -> None:
     desc = _description()
     assert desc.value_fn(CoordinatorData(alert_unclassified=True)) == "unknown"
     assert desc.value_fn(CoordinatorData(feed_incomplete=True)) == "unknown"
-    # A known level still wins over an incomplete flag.
+    # Known tiers are a safe lower bound if unclassified incidents exist.
     known = CoordinatorData(highest_alert_level=AlertLevel.ADVICE, feed_incomplete=True)
     assert desc.value_fn(known) == "moderate"
     known_with_unclassified = CoordinatorData(
-        highest_alert_level=AlertLevel.INFORMATION, alert_unclassified=True
+        highest_alert_level=AlertLevel.EMERGENCY, alert_unclassified=True
     )
-    assert desc.value_fn(known_with_unclassified) == "unknown"
+    assert desc.value_fn(known_with_unclassified) == "extreme"
+    assert (
+        desc.value_fn(
+            CoordinatorData(highest_alert_level=AlertLevel.ADVICE, alert_unclassified=True)
+        )
+        == "moderate"
+    )
 
 
 def test_unknown_upstream_level_is_not_reported_as_no_alert() -> None:
@@ -271,6 +277,28 @@ async def test_failed_feed_renders_unavailable_not_a_stale_no_alert(
     assert sensor.native_value == "none"  # HA hides stale native value as unavailable.
 
 
+async def test_card_without_matching_feature_marks_feed_incomplete(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """A feature mapping that omits a card ID cannot establish completeness."""
+    response = _state_response("extreme", "AUREMER-card")
+    response["features"][0]["id"] = "AUREMER-other"
+    response["features"][0]["properties"]["id"] = "AUREMER-other"
+    mock_client.async_get_emergencies_by_state = AsyncMock(return_value=response)
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        mock_client,
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+    data = await coordinator._async_update_data()
+    assert data.feed_incomplete
+    assert _description().value_fn(data) == "extreme"
+
+
 async def test_unclassified_incident_reports_unknown_not_no_alert(
     hass: HomeAssistant,
     mock_client: MagicMock,
@@ -321,6 +349,43 @@ async def test_dropped_card_never_reports_no_alert(
     assert _description().value_fn(data) == "unknown"
 
 
+async def test_containing_warning_outside_centroid_radius_is_never_none(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """A contained warning remains visible even when its centroid is distant."""
+    response = _state_response("extreme", "AUREMER-containing")
+    response["emergencies"][0]["geometry"] = {
+        "type": "GeometryCollection",
+        "geometries": [
+            {
+                "type": "Polygon",
+                "coordinates": [[[150, -34], [152, -34], [152, -33], [150, -33], [150, -34]]],
+            }
+        ],
+    }
+    response["features"][0]["geometry"] = {
+        "type": "Polygon",
+        "coordinates": [[[150, -34], [152, -34], [152, -33], [150, -33], [150, -34]]],
+    }
+    mock_client.async_get_emergencies_by_state = AsyncMock(return_value=response)
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        mock_client,
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_ZONE,
+        latitude=-33.5,
+        longitude=151.0,
+    )
+    with patch(
+        "custom_components.abcemergency.coordinator.get_states_for_radius", return_value=["nsw"]
+    ):
+        data = await coordinator._async_update_data()
+    assert data.inside_polygon
+    assert _description().value_fn(data) == "extreme"
+
+
 async def test_person_outside_supported_states_stays_unknown_after_unknown(
     hass: HomeAssistant,
     mock_client: MagicMock,
@@ -368,7 +433,8 @@ async def test_minor_and_unclassified_incidents_do_not_report_no_alert(
     )
     data = await coordinator._async_update_data()
     assert len(data.incidents) == 2
-    assert _description().value_fn(data) == "unknown"
+    assert _description().value_fn(data) == "minor"
+    # The enum keeps the known lower bound; attributes retain uncertainty.
     assert data.alert_unclassified
     assert not data.incidents[1].official_warning_tier
 

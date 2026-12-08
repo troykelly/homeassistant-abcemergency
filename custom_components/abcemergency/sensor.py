@@ -281,10 +281,13 @@ def _highest_alert_level_value(data: CoordinatorData) -> str:
     A known level always wins. With no known level, unclassified incidents or an
     incomplete feed report unknown. Only a complete, empty snapshot reports none.
     """
-    if data.alert_unclassified:
-        return "unknown"
     if data.highest_alert_level in _KNOWN_ALERT_STATES:
         return _highest_alert_level_state(data.highest_alert_level)
+    # A containing warning is active even when its centroid is outside radius.
+    if data.highest_containing_alert_level in _KNOWN_ALERT_STATES:
+        return _highest_alert_level_state(data.highest_containing_alert_level)
+    if data.alert_unclassified:
+        return "unknown"
     if data.feed_incomplete or not data.location_available:
         return "unknown"
     return _highest_alert_level_state(data.highest_alert_level)

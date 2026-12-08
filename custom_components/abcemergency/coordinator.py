@@ -442,6 +442,21 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """Remove storage file when config entry is removed."""
         await self._store.async_remove()
 
+    @staticmethod
+    async def async_remove_entry_storage(hass: HomeAssistant, entry_id: str) -> None:
+        """Remove the incident history store for a permanently removed entry.
+
+        Args:
+            hass: Home Assistant instance.
+            entry_id: Config entry id whose history store is removed.
+        """
+        store: Store[dict[str, dict[str, str] | list[str]]] = Store(
+            hass,
+            STORAGE_VERSION,
+            f"{STORAGE_KEY_PREFIX}_{entry_id}",
+        )
+        await store.async_remove()
+
     async def _async_update_data(self) -> CoordinatorData:
         """Fetch and process emergency data.
 
@@ -485,10 +500,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 new_incidents = [i for i in data.incidents if i.id in new_ids]
                 await self._fire_new_incident_events(new_incidents)
 
-        # Update tracking state with current timestamps
-        # This refreshes timestamps for existing incidents and adds new ones
+        # Merge current IDs into history: refresh last-seen timestamps for
+        # current incidents and keep absent ones until retention expires.
         now = datetime.now(UTC).isoformat()
-        self._seen_incidents = dict.fromkeys(current_ids, now)
+        self._seen_incidents.update(dict.fromkeys(current_ids, now))
+        self._cleanup_old_incidents()
         self._first_refresh = False
 
         # Persist to storage

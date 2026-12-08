@@ -248,9 +248,16 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # id, which would merge the two entries' identity without creating a
         # duplicate and without any record of the collision (issue #134
         # finding 2).
+        # The suffix uses the full entry id, and the candidate is checked until
+        # it is unused, so entries whose ids share a prefix cannot collide.
+        base_unique_id = unique_id
         colliding_entry = hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, unique_id)
         if colliding_entry is not None and colliding_entry.entry_id != entry.entry_id:
-            unique_id = f"{unique_id}_{entry.entry_id[:8].lower()}"
+            unique_id = f"{base_unique_id}_{entry.entry_id.lower()}"
+            while (
+                other := hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, unique_id)
+            ) is not None and other.entry_id != entry.entry_id:  # pragma: no cover
+                unique_id = f"{unique_id}_x"
             _LOGGER.warning(
                 "Migrated v2 entry unique id collided with %s; using %s instead",
                 colliding_entry.entry_id,

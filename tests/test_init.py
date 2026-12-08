@@ -612,6 +612,70 @@ class TestLegacyV2Migration:
         assert "vic" in restore_text
         assert "qld" in restore_text
 
+    async def test_three_v2_entries_sharing_id_prefix_get_unique_ids(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """Three v2 entries with the same first 8 entry-id characters stay unique (#134).
+
+        All three share the first state "nsw" and their HA entry ids share
+        the first 8 characters. Before the fix the suffix was only
+        entry_id[:8], so the third entry proposed the same suffixed unique id
+        as the second and the duplicate went unnoticed.
+        """
+        entries = [
+            MockConfigEntry(
+                domain=DOMAIN,
+                entry_id="01JAAAAAAAA0000000000000A1",
+                data={CONF_STATES: ["nsw", "vic"]},
+                unique_id="abc_emergency_nsw_vic",
+                version=2,
+            ),
+            MockConfigEntry(
+                domain=DOMAIN,
+                entry_id="01JAAAAAAAB0000000000000B2",
+                data={CONF_STATES: ["nsw", "qld"]},
+                unique_id="abc_emergency_nsw_qld",
+                version=2,
+            ),
+            MockConfigEntry(
+                domain=DOMAIN,
+                entry_id="01JAAAAAAAC0000000000000C3",
+                data={CONF_STATES: ["nsw", "sa"]},
+                unique_id="abc_emergency_nsw_sa",
+                version=2,
+            ),
+        ]
+        for entry in entries:
+            entry.add_to_hass(hass)
+
+        for entry in entries:
+            assert await async_migrate_entry(hass, entry) is True
+
+        # Every migrated entry has a distinct unique id.
+        unique_ids = [entry.unique_id for entry in entries]
+        assert len(set(unique_ids)) == len(entries)
+
+        # Dropped states are named in the restore issue of their own entry.
+        registry = ir.async_get(hass)
+        restore_text = ""
+        for entry in entries:
+            issue = registry.async_get_issue(DOMAIN, f"legacy_v2_restore_{entry.entry_id}")
+            if issue is not None:
+                restore_text += str(issue.translation_placeholders["restore"])
+        assert "vic" in restore_text
+        assert "qld" in restore_text
+        assert "sa" in restore_text
+
+        # Re-running migration after a reload changes nothing and creates no
+        # duplicate entries.
+        before = {e.entry_id: e.unique_id for e in hass.config_entries.async_entries(DOMAIN)}
+        for entry in entries:
+            assert await async_migrate_entry(hass, entry) is True
+        after = {e.entry_id: e.unique_id for e in hass.config_entries.async_entries(DOMAIN)}
+        assert after == before
+        assert len(after) == len(entries)
+
 
 class TestAsyncSetupEntryErrors:
     """Test error handling in async_setup_entry."""

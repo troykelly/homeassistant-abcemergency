@@ -276,17 +276,28 @@ def _highest_alert_level_state(level: str) -> str:
 
 
 def _highest_alert_level_value(data: CoordinatorData) -> str:
-    """Return the enum state, using the flags for unclassified or incomplete data.
+    """Return the highest known level while preserving uncertainty signals.
 
-    A known level always wins. With no known level, unclassified incidents or an
-    incomplete feed report unknown. Only a complete, empty snapshot reports none.
+    Known levels are a lower bound when other incidents are unclassified or the
+    feed is incomplete. A containing incident with no known level must not be
+    mistaken for no alert.
     """
-    if data.highest_alert_level in _KNOWN_ALERT_STATES:
-        return _highest_alert_level_state(data.highest_alert_level)
-    # A containing warning is active even when its centroid is outside radius.
-    if data.highest_containing_alert_level in _KNOWN_ALERT_STATES:
-        return _highest_alert_level_state(data.highest_containing_alert_level)
-    if data.alert_unclassified:
+    priorities = {
+        AlertLevel.INFORMATION: 0,
+        AlertLevel.ADVICE: 1,
+        AlertLevel.WATCH_AND_ACT: 2,
+        AlertLevel.EMERGENCY: 3,
+    }
+    known_levels = [
+        level
+        for level in (data.highest_alert_level, data.highest_containing_alert_level)
+        if level in _KNOWN_ALERT_STATES
+    ]
+    if known_levels:
+        return _highest_alert_level_state(max(known_levels, key=priorities.__getitem__))
+    if data.alert_unclassified or (
+        data.inside_polygon and data.highest_containing_alert_level not in _KNOWN_ALERT_STATES
+    ):
         return "unknown"
     if data.feed_incomplete or not data.location_available:
         return "unknown"

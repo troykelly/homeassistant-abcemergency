@@ -116,6 +116,24 @@ def test_flagged_unclassified_or_incomplete_data_reports_unknown() -> None:
     )
 
 
+def test_highest_alert_level_uses_maximum_nearby_or_containing_known_level() -> None:
+    """Containing alerts can outrank nearby alerts and vice versa."""
+    desc = _description()
+    data = CoordinatorData(
+        highest_alert_level=AlertLevel.ADVICE,
+        highest_containing_alert_level=AlertLevel.EMERGENCY,
+        inside_polygon=True,
+    )
+    assert desc.value_fn(data) == "extreme"
+
+
+def test_unclassified_containing_incident_prevents_none_state() -> None:
+    """Containment of an unclassified incident remains uncertain."""
+    desc = _description()
+    data = CoordinatorData(inside_polygon=True, alert_unclassified=True)
+    assert desc.value_fn(data) == "unknown"
+
+
 def test_unknown_upstream_level_is_not_reported_as_no_alert() -> None:
     """A non-empty unrecognised level reads as unknown, never as No alert."""
     desc = _description()

@@ -149,11 +149,11 @@ incidents:
 | `extreme` | Emergency Warning | Explicit Australian Warning System (AWS) Emergency Warning (red) |
 | `severe` | Watch and Act | Explicit AWS Watch and Act (orange) |
 | `moderate` | Advice | Explicit AWS Advice (yellow) |
-| `minor` | Information | Known minor incident without a confirmed AWS warning tier; not an AWS level. If a separate incident has an unclassified level, the sensor is `unknown` instead; check the source. |
+| `minor` | Information | Known minor incident without a confirmed AWS warning tier; not an AWS level. Unclassified incidents are separately exposed through `alert_unclassified`; where no known lower bound exists, the sensor is `unknown`. |
 | `none` | No alert | Successful, complete empty snapshot in the monitored area; not an AWS level or unconditional safety guarantee. Check `highest_hazard_severity` for independent raw hazard data. |
-| `unknown` | Unknown | Incident with no recognized level (including a minor plus unclassified incident), discarded source card, location outside supported states, or incomplete feed without a known level. Check official warnings; never treat this as clear. |
+| `unknown` | Unknown | No recognized level or known lower bound, a containing unclassified incident, discarded source card, location outside supported states, or incomplete feed without a known level. Check official warnings; never treat this as clear. |
 
-A failed complete feed (or no initial snapshot) makes the Home Assistant entity `unavailable`; this is **not** an enum option. A partial feed with an explicit recognized level retains that known level as a **lower bound**, not a guarantee that no higher warning exists elsewhere. A separate incident with no recognized level is `unknown` even when a known level exists, because its warning level is not bounded. A partial feed with no known level is `unknown`. Raw hazard severity never creates an AWS tier; check `highest_hazard_severity` and the issuing authority when source severity is `extreme` but no explicit tier exists.
+A failed complete feed (or no initial snapshot) makes the Home Assistant entity `unavailable`; this is **not** an enum option. A partial feed with an explicit recognized level retains that known level as a **lower bound**, not a guarantee that no higher warning exists elsewhere. Known levels use the highest of nearby and containing known levels; unclassified incidents remain signaled by `alert_unclassified` without hiding a known lower bound. With no known lower bound, an unclassified incident (including a containing incident) reports `unknown`. A partial feed with no known level is `unknown`. Raw hazard severity never creates an AWS tier; check `highest_hazard_severity` and the issuing authority when source severity is `extreme` but no explicit tier exists.
 
 **Example machine state:** `severe` (displayed in English as Watch and Act)
 

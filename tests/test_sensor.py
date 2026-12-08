@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import dataclasses
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
+from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, UnitOfLength
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -41,11 +43,11 @@ class TestSensorDescriptions:
     def test_common_sensor_descriptions_exist(self) -> None:
         """Test that common sensor descriptions are defined."""
         # 5 original + 3 compatibility buckets + separate official tier/severity sensors.
-        assert len(COMMON_SENSOR_DESCRIPTIONS) == 10
+        assert len(COMMON_SENSOR_DESCRIPTIONS) == 11
 
     def test_location_sensor_descriptions_exist(self) -> None:
         """Test that location sensor descriptions are defined."""
-        assert len(LOCATION_SENSOR_DESCRIPTIONS) == 2
+        assert len(LOCATION_SENSOR_DESCRIPTIONS) == 3
 
     def test_sensor_descriptions_have_required_fields(self) -> None:
         """Test that sensor descriptions have required fields."""
@@ -72,6 +74,16 @@ class TestSensorDescriptions:
         assert desc.native_unit_of_measurement == UnitOfLength.KILOMETERS
         assert desc.attr_fn is not None
         assert desc.location_only is True
+
+    def test_nearest_incident_suggested_display_precision(self) -> None:
+        """Issue #153: display precision comes from suggested_display_precision.
+
+        Home Assistant's own rounding for display must be used instead of
+        rounding the native value, so the entity description declares a
+        one-decimal suggested display precision.
+        """
+        desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
+        assert desc.suggested_display_precision == 1
 
     def test_highest_alert_level_description(self) -> None:
         """Test highest_alert_level sensor description."""
@@ -128,6 +140,64 @@ class TestGetNearestIncidentAttrs:
         assert result["alert_level"] == AlertLevel.EMERGENCY
         assert result["event_type"] == "Bushfire"
         assert result["direction"] == "S"
+
+    def test_exposes_area_description_summary_and_source_when_present(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """Affected area, summary and source expose on the nearest-incident sensor (#141)."""
+        data = dataclasses.replace(
+            mock_coordinator_data,
+            nearest_incident=dataclasses.replace(
+                mock_coordinator_data.nearest_incident,
+                area_description="North East Pastoral",
+                summary="The Bureau of Meteorology has issued a Severe heatwave warning.",
+                source_name="Bureau of Meteorology",
+                source_url="http://www.bom.gov.au/",
+            ),
+        )
+
+        result = _get_nearest_incident_attrs(data)
+
+        assert result["area_description"] == "North East Pastoral"
+        assert result["summary"] == (
+            "The Bureau of Meteorology has issued a Severe heatwave warning."
+        )
+        assert result["source_name"] == "Bureau of Meteorology"
+        assert result["source_url"] == "http://www.bom.gov.au/"
+
+    def test_omits_detail_fields_when_missing(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """Missing optional detail fields are omitted, not shown blank (#141)."""
+        result = _get_nearest_incident_attrs(mock_coordinator_data)
+
+        assert "area_description" not in result
+        assert "summary" not in result
+        assert "source_name" not in result
+        assert "source_url" not in result
+        assert "abc_radio_station" not in result
+        assert "abc_radio_url" not in result
+
+    def test_exposes_abc_radio_station_and_url_when_present(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """The affected ABC local radio station and its link expose on the nearest-incident sensor (#147)."""
+        data = dataclasses.replace(
+            mock_coordinator_data,
+            nearest_incident=dataclasses.replace(
+                mock_coordinator_data.nearest_incident,
+                abc_radio_station="ABC Radio Sydney",
+                abc_radio_url="https://www.abc.net.au/sydney/live",
+            ),
+        )
+
+        result = _get_nearest_incident_attrs(data)
+
+        assert result["abc_radio_station"] == "ABC Radio Sydney"
+        assert result["abc_radio_url"] == "https://www.abc.net.au/sydney/live"
 
 
 class TestGetIncidentsListAttrs:
@@ -291,6 +361,34 @@ class TestSensorValueFunctions:
         """Test nearest_incident returns distance."""
         desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
         assert desc.value_fn(mock_coordinator_data) == 10.5
+
+    def test_nearest_incident_value_retains_full_precision(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """Issue #153: a 1.234 km distance keeps its full native precision.
+
+        The native value must not be rounded to one decimal before Home
+        Assistant sees it; display rounding belongs to
+        suggested_display_precision instead.
+        """
+        data = dataclasses.replace(mock_coordinator_data, nearest_distance_km=1.234)
+        desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
+        assert desc.value_fn(data) == 1.234
+
+    def test_nearest_incident_value_does_not_round_away_40_metres(
+        self,
+        mock_coordinator_data: CoordinatorData,
+    ) -> None:
+        """Issue #153: 40 metres (0.04 km) must not collapse to 0.0.
+
+        Rounding the native value to one decimal turns a real 40 metre
+        distance into 0.0 km, losing the information before unit
+        conversion or a numeric automation threshold below 0.1 km.
+        """
+        data = dataclasses.replace(mock_coordinator_data, nearest_distance_km=0.04)
+        desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
+        assert desc.value_fn(data) == 0.04
 
     def test_nearest_incident_value_none(
         self,
@@ -573,7 +671,7 @@ class TestAsyncSetupEntry:
         await async_setup_entry(hass, entry, mock_add_entities)
 
         # State instances get the legacy sensor set plus separated tier/severity.
-        assert len(entities_added) == 10
+        assert len(entities_added) == 11
         assert all(isinstance(e, ABCEmergencySensor) for e in entities_added)
 
     async def test_setup_creates_all_sensors_for_zone_instance(
@@ -604,8 +702,8 @@ class TestAsyncSetupEntry:
 
         await async_setup_entry(hass, entry, mock_add_entities)
 
-        # Zone instances get common (10) + location (2) = 12 sensors.
-        assert len(entities_added) == 12
+        # Zone instances get common (11) + location (3, including warning_state) = 14 sensors.
+        assert len(entities_added) == 14
         assert all(isinstance(e, ABCEmergencySensor) for e in entities_added)
 
 
@@ -1212,6 +1310,58 @@ def test_incident_dict_exposes_authority_age_and_status_for_cards() -> None:
     assert result["warning_status"] == "last known; current validity unknown"
 
 
+def test_incident_dict_exposes_abc_radio_station_and_url() -> None:
+    """Each incidents-list entry carries the affected ABC local radio station and link (#147)."""
+    from datetime import UTC, datetime
+
+    from custom_components.abcemergency.models import Coordinate, EmergencyIncident
+
+    incident = EmergencyIncident(
+        id="AUREMER-radio-card",
+        headline="Koolewong",
+        alert_level="severe",
+        alert_text="Watch and Act",
+        event_type="Bushfire",
+        event_icon="fire",
+        status="Going",
+        size=None,
+        source="NSW RFS",
+        location=Coordinate(latitude=-33.5, longitude=151.3),
+        updated=datetime(2026, 12, 4, tzinfo=UTC),
+        abc_radio_station="ABC Radio Sydney",
+        abc_radio_url="https://www.abc.net.au/sydney/live",
+    )
+    result = _incident_to_dict(incident)
+
+    assert result["abc_radio_station"] == "ABC Radio Sydney"
+    assert result["abc_radio_url"] == "https://www.abc.net.au/sydney/live"
+
+
+def test_incident_dict_omits_abc_radio_fields_when_absent() -> None:
+    """No affected region means no station/url keys, not blank placeholders (#147)."""
+    from datetime import UTC, datetime
+
+    from custom_components.abcemergency.models import Coordinate, EmergencyIncident
+
+    incident = EmergencyIncident(
+        id="AUREMER-no-radio",
+        headline="Koolewong",
+        alert_level="severe",
+        alert_text="Watch and Act",
+        event_type="Bushfire",
+        event_icon="fire",
+        status="Going",
+        size=None,
+        source="NSW RFS",
+        location=Coordinate(latitude=-33.5, longitude=151.3),
+        updated=datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    result = _incident_to_dict(incident)
+
+    assert "abc_radio_station" not in result
+    assert "abc_radio_url" not in result
+
+
 class TestZeroKilometreNearestIncident:
     """Regression tests for issue #137: a 0 km nearest incident reports 0.0."""
 
@@ -1223,3 +1373,41 @@ class TestZeroKilometreNearestIncident:
         data = dataclasses.replace(mock_coordinator_data, nearest_distance_km=0.0)
         desc = next(d for d in LOCATION_SENSOR_DESCRIPTIONS if d.key == "nearest_incident")
         assert desc.value_fn(data) == 0.0
+
+
+class TestLastSuccessfulFeedCheckSensor:
+    """Issue #144: sensor exposing the last successful ABC feed check."""
+
+    def _entry(self) -> MockConfigEntry:
+        return MockConfigEntry(
+            domain=DOMAIN,
+            data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "nsw"},
+            unique_id="abc_emergency_state_nsw",
+        )
+
+    def test_description_is_timestamp_diagnostic_style_sensor(self) -> None:
+        """The feed check is a timestamp sensor for every instance type."""
+        desc = next(d for d in COMMON_SENSOR_DESCRIPTIONS if d.key == "last_successful_feed_check")
+
+        assert desc.device_class == SensorDeviceClass.TIMESTAMP
+        assert desc.state_class is None
+
+    def test_native_value_returns_coordinator_timestamp(self) -> None:
+        """Value is the stored UTC check time, not an incident update time."""
+        checked = datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
+        data = CoordinatorData(last_successful_feed_check=checked)
+        desc = next(d for d in COMMON_SENSOR_DESCRIPTIONS if d.key == "last_successful_feed_check")
+
+        assert desc.value_fn(data) == checked
+
+    def test_native_value_unknown_before_first_success(self) -> None:
+        """Truthful initial state: no successful check yet means unknown (None)."""
+        desc = next(d for d in COMMON_SENSOR_DESCRIPTIONS if d.key == "last_successful_feed_check")
+
+        assert desc.value_fn(CoordinatorData()) is None
+
+    def test_feed_check_sensor_is_in_common_descriptions(self) -> None:
+        """The feed check sensor is part of the common set for every instance type."""
+        keys = [d.key for d in COMMON_SENSOR_DESCRIPTIONS]
+
+        assert "last_successful_feed_check" in keys

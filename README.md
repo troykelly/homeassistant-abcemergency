@@ -197,6 +197,7 @@ automation:
 | [Entities Reference](docs/entities.md) | Complete list of sensors and their attributes |
 | [Automations](docs/automations.md) | Ready-to-use automation examples |
 | [**Containment Safety Guide**](docs/containment-safety.md) | **Critical:** Alerts when inside emergency zones |
+| [Dashboard Walkthrough](docs/dashboard-walkthrough.md) | No-custom-card warning-state dashboard view |
 | [Events](docs/automations.md#event-based-automations) | Event-based per-incident alerting |
 | [Notifications](docs/notifications.md) | Mobile alerts, critical notifications, TTS |
 | [Scripts](docs/scripts.md) | Emergency briefings, evacuation checklists |
@@ -319,7 +320,7 @@ Each instance creates a device with these entities:
 | Entity | Description |
 |--------|-------------|
 | `sensor.abc_emergency_*_incidents_total` | Total active incidents |
-| `sensor.abc_emergency_*_incidents_nearby` | Incidents within your configured radii |
+| `sensor.abc_emergency_*_nearby_incidents` | Incidents within your configured radii |
 | `sensor.abc_emergency_*_nearest_incident` | Distance (km) to nearest incident |
 | `sensor.abc_emergency_*_highest_alert_level` | Highest warning level active |
 | `sensor.abc_emergency_*_bushfires` | Active bushfire count |

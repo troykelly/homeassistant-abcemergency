@@ -33,10 +33,13 @@ script:
                     at {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
                     is {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres
                     to the {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}.
-                    Total incidents nearby: {{ states('sensor.abc_emergency_home_incidents_nearby') }}.
+                    Total incidents nearby: {{ states('sensor.abc_emergency_home_nearby_incidents') }}.
                     You may need to act immediately.
 
-          # Watch and Act active
+          # Watch and Act active. Name notification_incident (official tier
+          # first), never nearest_incident directly: the nearest incident of
+          # any severity can be an untiered hazard, not the tiered one that
+          # triggered this branch (issue #193).
           - conditions:
               - condition: state
                 entity_id: binary_sensor.abc_emergency_home_watch_and_act
@@ -47,11 +50,12 @@ script:
                   entity_id: media_player.living_room_speaker
                 data:
                   message: >
+                    {% set i = state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} %}
                     Watch and Act warning in effect.
-                    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-                    is {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres away.
+                    {{ i.get('event_type') }}
+                    is {{ i.get('distance_km') }} kilometres away.
                     Stay alert and prepare to take action.
-                    Total incidents nearby: {{ states('sensor.abc_emergency_home_incidents_nearby') }}.
+                    Total incidents nearby: {{ states('sensor.abc_emergency_home_nearby_incidents') }}.
 
           # Untiered extreme hazard: a nearby incident is extreme with no official AWS tier.
           # Never announce "no active emergencies" here (issue #171).
@@ -96,7 +100,23 @@ script:
                     is {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres away.
                     Stay informed and monitor conditions.
 
-        # No active alerts
+          # Alert sensor unavailable: the state is unknown, never "no emergencies" (issue #190).
+          - conditions:
+              - condition: state
+                entity_id: binary_sensor.abc_emergency_home_active_alert
+                state:
+                  - "unavailable"
+                  - "unknown"
+            sequence:
+              - service: tts.google_translate_say
+                target:
+                  entity_id: media_player.living_room_speaker
+                data:
+                  message: >
+                    Emergency status is unknown. The alert sensor is unavailable.
+                    Check the ABC Emergency integration and official sources now.
+
+        # No active alerts (alert sensor is off)
         default:
           - service: tts.google_translate_say
             target:
@@ -205,17 +225,17 @@ script:
           message: |
             Current emergency status for family:
 
-            🏠 Home: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') else 'Clear' }}
+            🏠 Home: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') else ('Clear' if is_state('binary_sensor.abc_emergency_home_active_alert', 'off') else 'Unknown') }}
             {% if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') %}
             Nearest: {{ states('sensor.abc_emergency_home_nearest_incident') }}km
             {% endif %}
 
-            👨 Dad: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') else 'Clear' }}
+            👨 Dad: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') else ('Clear' if is_state('binary_sensor.abc_emergency_dad_active_alert', 'off') else 'Unknown') }}
             {% if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') %}
             Nearest: {{ states('sensor.abc_emergency_dad_nearest_incident') }}km
             {% endif %}
 
-            👩 Mum: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') else 'Clear' }}
+            👩 Mum: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') else ('Clear' if is_state('binary_sensor.abc_emergency_mum_active_alert', 'off') else 'Unknown') }}
             {% if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') %}
             Nearest: {{ states('sensor.abc_emergency_mum_nearest_incident') }}km
             {% endif %}
@@ -432,8 +452,10 @@ script:
             Distance: {{ states('sensor.abc_emergency_home_nearest_incident') }}km {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
             Level: {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'alert_level') }}
             Type: {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-            {% else %}
+            {% elif is_state('binary_sensor.abc_emergency_home_active_alert', 'off') %}
             ✅ No active alerts near home
+            {% else %}
+            ❔ Alert status unknown: the alert sensor is unavailable (issue #190)
             {% endif %}
 
             📊 STATE OVERVIEW (NSW)

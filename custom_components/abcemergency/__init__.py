@@ -27,6 +27,7 @@ from homeassistant.util import slugify
 
 from .api import ABCEmergencyClient
 from .const import (
+    CONF_ENTITY_SOURCE,
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
     CONF_STATE,
@@ -61,6 +62,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         True if setup was successful.
     """
     hass.data.setdefault(DOMAIN, {})
+
+    # Freeze the entity-identity source for an entry created before #143
+    # added CONF_ENTITY_SOURCE, using its current title. This runs once per
+    # entry (the field is then always present) and happens before any
+    # Reconfigure can change the title, so existing entity unique_ids and
+    # entity_ids (and automations that reference them) never shift under a
+    # pre-existing entry that is later reconfigured.
+    if CONF_ENTITY_SOURCE not in entry.data:
+        hass.config_entries.async_update_entry(
+            entry,
+            data={**entry.data, CONF_ENTITY_SOURCE: entry.title or "ABC Emergency"},
+        )
 
     session = async_get_clientsession(hass)
     client = ABCEmergencyClient(session)

@@ -55,6 +55,28 @@
           "radius_heat": "Extreme heat radius",
           "radius_other": "Other incidents radius"
         }
+      },
+      "reconfigure_state": {
+        "title": "Change Monitored State/Territory",
+        "description": "Replace the state or territory this entry monitors. Existing automations that reference its entities keep working.",
+        "data": {
+          "state": "State/Territory"
+        }
+      },
+      "reconfigure_zone": {
+        "title": "Change Monitored Location",
+        "description": "Replace the property or location this entry monitors. Existing automations that reference its entities keep working.",
+        "data": {
+          "zone_name": "Zone name",
+          "location": "Location"
+        }
+      },
+      "reconfigure_person": {
+        "title": "Change Monitored Person",
+        "description": "Replace the person entity this entry monitors. Existing automations that reference its entities keep working.",
+        "data": {
+          "person_entity_id": "Person"
+        }
       }
     },
     "error": {
@@ -62,10 +84,13 @@
       "api_error": "ABC Emergency API returned an error. Please try again later.",
       "unknown": "Unexpected error occurred. Check logs for details.",
       "name_required": "Please enter a zone name",
+      "unsupported_location": "The selected point is outside the ABC Emergency coverage area (Australia). Move the pin to a location within an Australian state or territory.",
       "person_required": "Please select a person entity"
     },
     "abort": {
-      "already_configured": "This configuration is already set up"
+      "already_configured": "This configuration is already set up",
+      "reconfigure_successful": "The monitored target was updated successfully.",
+      "reconfigure_unsupported": "This entry type does not support reconfiguration."
     }
   },
   "options": {
@@ -95,6 +120,9 @@
     "sensor": {
       "incidents_total": {
         "name": "Total Incidents"
+      },
+      "last_successful_feed_check": {
+        "name": "Last Successful Feed Check"
       },
       "incidents_nearby": {
         "name": "Nearby Incidents"
@@ -128,6 +156,9 @@
       },
       "advices": {
         "name": "Advices"
+      },
+      "warning_state": {
+        "name": "Warning State"
       }
     },
     "binary_sensor": {
@@ -161,6 +192,22 @@
     "legacy_v2_restore": {
       "title": "ABC Emergency setup needs restoring",
       "description": "A migrated ABC Emergency entry could not keep every monitored area. Re-add these before relying on it: {restore}."
+    }
+  },
+  "triggers": {
+    "warning_entered": {
+      "name": "Warning area started covering this location",
+      "description": "Fires when a warning area starts covering the monitored location of the selected ABC Emergency entry."
+    },
+    "warning_escalated": {
+      "name": "Warning escalated while covering this location",
+      "description": "Fires when a warning covering the monitored location of the selected ABC Emergency entry escalates."
+    }
+  },
+  "conditions": {
+    "currently_covered": {
+      "name": "Currently covered by a warning",
+      "description": "True while a warning covers the monitored location of the selected ABC Emergency entry, from the latest snapshot."
     }
   }
 }

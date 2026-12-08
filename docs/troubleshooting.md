@@ -344,11 +344,14 @@ Navigate to ABC Emergency, or manually:
 2. Click on your instance
 3. Click "Download Diagnostics"
 
-This file contains:
-- Configuration (sensitive data redacted)
-- Current sensor states
-- Cached incident data
-- Last update timestamp
+This file contains only status information:
+- Integration version
+- Instance mode (state, zone, or person) and the selected state code
+- Whether the instance is loaded and whether the last refresh succeeded
+- Whether a person's location is available (person mode)
+- Incident counts: total, nearby, containing, inside a polygon, and by type
+
+It does not contain coordinates, zone or person names, person entity IDs, incident IDs, headlines, or raw upstream data.
 
 **Include this when reporting issues.**
 

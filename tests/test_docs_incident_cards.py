@@ -37,9 +37,14 @@ def _containment_card_template() -> str:
 
 
 def test_containment_card_shows_authority_age_and_last_known_status() -> None:
-    """Containment dashboard shows authority, age, and last-known status."""
+    """Containment dashboard shows authority, age, and last-known status.
+
+    ``agency`` is the issuing authority attribute geo_location entities
+    expose (``source`` is reserved for HA's own map-filter value), so the
+    card must read ``agency``, never ``source``, for "Issued by" (#168).
+    """
     template = _containment_card_template()
-    for attribute in ("source", "warning_age_text", "warning_status", "warning_url"):
+    for attribute in ("agency", "warning_age_text", "warning_status", "warning_url"):
         assert f"'{attribute}'" in template
     assert "- **Alert Level:**" not in template
 
@@ -50,7 +55,7 @@ def test_containment_card_renders_no_link_fallback_without_warning_url() -> None
     incident = {
         "attributes": {
             "headline": "Koolewong",
-            "source": "NSW RFS",
+            "agency": "NSW RFS",
             "alert_text": "Watch and Act",
             "warning_age_text": "2 hours ago",
             "warning_status": "current",
@@ -68,6 +73,40 @@ def test_containment_card_renders_no_link_fallback_without_warning_url() -> None
     assert "No official link available" in rendered
     assert "Open ABC warning" not in rendered
     assert "**Issued by:** NSW RFS" in rendered
+
+
+def test_containment_card_shows_issuing_agency_not_map_filter_source() -> None:
+    """'Issued by' must read the issuing authority, not the map-filter source.
+
+    A real geo_location incident entity's ``source`` attribute is the HA
+    map-card filter value (the config entry title, e.g.
+    "ABC Emergency (Home)"); the issuing authority (e.g. "NSW Rural Fire
+    Service") is exposed separately as ``agency`` (see geo_location.py).
+    The documented card must read ``agency`` for "Issued by", never
+    ``source``, or every card misattributes the authority to the
+    integration's own instance title.
+    """
+    template = _containment_card_template()
+    incident = {
+        "attributes": {
+            "headline": "Koolewong",
+            "source": "ABC Emergency (Home)",
+            "agency": "NSW Rural Fire Service",
+            "alert_text": "Watch and Act",
+            "warning_age_text": "2 hours ago",
+            "warning_status": "current",
+            "warning_url": None,
+        }
+    }
+    env = Environment(autoescape=False)
+    rendered = env.from_string(template).render(
+        state_attr=lambda _entity, _name: ["binary_sensor.stub"],
+        states={"binary_sensor": {"stub": incident}},
+        incident=incident,
+    )
+
+    assert "**Issued by:** NSW Rural Fire Service" in rendered
+    assert "ABC Emergency (Home)" not in rendered
 
 
 def test_scripts_default_branch_is_only_reached_without_untiered_extreme() -> None:
@@ -558,7 +597,7 @@ def test_scripts_lone_advice_extreme_keeps_advice_announcement() -> None:
 # present an untiered extreme hazard as all clear.
 
 _CARD = Path(__file__).parents[1] / "examples" / "cards" / "alert_status_card.yaml"
-_TH = "abc_emergency_treehouse"
+_TH = "abc_emergency_your_zone"
 _TH_INCIDENTS = f"sensor.{_TH}_total_incidents"
 _TH_QUIET = {
     f"binary_sensor.{_TH}_emergency_warning": "off",
@@ -869,3 +908,135 @@ def test_appdaemon_untiered_extreme_title_and_message_claim_no_official_tier() -
         notes = _notifications(_run_appdaemon_withdrawal(states))
         assert len(notes) == 1
         _assert_no_official_tier_claim(notes[0])
+
+
+def test_api_reference_documents_live_variants() -> None:
+    """Pin the documented live API variants for issue #146."""
+    text = (DOCS / "api-reference.md").read_text(encoding="utf-8")
+    assert "## Live API Variants (issue #146)" in text
+    assert "Geohash search" in text
+    assert "National feed" in text
+    assert "38 lacked top-level `id`" in text
+    assert "is not an all-clear" in text
+    assert "not a geohash list" in text
+
+
+def test_docs_use_real_nearby_incidents_entity_name() -> None:
+    """No doc may name the stale entity 'home_incidents_nearby' (issue #175).
+
+    The entity HA creates is sensor.abc_emergency_home_nearby_incidents.
+    """
+    stale = "abc_emergency_home_incidents_nearby"
+    offenders = [
+        path.relative_to(DOCS.parent).as_posix()
+        for path in sorted(DOCS.glob("*.md"))
+        if stale in path.read_text()
+    ]
+    assert offenders == []
+
+
+def test_automations_untiered_coverage_is_qualified() -> None:
+    """The untiered section must not state coverage as unconditional (issue #175).
+
+    The trigger fires on a rising edge only, so an untiered extreme already
+    present does not fire it, and another incident holding Watch and Act or
+    Emergency Warning delays it. The text must say so.
+    """
+    section = _automation_section("## Severe Hazard With No Official Tier")
+    assert "That covers a new untiered extreme hazard" not in section
+    assert "already present" in section
+    assert "delayed" in section
+    assert "Watch and Act" in section
+
+
+def test_docs_have_no_stale_nearby_incidents_entity_ids() -> None:
+    """No doc may name a stale nearby-incidents entity ID (issue #175).
+
+    The entity name is "Nearby Incidents", so HA creates
+    sensor.abc_emergency_<zone>_nearby_incidents. The old
+    *_incidents_nearby form does not exist.
+    """
+    stale = (
+        "sensor.abc_emergency_office_incidents_nearby",
+        "sensor.abc_emergency_beach_house_incidents_nearby",
+        "abc_emergency_*_incidents_nearby",
+        "abc_emergency_[name]_incidents_nearby",
+    )
+    scanned = [*sorted(DOCS.glob("*.md")), DOCS.parent / "README.md"]
+    offenders = [
+        f"{path.relative_to(DOCS.parent).as_posix()}: {needle}"
+        for path in scanned
+        for needle in stale
+        if needle in path.read_text()
+    ]
+    assert offenders == []
+
+
+# Issue #192: the Family Location Check script must not render "Clear" for a
+# family member whose active_alert sensor is unavailable or unknown.
+
+_FAMILY_SENSORS = {
+    "Home": "binary_sensor.abc_emergency_home_active_alert",
+    "Dad": "binary_sensor.abc_emergency_dad_active_alert",
+    "Mum": "binary_sensor.abc_emergency_mum_active_alert",
+}
+
+
+def _family_location_check_message_template() -> str:
+    """Return the Jinja message template of the documented family check script."""
+    text = (DOCS / "scripts.md").read_text()
+    section = text.split("## Family Location Check", 1)[1].split("\n## ", 1)[0]
+    parsed = yaml.safe_load(_yaml_blocks(section))
+    return str(parsed["script"]["family_location_check"]["sequence"][0]["data"]["message"])
+
+
+def _render_family_location_check(states: dict[str, str]) -> str:
+    """Render the family check message against stub active_alert sensor states."""
+    template = _family_location_check_message_template()
+    env = Environment(autoescape=False)
+    return str(
+        env.from_string(template).render(
+            is_state=lambda entity_id, state: states.get(entity_id) == state,
+            states=lambda entity_id: states.get(entity_id, "unknown"),
+        )
+    )
+
+
+def _family_status_line(rendered: str, name: str) -> str:
+    """Return the status line for one family member from the rendered message."""
+    return next(line for line in rendered.splitlines() if f"{name}:" in line)
+
+
+def test_family_location_check_unavailable_sensor_is_never_clear() -> None:
+    """An unavailable or unknown active_alert sensor must not render as 'Clear'."""
+    for name, sensor_entity in _FAMILY_SENSORS.items():
+        for value in ("unavailable", "unknown"):
+            states = dict.fromkeys(_FAMILY_SENSORS.values(), "off")
+            states[sensor_entity] = value
+            rendered = _render_family_location_check(states)
+            line = _family_status_line(rendered, name)
+            assert "Clear" not in line, (name, value, line)
+            assert "ALERT" not in line, (name, value, line)
+            assert "Unknown" in line, (name, value, line)
+
+
+def test_family_location_check_off_sensor_still_shows_clear() -> None:
+    """A confirmed-off active_alert sensor must keep showing 'Clear'."""
+    states = dict.fromkeys(_FAMILY_SENSORS.values(), "off")
+    rendered = _render_family_location_check(states)
+    for name in _FAMILY_SENSORS:
+        line = _family_status_line(rendered, name)
+        assert "Clear" in line, (name, line)
+        assert "Unknown" not in line, (name, line)
+
+
+def test_family_location_check_on_sensor_still_shows_alert() -> None:
+    """A confirmed-on active_alert sensor must keep showing 'ALERT'."""
+    for name, sensor_entity in _FAMILY_SENSORS.items():
+        states = dict.fromkeys(_FAMILY_SENSORS.values(), "off")
+        states[sensor_entity] = "on"
+        rendered = _render_family_location_check(states)
+        line = _family_status_line(rendered, name)
+        assert "ALERT" in line, (name, line)
+        assert "Clear" not in line, (name, line)
+        assert "Unknown" not in line, (name, line)

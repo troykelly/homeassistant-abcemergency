@@ -37,9 +37,14 @@ def _containment_card_template() -> str:
 
 
 def test_containment_card_shows_authority_age_and_last_known_status() -> None:
-    """Containment dashboard shows authority, age, and last-known status."""
+    """Containment dashboard shows authority, age, and last-known status.
+
+    ``agency`` is the issuing authority attribute geo_location entities
+    expose (``source`` is reserved for HA's own map-filter value), so the
+    card must read ``agency``, never ``source``, for "Issued by" (#168).
+    """
     template = _containment_card_template()
-    for attribute in ("source", "warning_age_text", "warning_status", "warning_url"):
+    for attribute in ("agency", "warning_age_text", "warning_status", "warning_url"):
         assert f"'{attribute}'" in template
     assert "- **Alert Level:**" not in template
 
@@ -50,7 +55,7 @@ def test_containment_card_renders_no_link_fallback_without_warning_url() -> None
     incident = {
         "attributes": {
             "headline": "Koolewong",
-            "source": "NSW RFS",
+            "agency": "NSW RFS",
             "alert_text": "Watch and Act",
             "warning_age_text": "2 hours ago",
             "warning_status": "current",
@@ -68,6 +73,40 @@ def test_containment_card_renders_no_link_fallback_without_warning_url() -> None
     assert "No official link available" in rendered
     assert "Open ABC warning" not in rendered
     assert "**Issued by:** NSW RFS" in rendered
+
+
+def test_containment_card_shows_issuing_agency_not_map_filter_source() -> None:
+    """'Issued by' must read the issuing authority, not the map-filter source.
+
+    A real geo_location incident entity's ``source`` attribute is the HA
+    map-card filter value (the config entry title, e.g.
+    "ABC Emergency (Home)"); the issuing authority (e.g. "NSW Rural Fire
+    Service") is exposed separately as ``agency`` (see geo_location.py).
+    The documented card must read ``agency`` for "Issued by", never
+    ``source``, or every card misattributes the authority to the
+    integration's own instance title.
+    """
+    template = _containment_card_template()
+    incident = {
+        "attributes": {
+            "headline": "Koolewong",
+            "source": "ABC Emergency (Home)",
+            "agency": "NSW Rural Fire Service",
+            "alert_text": "Watch and Act",
+            "warning_age_text": "2 hours ago",
+            "warning_status": "current",
+            "warning_url": None,
+        }
+    }
+    env = Environment(autoescape=False)
+    rendered = env.from_string(template).render(
+        state_attr=lambda _entity, _name: ["binary_sensor.stub"],
+        states={"binary_sensor": {"stub": incident}},
+        incident=incident,
+    )
+
+    assert "**Issued by:** NSW Rural Fire Service" in rendered
+    assert "ABC Emergency (Home)" not in rendered
 
 
 def test_scripts_default_branch_is_only_reached_without_untiered_extreme() -> None:

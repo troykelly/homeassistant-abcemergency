@@ -439,3 +439,158 @@ class TestGetStatesForRadiusLongitude:
         from custom_components.abcemergency.helpers import get_states_for_radius
 
         assert get_states_for_radius(-33.8688, 151.2093 - 360, 25) == ["nsw"]
+
+
+def _reference_box_distance_km(
+    latitude: float,
+    longitude: float,
+    bbox: tuple[float, float, float, float],
+    samples: int = 2000,
+) -> float:
+    """Brute-force geodesic distance from a point to a box, for test oracles.
+
+    Samples every box edge densely and takes the minimum haversine distance.
+    A point inside the box has distance 0.
+    """
+    from custom_components.abcemergency.helpers import calculate_distance
+
+    min_lat, max_lat, min_lon, max_lon = bbox
+    if min_lat <= latitude <= max_lat and min_lon <= longitude <= max_lon:
+        return 0.0
+    best = float("inf")
+    for i in range(samples + 1):
+        t = i / samples
+        lat = min_lat + (max_lat - min_lat) * t
+        lon = min_lon + (max_lon - min_lon) * t
+        # West and east edges: vary latitude over its full range at fixed longitude.
+        for edge_lon in (min_lon, max_lon):
+            best = min(best, calculate_distance(latitude, longitude, lat, edge_lon))
+        # South and north edges: vary longitude over its full range at fixed latitude.
+        for edge_lat in (min_lat, max_lat):
+            best = min(best, calculate_distance(latitude, longitude, edge_lat, lon))
+    return best
+
+
+class TestBoxDistanceMinimum:
+    """Issue #122 review blocker: distance to a state box must be the true minimum.
+
+    Clamping latitude and longitude independently only tests one candidate
+    point. The nearest box point can lie along an edge, so the result may
+    overstate the distance and omit a state that is within the radius.
+    """
+
+    TOLERANCE_KM = 0.5
+
+    def test_edge_near_point_matches_reference(self) -> None:
+        """A point beyond the Tasmania west edge (lat inside, lon outside) is exact."""
+        from custom_components.abcemergency.helpers import (
+            STATE_BOUNDING_BOXES,
+            _distance_to_box_km,
+        )
+
+        bbox = STATE_BOUNDING_BOXES["tas"]
+        got = _distance_to_box_km(-39.5, 112.0, bbox)
+        expected = _reference_box_distance_km(-39.5, 112.0, bbox)
+        assert got == pytest.approx(expected, abs=self.TOLERANCE_KM)
+
+    def test_point_past_edge_and_corner_quadrant_matches_reference(self) -> None:
+        """A point diagonally past a corner still needs the nearest edge point."""
+        from custom_components.abcemergency.helpers import (
+            STATE_BOUNDING_BOXES,
+            _distance_to_box_km,
+        )
+
+        bbox = STATE_BOUNDING_BOXES["tas"]
+        got = _distance_to_box_km(-38.0, 140.0, bbox)
+        expected = _reference_box_distance_km(-38.0, 140.0, bbox)
+        assert got == pytest.approx(expected, abs=self.TOLERANCE_KM)
+
+    def test_high_southern_latitude_matches_reference(self) -> None:
+        """A high-latitude point (-60 deg) measures the geodesic edge distance."""
+        from custom_components.abcemergency.helpers import (
+            STATE_BOUNDING_BOXES,
+            _distance_to_box_km,
+        )
+
+        for state in ("tas", "wa", "sa", "vic"):
+            bbox = STATE_BOUNDING_BOXES[state]
+            for lon in (100.0, 130.0, 147.0, 170.0):
+                got = _distance_to_box_km(-60.0, lon, bbox)
+                expected = _reference_box_distance_km(-60.0, lon, bbox)
+                assert got == pytest.approx(expected, abs=self.TOLERANCE_KM), (state, lon)
+
+    def test_antimeridian_point_uses_short_way_round(self) -> None:
+        """Longitudes 179.9 and -179.9 are 0.2 deg apart; each must match the true box minimum."""
+        from custom_components.abcemergency.helpers import (
+            STATE_BOUNDING_BOXES,
+            _distance_to_box_km,
+        )
+
+        bbox = STATE_BOUNDING_BOXES["qld"]
+        for lon in (179.9, -179.9):
+            got = _distance_to_box_km(-20.0, lon, bbox)
+            expected = _reference_box_distance_km(-20.0, lon, bbox)
+            assert got == pytest.approx(expected, abs=self.TOLERANCE_KM), lon
+
+    def test_every_state_box_matches_reference_at_edge_offsets(self) -> None:
+        """Points just outside each state box on every side match the reference."""
+        from custom_components.abcemergency.helpers import (
+            STATE_BOUNDING_BOXES,
+            _distance_to_box_km,
+        )
+
+        for state, bbox in STATE_BOUNDING_BOXES.items():
+            min_lat, max_lat, min_lon, max_lon = bbox
+            mid_lat = (min_lat + max_lat) / 2
+            mid_lon = (min_lon + max_lon) / 2
+            probes = (
+                (min_lat - 2.0, mid_lon),
+                (max_lat + 2.0, mid_lon),
+                (mid_lat, min_lon - 2.0),
+                (mid_lat, max_lon + 2.0),
+                (min_lat - 2.0, min_lon - 2.0),
+                (max_lat + 2.0, max_lon + 2.0),
+            )
+            for lat, lon in probes:
+                got = _distance_to_box_km(lat, lon, bbox)
+                expected = _reference_box_distance_km(lat, lon, bbox, samples=800)
+                assert got == pytest.approx(expected, abs=self.TOLERANCE_KM), (state, lat, lon)
+
+    def test_inside_box_distance_is_zero(self) -> None:
+        """A point inside its box has distance zero."""
+        from custom_components.abcemergency.helpers import (
+            STATE_BOUNDING_BOXES,
+            _distance_to_box_km,
+        )
+
+        assert _distance_to_box_km(-33.8688, 151.2093, STATE_BOUNDING_BOXES["nsw"]) == 0.0
+
+
+class TestGetStatesForRadiusBounds:
+    """States are included only within the configured radius, up to the 500 km maximum."""
+
+    def test_states_respect_radius_threshold_at_supported_radii(self) -> None:
+        """Every tracked state is included when its box is well inside the radius, and excluded when well outside."""
+        from custom_components.abcemergency.helpers import (
+            STATE_BOUNDING_BOXES,
+            get_states_for_radius,
+        )
+
+        points = ((-37.5, 144.0), (-20.0, 135.0), (-43.0, 146.0), (-60.0, 147.0))
+        for lat, lon in points:
+            for radius in (1.0, 50.0, 100.0, 500.0):
+                selected = set(get_states_for_radius(lat, lon, radius))
+                for state, bbox in STATE_BOUNDING_BOXES.items():
+                    dist = _reference_box_distance_km(lat, lon, bbox, samples=800)
+                    if dist <= radius - 1.0:
+                        assert state in selected, (state, lat, lon, radius)
+                    if dist >= radius + 1.0:
+                        assert state not in selected, (state, lat, lon, radius)
+
+    def test_at_most_eight_states_are_returned(self) -> None:
+        """The state list never exceeds the eight tracked boxes, so requests stay bounded."""
+        from custom_components.abcemergency.helpers import get_states_for_radius
+
+        states = get_states_for_radius(-25.0, 135.0, 500.0)
+        assert len(states) <= 8
+        assert len(states) == len(set(states))

@@ -242,16 +242,64 @@ def _distance_to_box_km(
     longitude: float,
     bbox: tuple[float, float, float, float],
 ) -> float:
-    """Return the distance from a point to the nearest point of a bounding box.
+    """Return the exact great-circle distance from a point to a bounding box.
 
-    A point inside the box has distance 0. The nearest box point is found by
-    clamping the coordinate to the box edges, which is exact for the box corners
-    and conservative for the sides at this scale.
+    The box is the region ``min_lat..max_lat`` by ``min_lon..max_lon`` (degrees).
+    A point inside the box has distance 0. Otherwise the central angle to the
+    nearest box point is the minimum of
+
+        cos(c) = sin(phi_p) sin(phi) + cos(phi_p) cos(phi) cos(lambda - lambda_p)
+
+    over the box. Because ``cos(phi)`` is never negative for latitudes in
+    -90..90, the best longitude maximises ``cos(lambda - lambda_p)``. On a
+    box interval shorter than 180 degrees that maximum is at an endpoint, or at
+    ``lambda_p`` when it lies inside. Longitude wrapping and the antimeridian
+    are handled by the cosine's periodicity. For that fixed longitude the best
+    latitude maximises ``A sin(phi) + B cos(phi)``, which is at a latitude
+    endpoint or at the stationary point ``atan2(A, B)`` when that lies inside.
+    The result is exact on the sphere of radius ``EARTH_RADIUS_KM``.
+
+    Args:
+        latitude: Point latitude in degrees (-90 to 90).
+        longitude: Point longitude in degrees.
+        bbox: (min_lat, max_lat, min_lon, max_lon) in degrees.
+
+    Returns:
+        Distance in kilometers from the point to the nearest point of the box.
     """
     min_lat, max_lat, min_lon, max_lon = bbox
-    nearest_lat = min(max(latitude, min_lat), max_lat)
-    nearest_lon = min(max(longitude, min_lon), max_lon)
-    return calculate_distance(latitude, longitude, nearest_lat, nearest_lon)
+    if min_lat <= latitude <= max_lat and min_lon <= longitude <= max_lon:
+        return 0.0
+
+    lat_p = math.radians(latitude)
+    lon_p = math.radians(longitude)
+    sin_p = math.sin(lat_p)
+    cos_p = math.cos(lat_p)
+
+    # Best longitude: the largest cosine of the longitude difference over the box.
+    if min_lon <= longitude <= max_lon:
+        cos_lon = 1.0
+    else:
+        cos_lon = max(
+            math.cos(math.radians(min_lon) - lon_p),
+            math.cos(math.radians(max_lon) - lon_p),
+        )
+
+    # For that longitude, maximise A sin(phi) + B cos(phi) over the latitude range.
+    coef_a = sin_p
+    coef_b = cos_p * cos_lon
+    lat_lo = math.radians(min_lat)
+    lat_hi = math.radians(max_lat)
+
+    def _value(phi: float) -> float:
+        return coef_a * math.sin(phi) + coef_b * math.cos(phi)
+
+    candidates = [_value(lat_lo), _value(lat_hi)]
+    stationary = math.atan2(coef_a, coef_b)
+    if lat_lo <= stationary <= lat_hi:
+        candidates.append(_value(stationary))
+    best_cos = max(-1.0, min(1.0, max(candidates)))
+    return EARTH_RADIUS_KM * math.acos(best_cos)
 
 
 def get_states_for_radius(latitude: float, longitude: float, radius_km: float) -> list[str]:

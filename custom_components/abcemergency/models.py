@@ -189,3 +189,5 @@ class CoordinatorData:
     highest_containing_official_warning_tier: str = ""
     notification_incident: NotificationIncident | None = None
     last_successful_feed_check: datetime | None = None
+    alert_unclassified: bool = False
+    feed_incomplete: bool = False

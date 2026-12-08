@@ -127,15 +127,58 @@ def warning_status_label(freshness: str) -> str:
     return "unknown"
 
 
-def official_warning_url(path: str | None) -> str | None:
-    """Return an absolute ABC warning link, or None for empty or unsafe values."""
-    if not path:
+_WARNING_PATH_PREFIX = "/emergency/"
+_WARNING_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
+_UNSAFE_CHAR_RE = re.compile(r"[\x00-\x20\x7f\\]")
+_PERCENT_ESCAPE_RE = re.compile(r"%([0-9A-Fa-f]{2})")
+_ABSOLUTE_PREFIX = f"{_OFFICIAL_HOST}{_WARNING_PATH_PREFIX}"
+
+
+_UNRESERVED_CHAR_RE = re.compile(r"^[A-Za-z0-9._~-]$")
+
+
+def _canonical_warning_path(path: str) -> str | None:
+    """Return the decoded canonical ``/emergency/warning/<id>`` path, or None."""
+    if _UNSAFE_CHAR_RE.search(path) or "?" in path or "#" in path:
         return None
-    if path.startswith("/emergency/"):
-        return f"{_OFFICIAL_HOST}{path}"
-    if path.startswith(f"{_OFFICIAL_HOST}/"):
-        return path
-    return None
+    # Every % must start a valid escape, and each escape must decode to an
+    # unreserved character. This rejects %2F, %5C, %00 and malformed escapes.
+    if re.search(r"%(?![0-9A-Fa-f]{2})", path):
+        return None
+    for match in _PERCENT_ESCAPE_RE.finditer(path):
+        if _UNRESERVED_CHAR_RE.fullmatch(chr(int(match.group(1), 16))) is None:
+            return None
+    decoded = _PERCENT_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), path)
+    segments = decoded[len(_WARNING_PATH_PREFIX) :].split("/")
+    if len(segments) != 2 or segments[0] != "warning":
+        return None
+    if any(segment in {"", ".", ".."} for segment in segments):
+        return None
+    if _WARNING_SEGMENT_RE.fullmatch(segments[1]) is None:
+        return None
+    return f"{_WARNING_PATH_PREFIX}{segments[0]}/{segments[1]}"
+
+
+def official_warning_url(path: str | None) -> str | None:
+    """Return an absolute ABC warning link, or None for empty or unsafe values.
+
+    Accepts only the exact ``/emergency/warning/<id>`` relative path or the
+    matching absolute https://www.abc.net.au link. Userinfo, ports, lookalike
+    hosts, dot segments, percent escapes, backslashes, whitespace, controls,
+    and non-string values are rejected (issue #140).
+    """
+    if not isinstance(path, str) or not path:
+        return None
+    if path.startswith(_ABSOLUTE_PREFIX):
+        relative = path[len(_OFFICIAL_HOST) :]
+    elif path.startswith(_WARNING_PATH_PREFIX):
+        relative = path
+    else:
+        return None
+    canonical = _canonical_warning_path(relative)
+    if canonical is None:
+        return None
+    return f"{_OFFICIAL_HOST}{canonical}"
 
 
 # Letters/digits only: the feed's ``region`` slug (e.g. "sydney", "northandwest")

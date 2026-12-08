@@ -1078,8 +1078,8 @@ automation:
             {% endif %}
           data:
             priority: >
-              {% if trigger.event.data.alert_level == 'Emergency Warning' %}critical
-              {% elif trigger.event.data.alert_level == 'Watch and Act' %}high
+              {% if trigger.event.data.alert_level == 'extreme' %}critical
+              {% elif trigger.event.data.alert_level == 'severe' %}high
               {% else %}normal{% endif %}
 ```
 
@@ -1194,7 +1194,7 @@ automation:
     condition:
       - condition: template
         value_template: >
-          {{ trigger.event.data.alert_level in ['Emergency Warning', 'Watch and Act'] }}
+          {{ trigger.event.data.alert_level in ['extreme', 'severe'] }}
     action:
       - service: notify.mobile_app_your_phone
         data:

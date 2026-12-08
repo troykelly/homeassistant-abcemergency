@@ -16,6 +16,7 @@ from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
     CONF_STATE,
     DOMAIN,
+    INSTANCE_TYPE_PERSON,
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
     AlertLevel,
@@ -103,6 +104,10 @@ def test_flagged_unclassified_or_incomplete_data_reports_unknown() -> None:
     # A known level still wins over an incomplete flag.
     known = CoordinatorData(highest_alert_level=AlertLevel.ADVICE, feed_incomplete=True)
     assert desc.value_fn(known) == "moderate"
+    known_with_unclassified = CoordinatorData(
+        highest_alert_level=AlertLevel.INFORMATION, alert_unclassified=True
+    )
+    assert desc.value_fn(known_with_unclassified) == "unknown"
 
 
 def test_unknown_upstream_level_is_not_reported_as_no_alert() -> None:
@@ -124,6 +129,16 @@ def test_documented_machine_values_match_enum_options() -> None:
     assert 'state: "moderate"' in automations
     assert "level == 'extreme'" in advanced
     assert "level in ['extreme', 'severe']" in advanced
+    assert "is_state('sensor.bushfire_risk_level', 'Unknown — check official warnings')" in advanced
+    assert "mdi:help-circle-outline" in advanced
+    assert "Gate 1" not in entities
+    assert "Gate1" not in entities
+    assert "trigger.event.data.alert_level == 'Emergency Warning'" not in automations
+    assert "trigger.event.data.alert_level == 'Watch and Act'" not in automations
+    assert (
+        "trigger.event.data.alert_level in ['Emergency Warning', 'Watch and Act']"
+        not in automations
+    )
     blueprint = (
         Path(__file__).parents[1] / "blueprints/automation/abc_emergency_light_alert.yaml"
     ).read_text(encoding="utf-8")
@@ -266,6 +281,96 @@ async def test_unclassified_incident_reports_unknown_not_no_alert(
         return_value=_state_response("catastrophic", "AUREMER-x1")
     )
     assert await _state_sensor_value(hass, mock_client, mock_config_entry_state) == "unknown"
+
+
+@pytest.mark.parametrize("mode", [INSTANCE_TYPE_STATE, INSTANCE_TYPE_ZONE])
+@pytest.mark.parametrize("invalid_card", ["missing_id", "unusable_geometry"])
+async def test_dropped_card_never_reports_no_alert(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_state: MockConfigEntry,
+    mode: str,
+    invalid_card: str,
+) -> None:
+    """A discarded source warning cannot establish an empty monitored area."""
+    response = _state_response("extreme", "AUREMER-dropped")
+    card = response["emergencies"][0]
+    if invalid_card == "missing_id":
+        card.pop("id")
+    else:
+        card["geometry"] = {"type": "GeometryCollection", "geometries": []}
+    mock_client.async_get_emergencies_by_state = AsyncMock(return_value=response)
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        mock_client,
+        mock_config_entry_state,
+        instance_type=mode,
+        state="nsw" if mode == INSTANCE_TYPE_STATE else None,
+        latitude=-33.87 if mode == INSTANCE_TYPE_ZONE else None,
+        longitude=151.2 if mode == INSTANCE_TYPE_ZONE else None,
+    )
+    if mode == INSTANCE_TYPE_ZONE:
+        with patch(
+            "custom_components.abcemergency.coordinator.get_states_for_radius",
+            return_value=["nsw"],
+        ):
+            data = await coordinator._async_update_data()
+    else:
+        data = await coordinator._async_update_data()
+    assert data.incidents == []
+    assert _description().value_fn(data) == "unknown"
+
+
+async def test_person_outside_supported_states_stays_unknown_after_unknown(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """A person moving out of coverage cannot turn unknown into No alert."""
+    hass.states.async_set("person.test", "home", {"latitude": -33.87, "longitude": 151.2})
+    response = _state_response("extreme", "AUREMER-dropped")
+    response["emergencies"][0].pop("id")
+    mock_client.async_get_emergencies_by_state = AsyncMock(return_value=response)
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        mock_client,
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_PERSON,
+        person_entity_id="person.test",
+    )
+    with patch(
+        "custom_components.abcemergency.coordinator.get_states_for_radius",
+        side_effect=[["nsw"], []],
+    ):
+        first = await coordinator._async_update_data()
+        assert _description().value_fn(first) == "unknown"
+        coordinator.async_set_updated_data(first)
+        hass.states.async_set("person.test", "not_home", {"latitude": 0, "longitude": 0})
+        second = await coordinator._async_update_data()
+    assert _description().value_fn(second) == "unknown"
+    assert second.feed_incomplete
+
+
+async def test_minor_and_unclassified_incidents_do_not_report_no_alert(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_state: MockConfigEntry,
+) -> None:
+    """Information and unclassified warnings never produce an empty snapshot."""
+    response = _state_response("minor", "AUREMER-minor")
+    response["emergencies"].append(
+        _state_response("catastrophic", "AUREMER-other")["emergencies"][0]
+    )
+    response["features"] = []
+    mock_client.async_get_emergencies_by_state = AsyncMock(return_value=response)
+    coordinator = ABCEmergencyCoordinator(
+        hass, mock_client, mock_config_entry_state, instance_type=INSTANCE_TYPE_STATE, state="nsw"
+    )
+    data = await coordinator._async_update_data()
+    assert len(data.incidents) == 2
+    assert _description().value_fn(data) == "unknown"
+    assert data.alert_unclassified
+    assert not data.incidents[1].official_warning_tier
 
 
 async def test_partial_feed_failure_with_no_incidents_reports_unknown(

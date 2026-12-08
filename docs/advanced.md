@@ -24,8 +24,8 @@ template:
           {% set level = states('sensor.abc_emergency_home_highest_alert_level') %}
 
           {% if level in ['unknown', 'unavailable'] %}
-             Unknown — check official warnings
-           {% elif level == 'extreme' and is_bushfire and nearest < 20 %}
+            Unknown — check official warnings
+          {% elif level == 'extreme' and is_bushfire and nearest < 20 %}
             Extreme
           {% elif level in ['extreme', 'severe'] and is_bushfire and nearest < 50 %}
             Very High
@@ -37,7 +37,9 @@ template:
             Low
           {% endif %}
         icon: >
-          {% if is_state('sensor.bushfire_risk_level', 'Extreme') %}
+          {% if is_state('sensor.bushfire_risk_level', 'Unknown — check official warnings') %}
+            mdi:help-circle-outline
+          {% elif is_state('sensor.bushfire_risk_level', 'Extreme') %}
             mdi:fire-alert
           {% elif is_state('sensor.bushfire_risk_level', 'Very High') %}
             mdi:fire

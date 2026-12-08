@@ -199,6 +199,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
+        self._last_cards_dropped: bool = False
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
@@ -330,6 +331,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if feature_id and state:
                 feature_state_map[feature_id] = state.lower()
 
+        # An unidentified card cannot be assigned to a state or safely ignored.
+        if any(not emergency.get("id") for emergency in emergencies):
+            self._last_cards_dropped = True
+
         # If no feature-to-state mapping is available, return all emergencies
         # This handles edge cases where the API response doesn't include features
         if not feature_state_map:
@@ -346,6 +351,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         for emergency in emergencies:
             emergency_id = emergency.get("id", "")
+            if not emergency_id:
+                self._last_cards_dropped = True
+                continue
             emergency_state = feature_state_map.get(emergency_id, "")
 
             if emergency_state == target_state_lower:
@@ -524,6 +532,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         except ABCEmergencyAPIError as err:
             raise UpdateFailed(f"API error: {err}") from err
 
+        self._last_cards_dropped = False
         # Filter emergencies to only include those from the configured state
         # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
@@ -551,6 +560,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Raises:
             UpdateFailed: If every requested state fetch fails.
         """
+        self._last_cards_dropped = False
         filtered_all: list[Emergency] = []
         features_all: list[Feature] = []
         seen_ids: set[str] = set()
@@ -630,12 +640,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     self.data,
                     instance_type=INSTANCE_TYPE_PERSON,
                     location_available=False,
+                    feed_incomplete=True,
                     # Never carry a stale winner for an unknown location.
                     notification_incident=None,
                 )
             return CoordinatorData(
                 instance_type=INSTANCE_TYPE_PERSON,
                 location_available=False,
+                feed_incomplete=True,
             )
 
         # Fetch every state whose box meets the largest configured radius (Issue #122)
@@ -649,6 +661,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 nearby_count=0,
                 instance_type=INSTANCE_TYPE_PERSON,
                 location_available=True,
+                feed_incomplete=True,
                 current_latitude=latitude,
                 current_longitude=longitude,
             )
@@ -699,6 +712,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
             if incident:
                 incidents.append(incident)
+            else:
+                self._last_cards_dropped = True
 
         # Keep legacy bucket but publish the explicit official tier separately.
         highest_alert_level = self._get_highest_alert_level(incidents)
@@ -723,8 +738,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             incidents_by_type=incidents_by_type,
             instance_type=INSTANCE_TYPE_STATE,
             location_available=True,
-            alert_unclassified=bool(incidents) and not highest_alert_level,
-            feed_incomplete=self._last_feed_incomplete,
+            alert_unclassified=(
+                bool(incidents) and any(not incident.alert_level for incident in incidents)
+            ),
+            feed_incomplete=self._last_feed_incomplete or self._last_cards_dropped,
         )
 
     def _process_location_emergencies(
@@ -770,6 +787,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
             if incident:
                 all_incidents.append(incident)
+            else:
+                self._last_cards_dropped = True
 
         # CRITICAL: Check containment for ALL incidents BEFORE radius filtering
         # This is required because a polygon's centroid may be far away but the
@@ -838,8 +857,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             location_available=True,
             current_latitude=latitude,
             current_longitude=longitude,
-            alert_unclassified=bool(nearby_incidents) and not highest_alert_level,
-            feed_incomplete=self._last_feed_incomplete,
+            alert_unclassified=(
+                bool(nearby_incidents)
+                and any(not incident.alert_level for incident in nearby_incidents)
+            ),
+            feed_incomplete=self._last_feed_incomplete or self._last_cards_dropped,
             containing_incidents=containment_data["containing_incidents"],
             inside_polygon=containment_data["inside_polygon"],
             inside_emergency_warning=containment_data["inside_emergency_warning"],

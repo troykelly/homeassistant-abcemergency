@@ -73,6 +73,23 @@ Send different notification priorities based on the warning level.
 
 The messages render `notification_incident`, the single incident the integration selected for this location (official tier first). They do not use the nearest incident's headline, which may belong to an unrelated, lower-severity incident. The shipped Tiered Notifications blueprint triggers directly on that record's tier.
 
+`notification_incident` also carries `warning_url`: the exact ABC warning link for that incident, already validated (only `/emergency/` paths or `https://www.abc.net.au/` links; see [issue #140](https://github.com/troykelly/homeassistant-abcemergency/issues/140)). The shipped blueprint adds an `Open ABC warning` notification action with that link and omits the action entirely when the source carried no safe link, so a missing link never produces a misleading button:
+
+```yaml
+variables:
+  warning_url: "{{ incident.get('warning_url') }}"
+  warning_action: >-
+    {{ [{'action': 'URI', 'title': 'Open ABC warning', 'uri': warning_url}] if warning_url else [] }}
+
+action:
+  - service: notify.mobile_app_your_phone
+    data:
+      title: "WATCH AND ACT"
+      message: "Take action now!"
+      data:
+        actions: "{{ warning_action }}"
+```
+
 ```yaml
 automation:
   # Advice level - informational, normal priority
@@ -1249,6 +1266,7 @@ All events include the following data fields:
 | `size` | string \| null | Incident size (e.g., "500 ha") |
 | `source` | string \| null | Data source agency (e.g., "NSW Rural Fire Service") |
 | `updated` | string | ISO 8601 timestamp of last update |
+| `warning_url` | string \| null | Exact, validated ABC warning link for this incident, or null when the source carried no safe link (issue #140) |
 
 #### Severity Changed Event Additional Fields
 

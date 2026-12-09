@@ -51,6 +51,34 @@ def test_additional_companion_examples_open_only_the_selected_warning() -> None:
     assert "states('sensor.abc_emergency_home_nearest_incident')" not in html_email
     assert "'direction'" not in html_email
 
+    for doc_name, heading, next_heading in (
+        (
+            "automations.md",
+            "### Critical Alert: Inside Emergency Warning Zone",
+            "### Family Member Inside Emergency Zone",
+        ),
+        (
+            "containment-safety.md",
+            "### Maximum Urgency: Inside Emergency Warning Zone",
+            "### Entered Emergency Zone Alert",
+        ),
+    ):
+        doc = (DOCS / doc_name).read_text(encoding="utf-8")
+        section = doc.split(heading, 1)[1].split(next_heading, 1)[0]
+        section = section.split("```yaml", 1)[1].split("```", 1)[0]
+        assert "warning_url" in section
+        assert "incidents[0].warning_url" in section
+        assert "else []" in section
+        assert "else ('https://www.abc.net.au/emergency/warning/'" not in section
+        assert "else 'https://www.abc.net.au/emergency'" not in section
+        action_template = section.split("actions: >-", 1)[1].split("priority:", 1)[0]
+        assert (
+            "{% set incidents = state_attr('binary_sensor.abc_emergency_home_inside_emergency_warning', 'incidents') %}"
+            in action_template
+        )
+        assert "incidents[0].warning_url" in action_template
+        assert "else []" in action_template
+
     signal_start = text.index("## Signal Messenger")
     signal_section = text[signal_start:].split("\n---", 1)[0]
     assert "warning_url" in signal_section

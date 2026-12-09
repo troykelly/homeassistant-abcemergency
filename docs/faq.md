@@ -6,23 +6,13 @@ Common questions about ABC Emergency for Home Assistant.
 
 ## Installation & Setup
 
-### Why isn't ABC Emergency appearing after I installed it from HACS?
+### Why can't I find ABC Emergency in the Marketplace catalog?
 
-You need to restart Home Assistant after installing from HACS. Go to **Settings** -> **System** -> **Restart**.
-
-<details>
-<summary>Still not working?</summary>
-
-Check these common issues:
-1. Clear your browser cache (Ctrl+F5)
-2. Verify the folder exists at `/config/custom_components/abcemergency/`
-3. Check logs for errors
-
-</details>
+ABC Emergency is a custom repository. Follow the [Marketplace installation steps](getting-started.md#method-1-marketplace-home-assistant-202611) to add it from its GitHub link.
 
 ### Do I need to restart Home Assistant after installation?
 
-Yes. All custom component installations require a Home Assistant restart before they appear in the integrations list.
+For a first install through Marketplace, restart only if Home Assistant requests it. Restart after HACS or manual installation, and after updates from any method. If you still cannot add the integration after installation, see [Installation Issues](troubleshooting.md#installation-issues).
 
 ### Can I have multiple ABC Emergency instances?
 

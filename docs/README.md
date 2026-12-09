@@ -3,8 +3,7 @@
 Welcome to the ABC Emergency for Home Assistant documentation.
 
 <p align="center">
-  <a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=troykelly&repository=homeassistant-abcemergency&category=integration"><img src="https://my.home-assistant.io/badges/hacs_repository.svg" alt="Add to HACS"></a>
-  <a href="https://my.home-assistant.io/redirect/config_flow_start/?domain=abcemergency"><img src="https://my.home-assistant.io/badges/config_flow_start.svg" alt="Add Integration"></a>
+  <a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=troykelly&repository=homeassistant-abcemergency&category=integration"><img src="https://my.home-assistant.io/badges/marketplace_repository.svg" alt="Open in Home Assistant Marketplace"></a>
 </p>
 
 ---

@@ -788,12 +788,10 @@ automation:
             {{ incidents[0].instructions if incidents[0].instructions else 'Check the official ABC Emergency warning for protective actions.' }}{% else %}
             Check the official ABC Emergency warning for protective actions.{% endif %}
           data:
-            actions:
-              - action: "URI"
-                title: "Open official ABC warning"
-                uri: >-
-                  {{ incidents[0].warning_url if incidents and incidents[0].warning_url
-                     else ('https://www.abc.net.au/emergency/warning/' ~ incidents[0].id if incidents else 'https://www.abc.net.au/emergency') }}
+            actions: >-
+              {% set incidents = state_attr('binary_sensor.abc_emergency_home_inside_emergency_warning', 'incidents') %}
+              {{ [{'action': 'URI', 'title': 'Open official ABC warning',
+                   'uri': incidents[0].warning_url}] if incidents and incidents[0].warning_url else [] }}
             priority: critical
             ttl: 0
             channel: alarm_stream

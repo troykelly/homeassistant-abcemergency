@@ -625,7 +625,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             INSTANCE_TYPE_ZONE,
             features,
         )
-        data = replace(data, feed_complete=data.feed_complete and feed_complete)
+        data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
         self._last_successful_feed_check = datetime.now(UTC)
         return data
 
@@ -687,7 +687,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             INSTANCE_TYPE_PERSON,
             features,
         )
-        data = replace(data, feed_complete=data.feed_complete and feed_complete)
+        data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
         self._last_successful_feed_check = datetime.now(UTC)
         return data
 
@@ -871,12 +871,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             location_available=True,
             current_latitude=latitude,
             current_longitude=longitude,
-            feed_complete=unparsed_count == 0 and not self._last_feed_incomplete,
+            feed_incomplete=unparsed_count > 0 or self._last_feed_incomplete,
             alert_unclassified=any(
                 not incident.alert_level
                 for incident in [*nearby_incidents, *containment_data["containing_incidents"]]
             ),
-            feed_incomplete=self._last_feed_incomplete,
             containing_incidents=containment_data["containing_incidents"],
             inside_polygon=containment_data["inside_polygon"],
             inside_emergency_warning=containment_data["inside_emergency_warning"],

@@ -191,6 +191,10 @@ class CoordinatorData:
     highest_containing_official_warning_tier: str = ""
     notification_incident: NotificationIncident | None = None
     last_successful_feed_check: datetime | None = None
-    feed_complete: bool = True
     alert_unclassified: bool = False
     feed_incomplete: bool = False
+
+    @property
+    def feed_complete(self) -> bool:
+        """Whether this snapshot can prove that no warning is active."""
+        return not self.feed_incomplete

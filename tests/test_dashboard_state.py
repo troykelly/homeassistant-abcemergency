@@ -228,12 +228,23 @@ class TestIncompleteFeedWarningState:
 
     def _incomplete(self, **kwargs: object) -> CoordinatorData:
         data = _zone(**kwargs)  # type: ignore[arg-type]
-        data.feed_complete = False
+        data.feed_incomplete = True
         return data
 
     def test_incomplete_feed_without_containment_is_unknown(self) -> None:
         """A dropped incident must not turn a feed into a clear none result."""
         assert dashboard_state_value(self._incomplete(nearby=[])) == DASHBOARD_STATE_UNKNOWN
+
+    def test_person_outside_coverage_has_unknown_feed_completeness(self) -> None:
+        """A person outside supported states must not publish a complete clear."""
+        data = CoordinatorData(
+            instance_type=INSTANCE_TYPE_PERSON,
+            location_available=True,
+            nearby_count=0,
+            feed_incomplete=True,
+        )
+        assert dashboard_state_value(data) == DASHBOARD_STATE_UNKNOWN
+        assert dashboard_state_attributes(data)["feed_complete"] is False
 
     def test_incomplete_feed_with_nearby_is_unknown(self) -> None:
         """Partial nearby counts do not prove nearby incidents are complete."""

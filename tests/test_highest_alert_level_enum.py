@@ -490,6 +490,7 @@ async def test_person_outside_supported_states_stays_unknown_after_unknown(
         second = await coordinator._async_update_data()
     assert _description().value_fn(second) == "unknown"
     assert second.feed_incomplete
+    assert second.feed_complete is False
 
 
 @pytest.mark.parametrize(

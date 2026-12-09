@@ -92,7 +92,7 @@ action:
             id: level_change
           - condition: state
             entity_id: !input highest_alert_sensor
-            state: "Emergency"
+            state: "extreme"
         sequence:
           - service: light.turn_on
             target:
@@ -105,7 +105,7 @@ action:
             id: level_change
           - condition: state
             entity_id: !input highest_alert_sensor
-            state: "Watch and Act"
+            state: "severe"
         sequence:
           - service: light.turn_on
             target:
@@ -118,7 +118,7 @@ action:
             id: level_change
           - condition: state
             entity_id: !input highest_alert_sensor
-            state: "Advice"
+            state: "moderate"
         sequence:
           - service: light.turn_on
             target:
@@ -126,7 +126,15 @@ action:
             data:
               color_name: yellow
               brightness: 200
-    default:
-      - service: light.turn_off
-        target:
-          entity_id: !input alert_light
+      # Only a complete empty feed confirms the none state. Unknown,
+      # unavailable and minor must never turn the warning light off.
+      - conditions:
+          - condition: trigger
+            id: level_change
+          - condition: state
+            entity_id: !input highest_alert_sensor
+            state: "none"
+        sequence:
+          - service: light.turn_off
+            target:
+              entity_id: !input alert_light

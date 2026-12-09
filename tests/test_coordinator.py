@@ -5898,3 +5898,483 @@ class TestLastSuccessfulFeedCheck:
         mock_client.async_get_emergencies_by_state.assert_not_called()
         assert data.location_available is False
         assert data.last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
+
+
+class TestIssue122OverlappingStateBoxes:
+    """Issue #122: zone and person modes must fetch every overlapping state."""
+
+    @staticmethod
+    def _emergency(emergency_id: str, lon: float, lat: float) -> dict:
+        return {
+            "id": emergency_id,
+            "headline": emergency_id,
+            "to": f"/emergency/warning/{emergency_id}",
+            "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate", "style": "moderate"},
+            "emergencyTimestampPrepared": {
+                "date": "2026-01-27T05:00:00+00:00",
+                "formattedTime": "4:00:00 pm AEDT",
+                "prefix": "Effective from",
+                "updatedTime": "2026-01-27T05:00:00+00:00",
+            },
+            "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+            "cardBody": {"type": "Bushfire", "size": "1 ha", "status": "Going", "source": "x"},
+            "geometry": {
+                "crs": {"type": "name", "properties": {"name": "EPSG:4326"}},
+                "type": "GeometryCollection",
+                "geometries": [{"type": "Point", "coordinates": [lon, lat]}],
+            },
+        }
+
+    @staticmethod
+    def _response(state: str, emergencies: list[dict], features: list[dict]) -> dict:
+        return {
+            "emergencies": emergencies,
+            "features": features,
+            "mapBound": [[140.0, -38.0], [154.0, -28.0]],
+            "stateName": state,
+            "incidentsNumber": len(emergencies),
+            "stateCount": len(emergencies),
+        }
+
+    async def test_zone_mode_fetches_and_returns_both_overlapping_states(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Reported point: incidents from NSW and VIC inside radius are both returned once."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        nsw_inc = self._emergency("AUREMER-nsw-122", 144.12, -37.10)
+        vic_inc = self._emergency("AUREMER-vic-122", 144.13, -37.11)
+        responses = {
+            "nsw": self._response(
+                "nsw",
+                [nsw_inc, vic_inc],
+                [_make_feature("AUREMER-nsw-122", "nsw"), _make_feature("AUREMER-vic-122", "vic")],
+            ),
+            "vic": self._response(
+                "vic",
+                [vic_inc],
+                [_make_feature("AUREMER-vic-122", "vic")],
+            ),
+        }
+
+        async def fake_fetch(state: str) -> dict:
+            return responses[state]
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=lat,
+            longitude=lon,
+        )
+
+        data = await coordinator._async_update_data()
+
+        fetched = {c.args[0] for c in mock_client.async_get_emergencies_by_state.call_args_list}
+        assert fetched == {"nsw", "vic"}
+        ids = sorted(i.id for i in data.incidents)
+        assert ids == ["AUREMER-nsw-122", "AUREMER-vic-122"]
+
+    async def test_zone_mode_kerang_returns_vic_incident_within_radius(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Kerang (VIC town inside NSW box): a VIC incident within radius is returned."""
+        lat, lon = -35.73, 143.92
+        vic_inc = self._emergency("AUREMER-vic-kerang", 143.93, -35.74)
+        responses = {
+            "nsw": self._response("nsw", [], []),
+            "vic": self._response(
+                "vic",
+                [vic_inc],
+                [_make_feature("AUREMER-vic-kerang", "vic")],
+            ),
+        }
+
+        async def fake_fetch(state: str) -> dict:
+            return responses[state]
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=lat,
+            longitude=lon,
+        )
+
+        data = await coordinator._async_update_data()
+
+        fetched = {c.args[0] for c in mock_client.async_get_emergencies_by_state.call_args_list}
+        assert fetched == {"nsw", "vic"}
+        assert [i.id for i in data.incidents] == ["AUREMER-vic-kerang"]
+
+    async def test_person_mode_fetches_and_returns_both_overlapping_states(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+    ) -> None:
+        """Person at the reported point: both states are fetched; duplicate IDs appear once."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        hass.states.async_set("person.john", "home", {"latitude": lat, "longitude": lon})
+        nsw_inc = self._emergency("AUREMER-nsw-122p", 144.12, -37.10)
+        vic_inc = self._emergency("AUREMER-vic-122p", 144.13, -37.11)
+        responses = {
+            "nsw": self._response(
+                "nsw",
+                [nsw_inc, vic_inc],
+                [
+                    _make_feature("AUREMER-nsw-122p", "nsw"),
+                    _make_feature("AUREMER-vic-122p", "vic"),
+                ],
+            ),
+            "vic": self._response(
+                "vic",
+                [vic_inc],
+                [_make_feature("AUREMER-vic-122p", "vic")],
+            ),
+        }
+
+        async def fake_fetch(state: str) -> dict:
+            return responses[state]
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+
+        data = await coordinator._async_update_data()
+
+        fetched = {c.args[0] for c in mock_client.async_get_emergencies_by_state.call_args_list}
+        assert fetched == {"nsw", "vic"}
+        ids = sorted(i.id for i in data.incidents)
+        assert ids == ["AUREMER-nsw-122p", "AUREMER-vic-122p"]
+
+
+class TestIssue122PartialStateFailure:
+    """Issue #122 review: one failed state must not discard successful state data."""
+
+    @staticmethod
+    def _vic_only_response() -> dict:
+        emergency = TestIssue122OverlappingStateBoxes._emergency(
+            "AUREMER-vic-partial", 144.13, -37.11
+        )
+        return TestIssue122OverlappingStateBoxes._response(
+            "vic",
+            [emergency],
+            [_make_feature("AUREMER-vic-partial", "vic")],
+        )
+
+    async def test_zone_mode_keeps_successful_state_when_other_state_fails(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """NSW fails, VIC succeeds: VIC incidents are kept and the NSW failure is logged."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        vic_response = self._vic_only_response()
+
+        async def fake_fetch(state: str) -> dict:
+            if state == "nsw":
+                raise ABCEmergencyConnectionError("nsw down")
+            return vic_response
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=lat,
+            longitude=lon,
+        )
+
+        with caplog.at_level("WARNING"):
+            data = await coordinator._async_update_data()
+
+        assert [i.id for i in data.incidents] == ["AUREMER-vic-partial"]
+        assert "nsw" in caplog.text
+        assert "AUREMER-vic-partial" not in caplog.text
+
+    async def test_person_mode_keeps_successful_state_when_other_state_fails(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Person: VIC API error, NSW succeeds: NSW incidents are kept and VIC is logged."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        hass.states.async_set("person.john", "home", {"latitude": lat, "longitude": lon})
+        nsw_emergency = TestIssue122OverlappingStateBoxes._emergency(
+            "AUREMER-nsw-partial", 144.12, -37.10
+        )
+        nsw_response = TestIssue122OverlappingStateBoxes._response(
+            "nsw",
+            [nsw_emergency],
+            [_make_feature("AUREMER-nsw-partial", "nsw")],
+        )
+
+        async def fake_fetch(state: str) -> dict:
+            if state == "vic":
+                raise ABCEmergencyAPIError("vic api")
+            return nsw_response
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+
+        with caplog.at_level("WARNING"):
+            data = await coordinator._async_update_data()
+
+        assert [i.id for i in data.incidents] == ["AUREMER-nsw-partial"]
+        assert data.feed_complete is False
+        assert "vic" in caplog.text
+
+    async def test_zone_mode_marks_feed_incomplete_when_one_state_fails(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A successful empty state does not hide another state's fetch failure."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        empty_response = TestIssue122OverlappingStateBoxes._response("vic", [], [])
+
+        async def fake_fetch(state: str) -> dict:
+            if state == "nsw":
+                raise ABCEmergencyConnectionError("nsw down")
+            return empty_response
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=lat,
+            longitude=lon,
+        )
+
+        data = await coordinator._async_update_data()
+
+        assert data.feed_complete is False
+        assert data.nearby_count == 0
+
+    async def test_zone_mode_raises_when_every_state_fails(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """All requested states fail: UpdateFailed is raised."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=ABCEmergencyConnectionError("down")
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.10359805304484,
+            longitude=144.11629199981692,
+        )
+
+        with pytest.raises(UpdateFailed, match="Connection error"):
+            await coordinator._async_update_data()
+
+
+class TestIssue122DedupeAcrossStates:
+    """Issue #122 review: an incident returned by two state fetches appears once."""
+
+    async def test_incident_returned_by_two_states_is_deduplicated(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Untagged responses keep all emergencies, so the shared ID repeats and is skipped."""
+        shared = TestIssue122OverlappingStateBoxes._emergency("AUREMER-shared", 144.12, -37.10)
+        untagged = TestIssue122OverlappingStateBoxes._response("nsw", [shared], [])
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=untagged)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.10359805304484,
+            longitude=144.11629199981692,
+        )
+
+        data = await coordinator._async_update_data()
+
+        assert mock_client.async_get_emergencies_by_state.await_count == 2
+        assert [i.id for i in data.incidents] == ["AUREMER-shared"]
+
+
+_ALL_RADIUS_KEYS = (
+    CONF_RADIUS_BUSHFIRE,
+    CONF_RADIUS_EARTHQUAKE,
+    CONF_RADIUS_STORM,
+    CONF_RADIUS_FLOOD,
+    CONF_RADIUS_FIRE,
+    CONF_RADIUS_HEAT,
+    CONF_RADIUS_OTHER,
+)
+
+
+def _zone_entry_with_radii(overrides: dict[str, int]) -> MockConfigEntry:
+    """Build a zone config entry with every radius set and the given overrides."""
+    data: dict[str, object] = {
+        CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE,
+        CONF_ZONE_NAME: "Radius test",
+        CONF_LATITUDE: -33.8688,
+        CONF_LONGITUDE: 151.2093,
+        **dict.fromkeys(_ALL_RADIUS_KEYS, 50),
+        **overrides,
+    }
+    return MockConfigEntry(domain=DOMAIN, data=data, unique_id="abc_emergency_zone_radius")
+
+
+class TestRadiusAwareStateFetch:
+    """Issue #122 blocker: the state feed follows the configured radius."""
+
+    async def test_yass_large_radius_fetches_vic_feed(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Yass with a 150 km bushfire radius must fetch the VIC feed too."""
+        entry = _zone_entry_with_radii({CONF_RADIUS_BUSHFIRE: 150})
+        empty = {
+            "emergencies": [],
+            "features": [],
+            "mapBound": [],
+            "stateName": "x",
+            "incidentsNumber": 0,
+            "stateCount": 0,
+        }
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty)
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            entry,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-34.85,
+            longitude=148.91,
+        )
+        await coordinator._async_update_data()
+
+        fetched = {c.args[0] for c in mock_client.async_get_emergencies_by_state.call_args_list}
+        assert "vic" in fetched
+
+    async def test_narrow_radius_zone_does_not_fetch_far_vic(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Sydney with a 25 km radius fetches NSW only."""
+        entry = _zone_entry_with_radii(dict.fromkeys(_ALL_RADIUS_KEYS, 25))
+        empty = {
+            "emergencies": [],
+            "features": [],
+            "mapBound": [],
+            "stateName": "x",
+            "incidentsNumber": 0,
+            "stateCount": 0,
+        }
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty)
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            entry,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        await coordinator._async_update_data()
+
+        fetched = {c.args[0] for c in mock_client.async_get_emergencies_by_state.call_args_list}
+        assert fetched == {"nsw"}
+
+
+class TestFeedCompleteFlag:
+    """Coordinator marks partial zone feeds incomplete (issue #226)."""
+
+    async def test_unparsed_emergency_marks_feed_incomplete(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        sample_api_response: dict,
+    ) -> None:
+        """An emergency that cannot be located marks the zone feed incomplete."""
+        bad = {
+            **sample_api_response["emergencies"][0],
+            "id": "AUREMER-no-location",
+            "geometry": {"type": "LineString", "coordinates": [[150.0, -33.0]]},
+        }
+        nsw_feature = {"id": "AUREMER-no-location", "properties": {"state": "nsw"}}
+        response = {
+            **sample_api_response,
+            "emergencies": [*sample_api_response["emergencies"], bad],
+            "features": [*sample_api_response["features"], nsw_feature],
+        }
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=response)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        data = await coordinator._async_update_data()
+        assert data.feed_complete is False
+        assert data.location_available is True
+
+    async def test_complete_zone_feed_is_marked_complete(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        sample_api_response: dict,
+    ) -> None:
+        """A zone feed with every emergency parsed stays complete."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=sample_api_response)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        data = await coordinator._async_update_data()
+        assert data.feed_complete is True

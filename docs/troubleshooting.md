@@ -14,13 +14,13 @@ Solutions to common issues with ABC Emergency for Home Assistant.
 
 ### Integration Not Found After Installation
 
-**Symptom:** After installing via HACS, "ABC Emergency" doesn't appear when adding integrations.
+**Symptom:** You installed the files, but **ABC Emergency** does not appear under **Settings → Devices & services → Add integration**.
 
 **Solutions:**
 
-1. **Restart Home Assistant**
-   - HACS installations require a restart
-   - Settings → System → Restart
+1. **Check whether a restart is needed**
+   - For Marketplace, check **Settings → System → Repairs** for a restart request.
+   - For HACS or manual installation, restart Home Assistant if you have not done so.
 
 2. **Check Installation Location**
    - The integration should be at `/config/custom_components/abcemergency/`
@@ -33,6 +33,12 @@ Solutions to common issues with ABC Emergency for Home Assistant.
 4. **Clear Browser Cache**
    - Sometimes the integration list is cached
    - Hard refresh (Ctrl+F5) or clear browser cache
+
+### Marketplace Not Showing the Integration
+
+ABC Emergency is not in the default catalog. In **Settings → Marketplace → Add from link**, enter `https://github.com/troykelly/homeassistant-abcemergency` and connect GitHub if prompted. See the [Marketplace installation steps](getting-started.md#method-1-marketplace-home-assistant-202611).
+
+If **Settings → Marketplace** is missing, check that you are an administrator and that Home Assistant is on version 2026.11 or newer. See [Home Assistant Marketplace troubleshooting](https://www.home-assistant.io/integrations/marketplace/#troubleshooting) if it still does not appear.
 
 ### HACS Not Showing the Integration
 

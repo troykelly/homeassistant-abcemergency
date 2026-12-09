@@ -411,6 +411,9 @@ automation:
           color_name: red
           brightness: 128
 
+  # Compare the enum's machine states; localized display labels are not state values.
+  # A known state on a partial feed is only a lower bound, not proof of no higher warning.
+  # Unknown/unavailable must not switch off an existing warning light as an all-clear.
   # Set light color based on warning level
   - id: abc_emergency_lights_color
     alias: "ABC Emergency - Warning Level Light Color"
@@ -422,7 +425,7 @@ automation:
           - conditions:
               - condition: state
                 entity_id: sensor.abc_emergency_home_highest_alert_level
-                state: "Emergency"
+                state: "extreme"
             sequence:
               - service: light.turn_on
                 target:
@@ -433,7 +436,7 @@ automation:
           - conditions:
               - condition: state
                 entity_id: sensor.abc_emergency_home_highest_alert_level
-                state: "Watch and Act"
+                state: "severe"
             sequence:
               - service: light.turn_on
                 target:
@@ -444,7 +447,7 @@ automation:
           - conditions:
               - condition: state
                 entity_id: sensor.abc_emergency_home_highest_alert_level
-                state: "Advice"
+                state: "moderate"
             sequence:
               - service: light.turn_on
                 target:
@@ -452,10 +455,15 @@ automation:
                 data:
                   color_name: yellow
                   brightness: 200
-        default:
-          - service: light.turn_off
-            target:
-              entity_id: light.status_lamp
+          - conditions:
+              - condition: state
+                entity_id: sensor.abc_emergency_home_highest_alert_level
+                state: "none"
+            sequence:
+              - service: light.turn_off
+                target:
+                  entity_id: light.status_lamp
+        # No default: minor/unknown/unavailable never imply all-clear.
 ```
 
 ---
@@ -1087,8 +1095,8 @@ automation:
             {% endif %}
           data:
             priority: >
-              {% if trigger.event.data.alert_level == 'Emergency Warning' %}critical
-              {% elif trigger.event.data.alert_level == 'Watch and Act' %}high
+              {% if trigger.event.data.alert_level == 'extreme' %}critical
+              {% elif trigger.event.data.alert_level == 'severe' %}high
               {% else %}normal{% endif %}
 ```
 
@@ -1203,7 +1211,7 @@ automation:
     condition:
       - condition: template
         value_template: >
-          {{ trigger.event.data.alert_level in ['Emergency Warning', 'Watch and Act'] }}
+          {{ trigger.event.data.alert_level in ['extreme', 'severe'] }}
     action:
       - service: notify.mobile_app_your_phone
         data:
@@ -1246,7 +1254,7 @@ All events include the following data fields:
 | `headline` | string | Incident headline/title |
 | `event_type` | string | Type: `"Bushfire"`, `"Flood"`, `"Storm"`, etc. |
 | `event_icon` | string | Icon identifier for the incident type |
-| `alert_level` | string | `"Emergency Warning"`, `"Watch and Act"`, `"Advice"`, or `"Information"` |
+| `alert_level` | string | `"extreme"`, `"severe"`, `"moderate"`, or `"minor"` |
 | `alert_text` | string | Alert level display text |
 | `hazard_severity` | string \| null | Raw hazard severity (e.g. `"extreme"`). May be set while no AWS tier is confirmed; not an all-clear |
 | `latitude` | float | Incident latitude |
@@ -1293,3 +1301,50 @@ The visual automation editor offers these choices for one ABC Emergency entry:
 Each option takes a config entry and an optional hazard (`event_type`).
 
 Decision: the minimum Home Assistant Core is the repository floor 2024.12.0 (set by #133), because the floor is already the supported minimum. Where that Core lacks the class-based trigger and condition API, the module does not import, nothing is registered, and the blueprints remain the fallback.
+
+---
+
+## Stale Feed Detection (#144)
+
+`sensor.*_last_successful_feed_check` is the UTC time of the last ABC
+response this instance processed successfully. It is **not** an incident's
+own `updated` time: a long-running warning's `updated` time can stay
+unchanged for hours while checks keep succeeding, and a snapshot with no
+active warning has no incident `updated` time at all. Use the feed-check
+sensor, not `nearest_incident`, to detect that polling itself has stalled
+(for example the ABC API is unreachable or returning errors).
+
+The sensor is `unknown` before the first successful check. An automation
+built on `as_timestamp()` must treat `unknown`/`unavailable` as "not yet
+stale", never as overdue.
+
+```yaml
+automation:
+  - id: abc_emergency_stale_feed_alert
+    alias: "ABC Emergency - Stale Feed Check"
+    description: "Warn when the ABC feed has not been checked successfully in a while"
+    trigger:
+      # True once the last successful feed check is more than 30 minutes old.
+      # 'unknown' (no success yet) must never be read as stale.
+      - platform: template
+        value_template: >-
+          {{ states('sensor.abc_emergency_home_last_successful_feed_check') not in ['unknown', 'unavailable']
+             and (as_timestamp(now()) - as_timestamp(states('sensor.abc_emergency_home_last_successful_feed_check'))) > 1800 }}
+      # A failed poll makes this sensor unavailable, so the template above
+      # cannot read a value. Stay unavailable for 30 minutes to catch that.
+      - platform: state
+        entity_id: sensor.abc_emergency_home_last_successful_feed_check
+        to: "unavailable"
+        for: "00:30:00"
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: "ABC Emergency Feed Check Stale"
+          message: >
+            The ABC Emergency feed check (sensor.abc_emergency_home_last_successful_feed_check)
+            has not succeeded in over 30 minutes. This is independent of any
+            incident's own update time: a quiet period with no active
+            incident looks the same here as an outage, so check the
+            integration logs. Last successful check:
+            {{ states('sensor.abc_emergency_home_last_successful_feed_check') }}
+```

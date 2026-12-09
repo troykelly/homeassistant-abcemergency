@@ -30,6 +30,7 @@ from custom_components.abcemergency.const import (
     INSTANCE_TYPE_ZONE,
 )
 from custom_components.abcemergency.helpers import calculate_distance
+from custom_components.abcemergency.warning_levels import official_warning_url
 
 from .test_notification_incident import _RADII, HOME_LAT, HOME_LON, _emergency, _response
 
@@ -79,14 +80,14 @@ def _capture_device_notify(node: Any) -> Any:
         return [_capture_device_notify(item) for item in node]
     if isinstance(node, dict):
         if node.get("domain") == "mobile_app" and node.get("type") == "notify":
-            notify_data: dict[str, Any] = {
-                "title": node.get("title", ""),
-                "message": node["message"],
+            return {
+                "action": "test.notify",
+                "data": {
+                    "title": node.get("title", ""),
+                    "message": node["message"],
+                    **node.get("data", {}),
+                },
             }
-            nested = node.get("data")
-            if isinstance(nested, dict) and "actions" in nested:
-                notify_data["actions"] = nested["actions"]
-            return {"action": "test.notify", "data": notify_data}
         return {key: _capture_device_notify(value) for key, value in node.items()}
     return node
 
@@ -469,3 +470,113 @@ async def test_family_person_instance_renders_record(
     assert "AUREMER-BLANK" in message
     assert _km(FLOOD_LAT) in message
     assert "includes Dad's location" not in message
+
+
+# ------------------------------ containment --------------------------------
+
+CONTAINMENT_BLUEPRINT = "abc_emergency_inside_emergency_warning.yaml"
+
+
+def _with_instructions(record: dict[str, Any], instructions: str) -> dict[str, Any]:
+    """Return a copy of an emergencySearch record carrying source instructions."""
+    copied = dict(record)
+    copied["cardBody"] = {**record["cardBody"], "instructions": instructions}
+    return copied
+
+
+def _warning_url(record: dict[str, Any]) -> str:
+    """Match the normalized official warning link exposed by the integration."""
+    warning_url = official_warning_url(record["to"])
+    assert warning_url is not None
+    return warning_url
+
+
+async def _setup_containment(hass: HomeAssistant, entry: MockConfigEntry) -> list[ServiceCall]:
+    calls = async_mock_service(hass, "test", "notify")
+    config = _automation_from_blueprint(
+        CONTAINMENT_BLUEPRINT,
+        {
+            "inside_emergency_warning_sensor": _entity(
+                hass, entry, "binary_sensor", "inside_emergency_warning"
+            ),
+            "notify_device": "test-device",
+        },
+        None,
+    )
+    assert await async_setup_component(hass, "automation", {"automation": [config]})
+    await hass.async_block_till_done()
+    return calls
+
+
+async def _containment_message(
+    hass: HomeAssistant, entry: MockConfigEntry, red: dict[str, Any]
+) -> tuple[list[tuple[str, str]], list[ServiceCall]]:
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, entry, client_class.return_value, _response())
+        calls = await _setup_containment(hass, entry)
+        await feed.poll(_response(red))
+    return _messages(calls), calls
+
+
+def _assert_critical_notification(calls: list[ServiceCall], warning: dict[str, Any]) -> None:
+    """Assert the recorded mobile payload links to the source warning with critical settings."""
+    assert len(calls) == 1
+    data = calls[0].data
+    assert data["actions"] == [
+        {
+            "action": "URI",
+            "title": "Open official ABC warning",
+            "uri": _warning_url(warning),
+        }
+    ]
+    assert data["priority"] == "critical"
+    assert data["ttl"] == 0
+    assert data["channel"] == "alarm_stream"
+    assert data["push"]["sound"]["critical"] == 1
+    assert data["push"]["sound"]["volume"] == 1.0
+
+
+async def test_containment_evacuate_source_is_relayed_verbatim(
+    hass: HomeAssistant, zone_entry: MockConfigEntry
+) -> None:
+    """Official evacuation wording from the source is relayed, not invented."""
+    red = _with_instructions(CONTAINING_RED, "Evacuate now via the northern route.")
+    messages, calls = await _containment_message(hass, zone_entry, red)
+
+    assert len(calls) == 1, messages
+    title, message = messages[0]
+    assert title == "Emergency Warning"
+    assert "Blue Mountains fire" in message
+    assert "AUREMER-RED" in message
+    assert "Evacuate now via the northern route." in message
+    _assert_critical_notification(calls, red)
+
+
+async def test_containment_shelter_source_is_relayed_without_evacuation(
+    hass: HomeAssistant, zone_entry: MockConfigEntry
+) -> None:
+    """A shelter warning relays shelter wording and never says evacuate."""
+    red = _with_instructions(CONTAINING_RED, "Shelter indoors. Keep doors and windows closed.")
+    messages, calls = await _containment_message(hass, zone_entry, red)
+
+    assert len(calls) == 1, messages
+    _, message = messages[0]
+    assert "Shelter indoors. Keep doors and windows closed." in message
+    assert "evacuate" not in message.lower()
+    _assert_critical_notification(calls, red)
+
+
+async def test_containment_missing_instructions_directs_to_official_warning(
+    hass: HomeAssistant, zone_entry: MockConfigEntry
+) -> None:
+    """Without source instructions the alert points to the official warning only."""
+    messages, calls = await _containment_message(hass, zone_entry, CONTAINING_RED)
+
+    assert len(calls) == 1, messages
+    _, message = messages[0]
+    assert "Blue Mountains fire" in message
+    assert "AUREMER-RED" in message
+    assert "Check the official ABC Emergency warning for protective actions." in message
+    assert "evacuate" not in message.lower()
+    assert "shelter" not in message.lower()
+    _assert_critical_notification(calls, CONTAINING_RED)

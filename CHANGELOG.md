@@ -15,6 +15,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - `active_alert` still turns on because the incident is present in the monitored area
   - The incident keeps `hazard_severity: extreme` and `official_warning_tier: null` so the raw severity remains visible
 
+### Fixed
+
+- **Incomplete incident feeds never publish a false clear warning state** - Partial state-fetch failures, emergency cards without IDs, cards without matching features, and cards that fail parsing mark warning data incomplete (#226)
+  - Keep known severe and extreme warnings visible as conservative lower bounds while incomplete feed data remains flagged
+  - Publish `unknown`, not `none`, when incomplete data contains only a lower tier or no known warning
+  - Derive `feed_complete` from the single `feed_incomplete` signal, including when a person moves outside supported states
+
 ## [0.4.6] - 2026-01-10
 
 ### Fixed

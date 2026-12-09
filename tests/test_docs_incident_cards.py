@@ -597,6 +597,7 @@ def test_scripts_lone_advice_extreme_keeps_advice_announcement() -> None:
 # present an untiered extreme hazard as all clear.
 
 _CARD = Path(__file__).parents[1] / "examples" / "cards" / "alert_status_card.yaml"
+_DASHBOARD = Path(__file__).parents[1] / "examples" / "dashboard_emergency_map.yaml"
 _TH = "abc_emergency_your_zone"
 _TH_INCIDENTS = f"sensor.{_TH}_total_incidents"
 _TH_QUIET = {
@@ -642,6 +643,165 @@ def _render_alert_status_card(
             state_attr=state_attr,
         )
     )
+
+
+def _dashboard_status_template() -> str:
+    """Return the dashboard alert-status Markdown template."""
+    dashboard = yaml.safe_load(_DASHBOARD.read_text())
+    overview = next(view for view in dashboard["views"] if view.get("path") == "overview")
+    stack = next(card for card in overview["cards"] if card["type"] == "vertical-stack")
+    markdown = next(card for card in stack["cards"] if card["type"] == "markdown")
+    return str(markdown["content"])
+
+
+def _render_dashboard_status(
+    states: dict[str, str], incidents: list[dict[str, object]] | None
+) -> str:
+    """Render the dashboard status card with the supplied entity states."""
+
+    def state_attr(entity_id: str, name: str) -> object:
+        if entity_id == _TH_INCIDENTS and name == "incidents":
+            return incidents
+        return None
+
+    return str(
+        Environment(autoescape=False)
+        .from_string(_dashboard_status_template())
+        .render(
+            is_state=lambda entity_id, value: states.get(entity_id) == value,
+            states=lambda entity_id: states.get(entity_id, "unknown"),
+            state_attr=state_attr,
+        )
+    )
+
+
+def test_alert_tiles_are_hidden_until_alert_status_is_safe_to_show() -> None:
+    """Render alert text before tiles and hide tiles while any alert is active."""
+    card = yaml.safe_load(_CARD.read_text())
+    dashboard = yaml.safe_load(_DASHBOARD.read_text())
+
+    card_status_index = next(
+        index for index, item in enumerate(card["cards"]) if item["type"] == "markdown"
+    )
+    card_tiles_index = next(
+        index for index, item in enumerate(card["cards"]) if item["type"] == "conditional"
+    )
+    assert card_status_index < card_tiles_index
+    assert card["cards"][card_tiles_index]["conditions"] == [
+        {
+            "condition": "state",
+            "entity": f"binary_sensor.{_TH}_active_alert",
+            "state": "off",
+        }
+    ]
+
+    overview = next(view for view in dashboard["views"] if view.get("path") == "overview")
+    dashboard_cards = overview["cards"]
+    status_stack = next(item for item in dashboard_cards if item.get("type") == "vertical-stack")
+    status_cards = status_stack["cards"]
+    status_index = next(
+        index for index, item in enumerate(status_cards) if item["type"] == "markdown"
+    )
+    tiles_index = next(
+        index for index, item in enumerate(status_cards) if item["type"] == "conditional"
+    )
+    assert status_index < tiles_index
+    assert status_cards[tiles_index]["type"] == "conditional"
+    assert status_cards[tiles_index]["conditions"] == [
+        {
+            "condition": "state",
+            "entity": f"binary_sensor.{_TH}_active_alert",
+            "state": "off",
+        }
+    ]
+
+
+def test_dashboard_status_rendering_matches_card_alert_precedence() -> None:
+    """Dashboard shows urgent, tiered, Watch/Act, and unavailable states safely."""
+    states = {**_TH_UNTIERED}
+    rendered = _render_dashboard_status(states, _UNTIERED_EXTREME)
+    assert "## URGENT: EXTREME HAZARD" in rendered
+    assert "## NO ACTIVE ALERTS" not in rendered
+    assert (
+        "Check the source instructions now. Follow official warnings and the issuing authority\N{RIGHT SINGLE QUOTATION MARK}s instructions."
+        in rendered
+    )
+    no_incidents = _render_dashboard_status(states, None)
+    assert "## URGENT: EXTREME HAZARD" in no_incidents
+    assert "## NO ACTIVE ALERTS" not in no_incidents
+
+    emergency_states = {**states, f"binary_sensor.{_TH}_emergency_warning": "on"}
+    assert "## EMERGENCY WARNING" in _render_dashboard_status(emergency_states, _UNTIERED_EXTREME)
+    assert "## URGENT: EXTREME HAZARD" not in _render_dashboard_status(
+        emergency_states, _UNTIERED_EXTREME
+    )
+
+    watch_only = {**_TH_QUIET, f"binary_sensor.{_TH}_watch_and_act": "on"}
+    watch_render = _render_dashboard_status(watch_only, [])
+    assert "## WATCH AND ACT" in watch_render
+    assert (
+        "Conditions are changing. Take action now; follow the issuing authority\N{RIGHT SINGLE QUOTATION MARK}s instructions."
+        in watch_render
+    )
+    assert "## URGENT: EXTREME HAZARD" not in watch_render
+
+    advice_only = {**_TH_QUIET, f"binary_sensor.{_TH}_advice": "on"}
+    advice_render = _render_dashboard_status(advice_only, [])
+    assert "## ADVICE" in advice_render
+    assert "## URGENT: EXTREME HAZARD" not in advice_render
+
+    active_fallback = {**_TH_QUIET, f"binary_sensor.{_TH}_active_alert": "on"}
+    active_render = _render_dashboard_status(active_fallback, [])
+    assert "## ACTIVE INCIDENT" in active_render
+    assert "## NO ACTIVE ALERTS" not in active_render
+
+    mixed_advice = {**_TH_UNTIERED, f"binary_sensor.{_TH}_advice": "on"}
+    mixed_render = _render_dashboard_status(mixed_advice, [*_UNTIERED_EXTREME, *_ADVICE_EXTREME])
+    assert "## URGENT: EXTREME HAZARD" in mixed_render
+    assert "## ADVICE" not in mixed_render
+
+    active_unavailable = {
+        **_TH_QUIET,
+        f"binary_sensor.{_TH}_active_alert": "on",
+        f"binary_sensor.{_TH}_watch_and_act": "unavailable",
+    }
+    active_unavailable_render = _render_dashboard_status(active_unavailable, [])
+    assert "## ACTIVE INCIDENT" in active_unavailable_render
+    assert "## STATUS UNAVAILABLE" not in active_unavailable_render
+
+    quiet_render = _render_dashboard_status(_TH_QUIET, [])
+    assert "## NO ACTIVE ALERTS" in quiet_render
+    assert "## STATUS UNAVAILABLE" not in quiet_render
+
+    tiered_extreme = [{"hazard_severity": "extreme", "official_warning_tier": "Advice"}]
+    advice_states = {**states, f"binary_sensor.{_TH}_advice": "on"}
+    rendered = _render_dashboard_status(advice_states, tiered_extreme)
+    assert "## ADVICE" in rendered
+    assert "## URGENT: EXTREME HAZARD" not in rendered
+
+    watch_states = {**states, f"binary_sensor.{_TH}_watch_and_act": "on"}
+    rendered = _render_dashboard_status(watch_states, _UNTIERED_EXTREME)
+    assert "## URGENT: EXTREME HAZARD" in rendered
+    assert "## WATCH AND ACT" not in rendered
+
+    for entity in (
+        f"binary_sensor.{_TH}_active_alert",
+        f"binary_sensor.{_TH}_emergency_warning",
+        f"binary_sensor.{_TH}_watch_and_act",
+        f"binary_sensor.{_TH}_advice",
+        f"sensor.{_TH}_highest_hazard_severity",
+    ):
+        values = (
+            ("unavailable",)
+            if entity.endswith("highest_hazard_severity")
+            else ("unknown", "unavailable")
+        )
+        for value in values:
+            error_states = {**_TH_QUIET, entity: value}
+            rendered = _render_dashboard_status(error_states, None)
+            assert "## STATUS UNAVAILABLE" in rendered, (entity, value, rendered)
+            assert "## ACTIVE INCIDENT" not in rendered
+            assert "## NO ACTIVE ALERTS" not in rendered
 
 
 def test_alert_status_card_untiered_extreme_is_never_all_clear() -> None:
@@ -791,7 +951,10 @@ def test_alert_status_card_untiered_extreme_outranks_separate_watch_and_act() ->
     assert "WATCH AND ACT" not in rendered
     # Control: hazard extreme comes from an incident officially tiered Watch and Act.
     tiered_extreme = [{**watch_and_act[0], "hazard_severity": "extreme"}]
-    assert "Be ready to act" in _render_alert_status_card(states, tiered_extreme)
+    assert (
+        "Take action now; follow the issuing authority\N{RIGHT SINGLE QUOTATION MARK}s instructions."
+        in _render_alert_status_card(states, tiered_extreme)
+    )
 
 
 def test_alert_status_card_unavailable_sensors_never_say_no_active_alerts() -> None:
@@ -884,7 +1047,10 @@ def test_alert_status_card_urgent_wording_is_pinned() -> None:
     rendered = _render_alert_status_card(_TH_UNTIERED, _UNTIERED_EXTREME, _TH_TOTAL_INCIDENTS)
     lines = [line.strip() for line in rendered.splitlines()]
     assert "## URGENT: EXTREME HAZARD" in lines
-    assert "Check the source instructions now and follow the issuing authority.**" in lines
+    assert (
+        "Check the source instructions now. Follow official warnings and the issuing authority\N{RIGHT SINGLE QUOTATION MARK}s instructions.**"
+        in lines
+    )
 
 
 def _assert_no_official_tier_claim(note: dict[str, object]) -> None:

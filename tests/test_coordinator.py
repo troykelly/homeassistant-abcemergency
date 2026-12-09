@@ -3233,6 +3233,7 @@ class TestContainmentEvents:
         assert event_data["headline"] == "Bushfire Inside Zone"
         assert event_data["alert_level"] == "severe"
         assert event_data["instance_type"] == "zone"
+        assert event_data["warning_url"].endswith("/emergency/warning/incident-inside")
 
     async def test_exited_polygon_event_fired_when_exiting(
         self,

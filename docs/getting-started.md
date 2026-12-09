@@ -4,7 +4,7 @@ This guide walks you through installing and configuring ABC Emergency for Home A
 
 ## Prerequisites
 
-- **Home Assistant 2024.12.0 or newer**. Marketplace itself requires **2026.11 or newer**.
+- **Home Assistant** 2024.12.0 or newer. Marketplace itself requires **2026.11 or newer**.
 - A Home Assistant administrator account for installation and setup.
 - An Australian location configured in Home Assistant for Zone or Person mode.
 

@@ -165,7 +165,8 @@ class CoordinatorData:
         notification_incident: Single incident selected for notifications (zone/person only).
         last_successful_feed_check: UTC time of the last ABC response processed successfully,
             or None before the first success. Separate from incident update times.
-        feed_complete: False when an emergency could not be parsed, so counts may be partial.
+        feed_complete: Whether all source records could be parsed.
+        feed_incomplete: Whether source data may omit warnings or records.
     """
 
     incidents: list[EmergencyIncident] = field(default_factory=list)
@@ -191,3 +192,5 @@ class CoordinatorData:
     notification_incident: NotificationIncident | None = None
     last_successful_feed_check: datetime | None = None
     feed_complete: bool = True
+    alert_unclassified: bool = False
+    feed_incomplete: bool = False

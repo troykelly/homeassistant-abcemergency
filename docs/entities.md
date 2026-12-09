@@ -136,21 +136,26 @@ incidents:
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_highest_alert_level` |
-| **State** | Alert level string |
+| **State** | Enum machine value: `none`, `minor`, `moderate`, `severe`, `extreme`, or `unknown` |
+| **Device class** | `enum` |
 | **State Class** | None |
 | **Unit** | None |
 
-**Description:** The highest active alert level in the monitored area.
+**Description:** The highest *confirmed explicit warning level* in the monitored area. The frontend translates the machine values for display; templates and automations must compare the machine values, not the displayed labels. The unique ID and established `none`/`minor`/`moderate`/`severe`/`extreme` values remain unchanged.
 
 **Possible states:**
-| State | Australian Warning System | Meaning |
-|-------|---------------------------|---------|
-| `Emergency` | Emergency Warning (Red) | Highest level - immediate danger |
-| `Watch and Act` | Watch and Act (Orange) | Heightened threat - prepare to act |
-| `Advice` | Advice (Yellow) | Incident occurring - stay informed |
-| `none` | No official tier | No Advice, Watch and Act or Emergency Warning tier is confirmed. This is not an all-clear: an untiered hazard can still be active, so check `highest_hazard_severity` (for example `extreme`) and `active_alert` |
+| Machine state | Displayed English label | Meaning |
+|--------------|-------------------------|---------|
+| `extreme` | Emergency Warning | Explicit Australian Warning System (AWS) Emergency Warning (red) |
+| `severe` | Watch and Act | Explicit AWS Watch and Act (orange) |
+| `moderate` | Advice | Explicit AWS Advice (yellow) |
+| `minor` | Information | Known minor incident without a confirmed AWS warning tier; not an AWS level. When an unclassified incident is also present and Information is the highest known level, the sensor reports `unknown`. |
+| `none` | No alert | Successful, complete empty snapshot in the monitored area; not an AWS level or unconditional safety guarantee. Check `highest_hazard_severity` for independent raw hazard data. |
+| `unknown` | Unknown | No recognized level or known lower bound, a containing unclassified incident, discarded source card, location outside supported states, or incomplete feed without a known level. Check official warnings; never treat this as clear. |
 
-**Example state:** `Watch and Act`
+A failed complete feed (or no initial snapshot) makes the Home Assistant entity `unavailable`; this is **not** an enum option. A partial feed with an explicit recognized level retains that known level as a **lower bound**, not a guarantee that no higher warning exists elsewhere. For zone/person instances, known levels use the highest of nearby and containing known levels. The internal `alert_unclassified` flag records an incident without a recognized alert level; it is not exposed as a sensor attribute. If all known incidents are only Information (`minor`) and an additional incident is unclassified, the enum reports `unknown` rather than implying Information is a sufficient safety bound. With no known lower bound, an unclassified incident (including a containing incident) reports `unknown`. A partial feed with no known level is `unknown`. Raw hazard severity never creates an AWS tier; check `highest_hazard_severity` and the issuing authority when source severity is `extreme` but no explicit tier exists.
+
+**Example machine state:** `severe` (displayed in English as Watch and Act)
 
 ---
 
@@ -321,7 +326,7 @@ entity_ids:
 | Attribute | Type | Description |
 |-----------|------|-------------|
 | `headline` | string | Brief description of the incident |
-| `alert_level` | string | Warning level (Emergency, Watch and Act, Advice) |
+| `alert_level` | string | Warning level (`extreme`, `severe`, `moderate`, `minor`) |
 | `event_type` | string | Type of incident (Bushfire, Flood, Storm, etc.) |
 | `direction` | string | Compass direction to the incident (N, NE, E, etc.) |
 | `notification_incident` | object or null | The one incident to describe in a notification (see below). `null` when nothing qualifies or the location is unknown |
@@ -341,7 +346,7 @@ The legacy attributes above always describe the **nearest** incident of any seve
 **Example attributes:**
 ```yaml
 headline: "Milsons Gully"
-alert_level: "Emergency"
+alert_level: "extreme"
 event_type: "Bushfire"
 direction: "NW"
 notification_incident:
@@ -498,14 +503,14 @@ Binary sensors are created for all instance types and are ideal for automations.
 | **Device Class** | `safety` |
 | **On when** | Any incident affects the monitored area |
 
-**Description:** Indicates whether there are any active emergency incidents in your monitored area. In zone mode the monitored area means the monitored point is inside an incident polygon or an incident centroid is within your configured radius. It stays ON for an untiered extreme hazard (raw severity `extreme`, no official tier), so it is never a safe "no emergencies" signal.
+**Description:** Indicates whether there are active emergency incidents according to the configured monitoring mode. It stays ON for an untiered extreme hazard (raw severity `extreme`, no official tier), so it is never a safe "no emergencies" signal.
 
 **Behavior by mode:**
-- **State mode:** On when `incidents_total > 0`
+- **State mode:** On when `incidents_total > 0`.
 - **Zone mode:** On when the monitored point is inside any incident polygon (`inside_polygon` is ON, containing count > 0) or `incidents_nearby > 0` (an incident centroid within your radii). A large polygon whose centroid is outside your radius still turns this ON while it contains your location, even though `incidents_nearby` stays `0`.
-- **Person mode:** On when `incidents_nearby > 0` (within your radii)
+- **Person mode:** On only when `incidents_nearby > 0` (an incident centroid within your configured radii). Polygon containment alone does not turn this sensor ON for a person instance.
 
-`incidents_nearby` and the per-level `containing_count` attributes keep their own meanings: `incidents_nearby` counts only incidents whose centroid is within your radii, and `containing_count` counts only incidents whose polygon contains your location. Polygon containment does not raise the warning tiers: `emergency_warning`, `watch_and_act` and `advice` are unchanged.
+`incidents_nearby` and the per-level `containing_count` attributes keep their own meanings: `incidents_nearby` counts only incidents whose centroid is within your radii, and `containing_count` counts only incidents whose polygon contains your location. For Zone/Person modes, containment can activate the corresponding warning-level binary sensors (`emergency_warning`, `watch_and_act`, `advice`) even if the incident centroid is outside your radius; it does not change the proximity count.
 
 ---
 
@@ -517,7 +522,7 @@ Binary sensors are created for all instance types and are ideal for automations.
 | **Device Class** | `safety` |
 | **On when** | Emergency Warning (red) level active |
 
-**Description:** Indicates an official Emergency Warning (red) tier. This means you may be in danger and should act immediately. An untiered extreme hazard does not turn this ON; check `highest_hazard_severity` and `active_alert` as well.
+**Description:** Indicates an official Emergency Warning (red) tier affecting the monitored area, whether nearby or containing your monitored point. This means you may be in danger and should act immediately. An untiered extreme hazard does not turn this ON; check `highest_hazard_severity` and `active_alert` as well.
 
 **Attributes (when on):**
 
@@ -545,7 +550,7 @@ For State mode:
 | **Device Class** | `safety` |
 | **On when** | Watch and Act (orange) OR Emergency Warning (red) active |
 
-**Description:** Indicates Watch and Act level or higher. Conditions are changing and you should prepare to take action.
+**Description:** Indicates Watch and Act level or higher affecting the monitored area, whether nearby or containing your monitored point. Conditions are changing and you should prepare to take action.
 
 **Note:** This sensor is "on" for both Watch and Act AND Emergency Warning levels, making it useful for "at least this severity" automations.
 
@@ -569,10 +574,10 @@ For State mode:
 
 ## Binary Sensor Hierarchy
 
-The binary sensors form a hierarchy where higher-level sensors also trigger lower ones:
+The warning-level sensors form a hierarchy: an Emergency Warning also activates Watch and Act and Advice; Watch and Act also activates Advice. `active_alert` is based on incident presence/proximity, so it is not a strict lower rung for every mode (for example, in Person mode a containing warning outside the configured radius activates warning-level sensors while `active_alert` remains OFF).
 
 ```
-emergency_warning: ON → watch_and_act: ON → advice: ON → active_alert: ON
+emergency_warning: ON → watch_and_act: ON → advice: ON
 ```
 
 | Scenario | emergency_warning | watch_and_act | advice | active_alert |

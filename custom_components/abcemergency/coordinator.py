@@ -198,6 +198,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
+        self._last_feed_incomplete: bool = False
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
@@ -329,6 +330,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if feature_id and state:
                 feature_state_map[feature_id] = state.lower()
 
+        # An unidentified card cannot be assigned to a state or safely ignored.
+        if any(not emergency.get("id") for emergency in emergencies):
+            self._last_feed_incomplete = True
+
         # If no feature-to-state mapping is available, return all emergencies
         # This handles edge cases where the API response doesn't include features
         if not feature_state_map:
@@ -345,7 +350,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         for emergency in emergencies:
             emergency_id = emergency.get("id", "")
+            if not emergency_id:
+                self._last_feed_incomplete = True
+                continue
             emergency_state = feature_state_map.get(emergency_id, "")
+            if not emergency_state:
+                # A card with no matching feature cannot be safely excluded.
+                self._last_feed_incomplete = True
+                filtered.append(emergency)
+                continue
 
             if emergency_state == target_state_lower:
                 filtered.append(emergency)
@@ -523,6 +536,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         except ABCEmergencyAPIError as err:
             raise UpdateFailed(f"API error: {err}") from err
 
+        self._last_feed_incomplete = False
         # Filter emergencies to only include those from the configured state
         # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
@@ -534,6 +548,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         data = self._process_state_emergencies(
             filtered_emergencies,
             response.get("features", []),
+        )
+        data = replace(
+            data,
+            feed_incomplete=data.feed_incomplete or self._last_feed_incomplete,
         )
         self._last_successful_feed_check = datetime.now(UTC)
         return data
@@ -550,6 +568,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Raises:
             UpdateFailed: If every requested state fetch fails.
         """
+        self._last_feed_incomplete = False
         filtered_all: list[Emergency] = []
         features_all: list[Feature] = []
         seen_ids: set[str] = set()
@@ -574,6 +593,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 seen_ids.add(emergency_id)
                 filtered_all.append(emergency)
 
+        # Partial failure keeps successful incidents (issue #122), but the snapshot is
+        # incomplete: an empty result must not read as No alert (issue #149).
+        self._last_feed_incomplete = (
+            bool(failures) and len(failures) < len(states)
+        ) or self._last_feed_incomplete
         if failures and len(failures) == len(states):
             _, first_err = failures[0]
             if isinstance(first_err, ABCEmergencyConnectionError):
@@ -627,12 +651,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     self.data,
                     instance_type=INSTANCE_TYPE_PERSON,
                     location_available=False,
+                    feed_incomplete=True,
                     # Never carry a stale winner for an unknown location.
                     notification_incident=None,
                 )
             return CoordinatorData(
                 instance_type=INSTANCE_TYPE_PERSON,
                 location_available=False,
+                feed_incomplete=True,
             )
 
         # Fetch every state whose box meets the largest configured radius (Issue #122)
@@ -646,6 +672,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 nearby_count=0,
                 instance_type=INSTANCE_TYPE_PERSON,
                 location_available=True,
+                feed_incomplete=True,
                 current_latitude=latitude,
                 current_longitude=longitude,
             )
@@ -697,6 +724,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
             if incident:
                 incidents.append(incident)
+            else:
+                self._last_feed_incomplete = True
 
         # Keep legacy bucket but publish the explicit official tier separately.
         highest_alert_level = self._get_highest_alert_level(incidents)
@@ -721,6 +750,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             incidents_by_type=incidents_by_type,
             instance_type=INSTANCE_TYPE_STATE,
             location_available=True,
+            alert_unclassified=(
+                bool(incidents) and any(not incident.alert_level for incident in incidents)
+            ),
+            feed_incomplete=self._last_feed_incomplete,
         )
 
     def _process_location_emergencies(
@@ -769,6 +802,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 all_incidents.append(incident)
             else:
                 unparsed_count += 1
+                self._last_feed_incomplete = True
 
         # CRITICAL: Check containment for ALL incidents BEFORE radius filtering
         # This is required because a polygon's centroid may be far away but the
@@ -837,7 +871,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             location_available=True,
             current_latitude=latitude,
             current_longitude=longitude,
-            feed_complete=unparsed_count == 0,
+            feed_complete=unparsed_count == 0 and not self._last_feed_incomplete,
+            alert_unclassified=any(
+                not incident.alert_level
+                for incident in [*nearby_incidents, *containment_data["containing_incidents"]]
+            ),
+            feed_incomplete=self._last_feed_incomplete,
             containing_incidents=containment_data["containing_incidents"],
             inside_polygon=containment_data["inside_polygon"],
             inside_emergency_warning=containment_data["inside_emergency_warning"],

@@ -394,6 +394,9 @@ automation:
           color_name: red
           brightness: 128
 
+  # Compare the enum's machine states; localized display labels are not state values.
+  # A known state on a partial feed is only a lower bound, not proof of no higher warning.
+  # Unknown/unavailable must not switch off an existing warning light as an all-clear.
   # Set light color based on warning level
   - id: abc_emergency_lights_color
     alias: "ABC Emergency - Warning Level Light Color"
@@ -405,7 +408,7 @@ automation:
           - conditions:
               - condition: state
                 entity_id: sensor.abc_emergency_home_highest_alert_level
-                state: "Emergency"
+                state: "extreme"
             sequence:
               - service: light.turn_on
                 target:
@@ -416,7 +419,7 @@ automation:
           - conditions:
               - condition: state
                 entity_id: sensor.abc_emergency_home_highest_alert_level
-                state: "Watch and Act"
+                state: "severe"
             sequence:
               - service: light.turn_on
                 target:
@@ -427,7 +430,7 @@ automation:
           - conditions:
               - condition: state
                 entity_id: sensor.abc_emergency_home_highest_alert_level
-                state: "Advice"
+                state: "moderate"
             sequence:
               - service: light.turn_on
                 target:
@@ -435,10 +438,15 @@ automation:
                 data:
                   color_name: yellow
                   brightness: 200
-        default:
-          - service: light.turn_off
-            target:
-              entity_id: light.status_lamp
+          - conditions:
+              - condition: state
+                entity_id: sensor.abc_emergency_home_highest_alert_level
+                state: "none"
+            sequence:
+              - service: light.turn_off
+                target:
+                  entity_id: light.status_lamp
+        # No default: minor/unknown/unavailable never imply all-clear.
 ```
 
 ---
@@ -1070,8 +1078,8 @@ automation:
             {% endif %}
           data:
             priority: >
-              {% if trigger.event.data.alert_level == 'Emergency Warning' %}critical
-              {% elif trigger.event.data.alert_level == 'Watch and Act' %}high
+              {% if trigger.event.data.alert_level == 'extreme' %}critical
+              {% elif trigger.event.data.alert_level == 'severe' %}high
               {% else %}normal{% endif %}
 ```
 
@@ -1186,7 +1194,7 @@ automation:
     condition:
       - condition: template
         value_template: >
-          {{ trigger.event.data.alert_level in ['Emergency Warning', 'Watch and Act'] }}
+          {{ trigger.event.data.alert_level in ['extreme', 'severe'] }}
     action:
       - service: notify.mobile_app_your_phone
         data:
@@ -1229,7 +1237,7 @@ All events include the following data fields:
 | `headline` | string | Incident headline/title |
 | `event_type` | string | Type: `"Bushfire"`, `"Flood"`, `"Storm"`, etc. |
 | `event_icon` | string | Icon identifier for the incident type |
-| `alert_level` | string | `"Emergency Warning"`, `"Watch and Act"`, `"Advice"`, or `"Information"` |
+| `alert_level` | string | `"extreme"`, `"severe"`, `"moderate"`, or `"minor"` |
 | `alert_text` | string | Alert level display text |
 | `hazard_severity` | string \| null | Raw hazard severity (e.g. `"extreme"`). May be set while no AWS tier is confirmed; not an all-clear |
 | `latitude` | float | Incident latitude |

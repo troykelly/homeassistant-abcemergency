@@ -302,6 +302,8 @@ def _highest_alert_level_value(data: CoordinatorData) -> str:
         highest = max(known_levels, key=priorities.__getitem__)
         if data.alert_unclassified and highest in (AlertLevel.INFORMATION, AlertLevel.ADVICE):
             return "unknown"
+        if data.feed_incomplete and highest in (AlertLevel.INFORMATION, AlertLevel.ADVICE):
+            return "unknown"
         return _highest_alert_level_state(highest)
     if data.alert_unclassified or (
         data.inside_polygon and data.highest_containing_alert_level not in _KNOWN_ALERT_STATES

@@ -101,9 +101,11 @@ def test_flagged_unclassified_or_incomplete_data_reports_unknown() -> None:
     desc = _description()
     assert desc.value_fn(CoordinatorData(alert_unclassified=True)) == "unknown"
     assert desc.value_fn(CoordinatorData(feed_incomplete=True)) == "unknown"
-    # Known severe tiers remain visible, while minor plus unknown is unsafe.
+    # Known severe tiers remain visible, while advice plus incomplete data is unsafe.
     known = CoordinatorData(highest_alert_level=AlertLevel.ADVICE, feed_incomplete=True)
-    assert desc.value_fn(known) == "moderate"
+    assert desc.value_fn(known) == "unknown"
+    severe = CoordinatorData(highest_alert_level=AlertLevel.WATCH_AND_ACT, feed_incomplete=True)
+    assert desc.value_fn(severe) == "severe"
     known_with_unclassified = CoordinatorData(
         highest_alert_level=AlertLevel.EMERGENCY, alert_unclassified=True
     )
@@ -342,6 +344,33 @@ async def test_card_without_matching_feature_marks_feed_incomplete(
     assert _description().value_fn(data) == "extreme"
 
 
+@pytest.mark.parametrize("missing_id", [False, True])
+async def test_unmatched_or_unidentified_card_never_reports_none(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_state: MockConfigEntry,
+    missing_id: bool,
+) -> None:
+    """An incomplete source card cannot be interpreted as no warning."""
+    response = _state_response("extreme", "AUREMER-card")
+    if missing_id:
+        response["emergencies"][0].pop("id")
+        response["features"] = []
+    else:
+        response["features"][0]["id"] = "AUREMER-other"
+        response["features"][0]["properties"]["id"] = "AUREMER-other"
+    mock_client.async_get_emergencies_by_state = AsyncMock(return_value=response)
+    data = await ABCEmergencyCoordinator(
+        hass,
+        mock_client,
+        mock_config_entry_state,
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )._async_update_data()
+    assert data.feed_incomplete
+    assert _description().value_fn(data) == ("unknown" if missing_id else "extreme")
+
+
 async def test_unclassified_incident_reports_unknown_not_no_alert(
     hass: HomeAssistant,
     mock_client: MagicMock,
@@ -461,6 +490,7 @@ async def test_person_outside_supported_states_stays_unknown_after_unknown(
         second = await coordinator._async_update_data()
     assert _description().value_fn(second) == "unknown"
     assert second.feed_incomplete
+    assert second.feed_complete is False
 
 
 @pytest.mark.parametrize(

@@ -2,90 +2,65 @@
 
 This guide walks you through installing and configuring ABC Emergency for Home Assistant.
 
-<p align="center">
-  <a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=troykelly&repository=homeassistant-abcemergency&category=integration"><img src="https://my.home-assistant.io/badges/hacs_repository.svg" alt="Add to HACS"></a>
-  <a href="https://my.home-assistant.io/redirect/config_flow_start/?domain=abcemergency"><img src="https://my.home-assistant.io/badges/config_flow_start.svg" alt="Add Integration"></a>
-</p>
-
----
-
 ## Prerequisites
 
-Before installing, ensure you have:
-
-- **Home Assistant** 2024.12.0 or newer
-- **HACS** (Home Assistant Community Store) installed - [Install HACS](https://hacs.xyz/docs/setup/download)
-- An Australian location configured in Home Assistant (for Zone/Person modes)
-
-<details>
-<summary>What is HACS?</summary>
-
-HACS (Home Assistant Community Store) is a custom integration that provides a UI to manage community-created integrations, themes, and cards. It's not officially part of Home Assistant but is widely used and trusted by the community.
-
-**Key points:**
-- HACS is a one-time install that then manages other custom integrations
-- It provides automatic update notifications for custom integrations
-- Learn more at [hacs.xyz](https://hacs.xyz/)
-
-</details>
-
----
+- **Home Assistant 2024.12.0 or newer**. Marketplace itself requires **2026.11 or newer**.
+- A Home Assistant administrator account for installation and setup.
+- An Australian location configured in Home Assistant for Zone or Person mode.
 
 ## Installation
 
-### Method 1: HACS (Recommended)
+Choose one method. Marketplace and HACS install the same integration from the same release. Do not use both to manage it.
 
-HACS makes installation and updates easy.
+| Method | Home Assistant version | When to use it |
+|--------|------------------------|----------------|
+| [Marketplace](#method-1-marketplace-home-assistant-202611) | 2026.11 or newer | Recommended. No HACS installation needed. |
+| [HACS](#method-2-hacs-home-assistant-2024120-through-202610) | 2024.12.0 through 2026.10 | Use the legacy store on releases without Marketplace. |
+| [Manual installation](#method-3-manual-installation) | 2024.12.0 or newer | Use the GitHub release ZIP without either store. |
 
-#### Step 1: Add Custom Repository
+### Method 1: Marketplace (Home Assistant 2026.11+)
 
-[![Add Repository to HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=troykelly&repository=homeassistant-abcemergency&category=integration)
+ABC Emergency is a custom repository, not a default catalog listing. If you already installed it with HACS, see [Switching from HACS to Marketplace](#switching-from-hacs-to-marketplace) instead.
 
-Click the button above to add this repository automatically, or manually:
+[![Open ABC Emergency in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=troykelly&repository=homeassistant-abcemergency&category=integration)
 
-1. Open Home Assistant
-2. Navigate to **HACS** in the sidebar
-3. Click the **three dots menu** (⋮) in the top right
-4. Select **Custom repositories**
-5. Enter the repository URL:
-   ```
-   https://github.com/troykelly/homeassistant-abcemergency
-   ```
-6. Select **Integration** as the category
-7. Click **Add**
+Use the button above or follow these steps:
 
-#### Step 2: Install the Integration
+1. Open **Settings → Marketplace** and accept the warning if this is your first visit.
+2. Select **Add from link** and enter `https://github.com/troykelly/homeassistant-abcemergency` under **GitHub link**.
+3. If Marketplace asks you to connect GitHub, select **Continue**. Open the GitHub link, enter the code, approve the connection, and return to Home Assistant.
+4. Select **Add**. If prompted for a type, select **Integration**, then **Add** again.
+5. Open **ABC Emergency**, select **Install**, review the version, and select **Install** to confirm.
+6. Follow the setup wizard if it opens. If a restart is required, follow the prompt under **Settings → System → Repairs**. Then [add the integration](#adding-the-integration) if the wizard did not open.
 
-1. In HACS, click **Integrations**
-2. Click **Explore & Download Repositories**
-3. Search for **ABC Emergency**
-4. Click on it, then click **Download**
-5. Choose the latest version
-6. Click **Download**
+### Method 2: HACS (Home Assistant 2024.12.0 through 2026.10)
 
-#### Step 3: Restart Home Assistant
+1. [Install and configure HACS](https://www.hacs.xyz/docs/use/) if it is not already set up.
+2. Open **HACS** in the sidebar.
+3. Open the three dots menu and select **Custom repositories**.
+4. Enter `https://github.com/troykelly/homeassistant-abcemergency`, select **Integration** as the category, and select **Add**.
+5. Close the dialog, search for **ABC Emergency** in HACS, and open it.
+6. Select **Download**, choose the latest compatible stable release, and confirm.
+7. Restart Home Assistant, then [add the integration](#adding-the-integration).
 
-1. Go to **Settings** → **System** → **Restart**
-2. Click **Restart**
-3. Wait for Home Assistant to fully restart
+### Method 3: Manual installation
 
-### Method 2: Manual Installation
+1. Open [GitHub Releases](https://github.com/troykelly/homeassistant-abcemergency/releases).
+2. Under **Assets** for a compatible release, download **`abcemergency.zip`**. Do not download **Source code (zip)**.
+3. Create `custom_components/abcemergency/` in your Home Assistant configuration directory if it does not exist.
+4. Extract the ZIP directly into that folder. Check that the manifest is at `custom_components/abcemergency/manifest.json`, not in a second nested folder.
+5. Restart Home Assistant, then [add the integration](#adding-the-integration).
 
-If you prefer not to use HACS:
+### Switching from HACS to Marketplace
 
-1. Download the [latest release](https://github.com/troykelly/homeassistant-abcemergency/releases)
-2. Extract the ZIP file
-3. Copy the `custom_components/abcemergency` folder to your Home Assistant's `custom_components` directory
-   ```
-   /config/custom_components/abcemergency/
-   ```
-4. Restart Home Assistant
-
----
+1. Back up Home Assistant before you [upgrade](https://www.home-assistant.io/common-tasks/general/#updating-home-assistant) to 2026.11 or newer.
+2. Leave HACS and ABC Emergency in place. Home Assistant [migrates HACS installations and custom repositories automatically](https://www.home-assistant.io/integrations/marketplace/#coming-from-hacs) on startup after the upgrade.
+3. Open **Settings → Marketplace** and confirm that ABC Emergency appears as installed. Connect GitHub if asked so Marketplace can check for custom repository updates.
+4. Check your existing ABC Emergency entries under **Settings → Devices & services**. Keep them in place; do not reinstall or create duplicate entries for the same locations.
 
 ## Adding the Integration
 
-After installation and restart:
+Skip this section if you already configured ABC Emergency for the location or completed the wizard that Marketplace opened.
 
 [![Add ABC Emergency Integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=abcemergency)
 
@@ -230,34 +205,33 @@ Now that you're set up:
 
 ## Updating the Integration
 
+### Via Marketplace
+
+1. Open **Settings → Updates** and select the ABC Emergency update when it appears. Keep GitHub connected for custom repository updates.
+2. Review the release notes and install the update.
+3. Restart Home Assistant to apply it. If prompted, use the restart action in **Settings → System → Repairs**.
+
 ### Via HACS
 
-1. Open HACS
-2. Go to **Integrations**
-3. If an update is available, you'll see a notification
-4. Click **Update**
-5. Restart Home Assistant
+1. Open **HACS** and select **ABC Emergency** when an update is available.
+2. Review the release notes and download the update.
+3. Restart Home Assistant to apply it.
 
-### Manual Update
+### Manual update
 
-1. Download the new release
-2. Replace the contents of `custom_components/abcemergency`
-3. Restart Home Assistant
+1. Download `abcemergency.zip` from the **Assets** section of the new [GitHub release](https://github.com/troykelly/homeassistant-abcemergency/releases).
+2. Replace the contents of `custom_components/abcemergency/` with the new ZIP contents. Leave your Home Assistant settings and integration entries in place.
+3. Restart Home Assistant to apply the update.
 
 ---
 
 ## Uninstalling
 
-### Via HACS
+**Do not uninstall to switch from HACS to Marketplace.** Uninstall only if you no longer want ABC Emergency. Removing its setup removes its devices and entities.
 
-1. Open HACS → **Integrations**
-2. Find **ABC Emergency**
-3. Click the three dots menu → **Remove**
-4. Remove the integration from **Settings** → **Devices & Services**
-5. Restart Home Assistant
-
-### Manual
-
-1. Delete the `custom_components/abcemergency` folder
-2. Remove the integration from **Settings** → **Devices & Services**
-3. Restart Home Assistant
+1. Remove the ABC Emergency entries under **Settings → Devices & services**.
+2. Remove the installed files with the method you used:
+   - **Marketplace:** Open **ABC Emergency**, open the three dots menu, and select **Uninstall**. If Home Assistant already offered to uninstall the files after you removed the last entry, skip this action.
+   - **HACS:** Open **ABC Emergency** in HACS and select **Remove** from its menu.
+   - **Manual:** Delete `custom_components/abcemergency/` from your configuration directory.
+3. Restart Home Assistant.

@@ -12,7 +12,7 @@
   <a href="https://github.com/troykelly/homeassistant-abcemergency/releases"><img src="https://img.shields.io/github/release/troykelly/homeassistant-abcemergency.svg?style=flat-square" alt="GitHub Release"></a>
   <a href="https://github.com/troykelly/homeassistant-abcemergency/commits/main"><img src="https://img.shields.io/github/commit-activity/y/troykelly/homeassistant-abcemergency.svg?style=flat-square" alt="GitHub Activity"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/troykelly/homeassistant-abcemergency.svg?style=flat-square" alt="License"></a>
-  <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-orange.svg?style=flat-square" alt="HACS"></a>
+  <a href="https://www.home-assistant.io/integrations/marketplace/"><img src="https://img.shields.io/badge/Marketplace-Custom%20repository-blue.svg?style=flat-square" alt="Home Assistant Marketplace custom repository"></a>
 </p>
 
 <p align="center">
@@ -30,10 +30,11 @@
   <a href="docs/troubleshooting.md">Troubleshooting</a>
 </p>
 
+<!-- ha-marketplace:exclude-start -->
 <p align="center">
-  <a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=troykelly&repository=homeassistant-abcemergency&category=integration"><img src="https://my.home-assistant.io/badges/hacs_repository.svg" alt="Add to HACS"></a>
-  <a href="https://my.home-assistant.io/redirect/config_flow_start/?domain=abcemergency"><img src="https://my.home-assistant.io/badges/config_flow_start.svg" alt="Add Integration"></a>
+  <a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=troykelly&repository=homeassistant-abcemergency&category=integration"><img src="https://my.home-assistant.io/badges/marketplace_repository.svg" alt="Open in Home Assistant Marketplace"></a>
 </p>
+<!-- ha-marketplace:exclude-end -->
 
 ---
 
@@ -139,20 +140,25 @@ See [Dashboard Maps](docs/dashboard-maps.md) for configuration details.
 
 ## Quick Start
 
-### 1. Install via HACS
+<!-- ha-marketplace:exclude-start -->
+### 1. Install ABC Emergency
 
-[![Add Repository to HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=troykelly&repository=homeassistant-abcemergency&category=integration)
+Use **[Home Assistant Marketplace](https://www.home-assistant.io/integrations/marketplace/)** on Home Assistant **2026.11 or newer**. ABC Emergency is a custom repository, not a default catalog listing.
 
-Click the button above to add this repository to HACS, or manually:
+1. Sign in to Home Assistant as an administrator and open **Settings → Marketplace**.
+2. Accept the Marketplace warning if prompted.
+3. Select **Add from link** and enter `https://github.com/troykelly/homeassistant-abcemergency`.
+4. Connect GitHub if prompted. Select **Add** and choose **Integration** if asked for a type.
+5. Open **ABC Emergency**, select **Install**, and confirm. Restart only if Home Assistant asks you to.
 
-1. Open HACS in Home Assistant
-2. Click the three dots menu → **Custom repositories**
-3. Add: `https://github.com/troykelly/homeassistant-abcemergency`
-4. Select category: **Integration**
-5. Click **Install**
-6. **Restart Home Assistant**
+On Home Assistant **2024.12.0 through 2026.10**, use [HACS](docs/getting-started.md#method-2-hacs-home-assistant-2024120-through-202610). You can also [install the release ZIP manually](docs/getting-started.md#method-3-manual-installation) without either store.
+
+**Already installed through HACS?** Home Assistant migrates existing HACS installations to Marketplace at startup after the upgrade. [Keep your current setup](docs/getting-started.md#switching-from-hacs-to-marketplace); do not uninstall or re-add it.
+<!-- ha-marketplace:exclude-end -->
 
 ### 2. Add the Integration
+
+If Marketplace opens the setup wizard, use it. If ABC Emergency is already configured for the location you want, skip this step.
 
 [![Add ABC Emergency Integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=abcemergency)
 

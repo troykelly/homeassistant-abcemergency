@@ -26,7 +26,14 @@ Install and configure the Home Assistant Companion App:
 - **iOS:** [App Store](https://apps.apple.com/app/home-assistant/id1099568401)
 - **Android:** [Google Play](https://play.google.com/store/apps/details?id=io.homeassistant.companion.android)
 
-After setup, you'll have a notify service like `notify.mobile_app_your_phone`.
+After setup, register the app with Home Assistant and enable notifications:
+
+1. Open the Companion App and connect it to your Home Assistant server.
+2. Grant notification permission when the app asks. Enable it later in your device settings if needed.
+3. In Home Assistant, open **Settings → Devices & Services → Mobile App** and confirm your phone appears as a device.
+4. Open **Developer Tools → Actions** and find the `notify.mobile_app_<device_name>` action for that device. Replace `<device_name>` in examples with the action name that Home Assistant created.
+
+This guide uses `notify.mobile_app_your_phone` as a placeholder. It does not send a test notification. Do not use an unregistered placeholder as a real target.
 
 ### Basic Notification
 
@@ -188,20 +195,20 @@ automation:
 
 ### Android Actionable Notification
 
+Use the exact `warning_url` from the selected incident record. An empty value omits the URL action; do not substitute the ABC home page or a different incident link.
+
 ```yaml
-service: notify.mobile_app_your_android
-data:
-  title: "Emergency Warning"
-  message: "Bushfire nearby"
-  data:
-    actions:
-      - action: "VIEW_MAP"
-        title: "View Map"
-      - action: "MARK_SAFE"
-        title: "Mark as Safe"
-      - action: "URI"
-        title: "ABC Emergency"
-        uri: "https://www.abc.net.au/emergency"
+variables:
+  incident: "{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} }}"
+  warning_url: "{{ incident.get('warning_url') or '' }}"
+action:
+  - service: notify.mobile_app_your_android
+    data:
+      title: "Emergency Warning"
+      message: "{{ incident.get('headline') or 'Emergency warning' }}"
+      data:
+        actions: >-
+          {{ [{'action': 'URI', 'title': 'Open ABC warning', 'uri': warning_url}] if warning_url else [] }}
 ```
 
 ---
@@ -264,19 +271,17 @@ notify:
 ### Send Alert
 
 ```yaml
-service: notify.telegram_emergency
-data:
-  title: "ABC Emergency Alert"
-  message: >
-    *{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}*
-
-    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-
-    📍 Distance: {{ states('sensor.abc_emergency_home_nearest_incident') }}km
-    🧭 Direction: {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
-    ⚠️ Level: {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'alert_level') }}
-
-    [View on ABC Emergency](https://www.abc.net.au/emergency)
+variables:
+  incident: "{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} }}"
+  warning_url: "{{ incident.get('warning_url') or '' }}"
+action:
+  - service: notify.telegram_emergency
+    data:
+      title: "ABC Emergency Alert"
+      message: >-
+        {{ incident.get('event_type') or 'Emergency' }}: {{ incident.get('headline') or 'Active warning' }}
+        ({{ incident.get('official_warning_tier') or 'Unrated' }}).
+        {% if warning_url %}Open ABC warning: {{ warning_url }}{% endif %}
 ```
 
 ### With Inline Buttons
@@ -348,18 +353,16 @@ notify:
 ```
 
 ```yaml
-service: notify.signal_emergency
-data:
-  message: >
-    🚨 EMERGENCY ALERT
-
-    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}:
-    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-
-    Distance: {{ states('sensor.abc_emergency_home_nearest_incident') }}km
-    Direction: {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
-
-    Check ABC Emergency: https://www.abc.net.au/emergency
+variables:
+  incident: "{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} }}"
+  warning_url: "{{ incident.get('warning_url') or '' }}"
+action:
+  - service: notify.signal_emergency
+    data:
+      message: >-
+        🚨 {{ incident.get('official_warning_tier') or 'Emergency alert' }}
+        {{ incident.get('headline') or 'Active warning' }}.
+        {% if warning_url %}Open ABC warning: {{ warning_url }}{% endif %}
 ```
 
 ---
@@ -389,41 +392,37 @@ notify:
 ### Send Email
 
 ```yaml
-service: notify.email_emergency
-data:
-  title: "ABC Emergency Alert - {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}"
-  message: >
-    Emergency Alert
-
-    Type: {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-    Headline: {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-    Distance: {{ states('sensor.abc_emergency_home_nearest_incident') }}km
-    Direction: {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
-    Alert Level: {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'alert_level') }}
-
-    For more information, visit: https://www.abc.net.au/emergency
-
-    --
-    This is an automated message from Home Assistant.
+variables:
+  incident: "{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} }}"
+  warning_url: "{{ incident.get('warning_url') or '' }}"
+action:
+  - service: notify.email_emergency
+    data:
+      title: "ABC Emergency Alert: {{ incident.get('official_warning_tier') or 'Update' }}"
+      message: >-
+        {{ incident.get('event_type') or 'Emergency' }}: {{ incident.get('headline') or 'Active warning' }}.
+        {% if warning_url %}Open ABC warning: {{ warning_url }}{% endif %}
 ```
 
 ### HTML Email
 
+This is an automation or script action fragment. Add it under an automation's `action` or a script's sequence.
+
 ```yaml
-service: notify.email_emergency
-data:
-  title: "Emergency Alert"
-  message: "See HTML version"
-  data:
-    html: >
-      <h1 style="color: red;">Emergency Alert</h1>
-      <p><strong>{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}</strong></p>
-      <p>{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}</p>
-      <table>
-        <tr><td>Distance:</td><td>{{ states('sensor.abc_emergency_home_nearest_incident') }}km</td></tr>
-        <tr><td>Direction:</td><td>{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}</td></tr>
-      </table>
-      <p><a href="https://www.abc.net.au/emergency">View on ABC Emergency</a></p>
+variables:
+  incident: "{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} }}"
+  warning_url: "{{ incident.get('warning_url') or '' }}"
+action:
+  - service: notify.email_emergency
+    data:
+      title: "Emergency Alert: {{ incident.get('official_warning_tier') or 'Update' }}"
+      message: "See HTML version"
+      data:
+        html: >
+          <h1 style="color: red;">Emergency Alert</h1>
+          <p><strong>{{ incident.get('event_type') or 'Emergency' }}</strong></p>
+          <p>{{ incident.get('headline') or 'Active warning' }}</p>
+          {% if warning_url %}<p><a href="{{ warning_url }}">Open ABC warning</a></p>{% endif %}
 ```
 
 ---

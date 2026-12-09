@@ -3283,6 +3283,45 @@ class TestContainmentEvents:
         event_data = exited_events[0].data
         assert event_data["incident_id"] == "incident-inside"
         assert event_data["headline"] == "Bushfire Inside Zone"
+        assert event_data["warning_url"].endswith("/emergency/warning/incident-inside")
+
+    async def test_entered_event_warning_url_none_without_warning_path(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        api_response_with_non_containing_polygon: dict,
+        api_response_with_containing_polygon: dict,
+    ) -> None:
+        """Test entered event carries warning_url None when the incident has no warning path."""
+        api_response_with_containing_polygon["emergencies"][0].pop("to")
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=[
+                api_response_with_non_containing_polygon,
+                api_response_with_containing_polygon,
+            ]
+        )
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+
+        entered_events: list = []
+        hass.bus.async_listen("abc_emergency_entered_polygon", lambda e: entered_events.append(e))
+
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert len(entered_events) == 1
+        assert entered_events[0].data["incident_id"] == "incident-inside"
+        assert entered_events[0].data["warning_url"] is None
 
     async def test_inside_polygon_event_fired_each_update(
         self,
@@ -3323,6 +3362,7 @@ class TestContainmentEvents:
         await coordinator.async_refresh()
         await hass.async_block_till_done()
         assert len(inside_events) == 1
+        assert inside_events[0].data["warning_url"].endswith("/emergency/warning/incident-inside")
 
         # Third refresh - should fire again
         await coordinator.async_refresh()
@@ -3946,6 +3986,7 @@ class TestContainmentEventEdgeCases:
         assert event_data["new_alert_level"] == "extreme"
         assert event_data["new_alert_text"] == "Emergency Warning"
         assert event_data["escalated"] is True
+        assert event_data["warning_url"].endswith("/emergency/warning/incident-escalate")
 
     async def test_severity_changed_event_fires_on_deescalation(
         self,

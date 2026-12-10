@@ -370,7 +370,9 @@ class ABCEmergencyGeoLocationManager:
 
         # Sweep only on a confirmed, complete feed (#124). A failed, cached,
         # empty or partial refresh is not proof that any row has cleared.
-        if not (self._coordinator.last_update_success and self._coordinator.data.feed_complete):
+        if not (
+            self._coordinator.last_update_success and self._coordinator.data.registry_sweep_safe
+        ):
             return
         registry = er.async_get(self._hass)
         live_uids = {f"{self._instance_source}_{i}" for i in current_ids}

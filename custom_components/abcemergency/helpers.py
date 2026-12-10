@@ -235,3 +235,97 @@ def get_state_from_coordinates(latitude: float, longitude: float) -> str | None:
             return state_code
 
     return None
+
+
+def _distance_to_box_km(
+    latitude: float,
+    longitude: float,
+    bbox: tuple[float, float, float, float],
+) -> float:
+    """Return the exact great-circle distance from a point to a bounding box.
+
+    The box is the region ``min_lat..max_lat`` by ``min_lon..max_lon`` (degrees).
+    A point inside the box has distance 0. Otherwise the central angle to the
+    nearest box point is the minimum of
+
+        cos(c) = sin(phi_p) sin(phi) + cos(phi_p) cos(phi) cos(lambda - lambda_p)
+
+    over the box. Because ``cos(phi)`` is never negative for latitudes in
+    -90..90, the best longitude maximises ``cos(lambda - lambda_p)``. On a
+    box interval shorter than 180 degrees that maximum is at an endpoint, or at
+    ``lambda_p`` when it lies inside. Longitude wrapping and the antimeridian
+    are handled by the cosine's periodicity. For that fixed longitude the best
+    latitude maximises ``A sin(phi) + B cos(phi)``, which is at a latitude
+    endpoint or at the stationary point ``atan2(A, B)`` when that lies inside.
+    The result is exact on the sphere of radius ``EARTH_RADIUS_KM``.
+
+    Args:
+        latitude: Point latitude in degrees (-90 to 90).
+        longitude: Point longitude in degrees.
+        bbox: (min_lat, max_lat, min_lon, max_lon) in degrees.
+
+    Returns:
+        Distance in kilometers from the point to the nearest point of the box.
+    """
+    min_lat, max_lat, min_lon, max_lon = bbox
+    if min_lat <= latitude <= max_lat and min_lon <= longitude <= max_lon:
+        return 0.0
+
+    lat_p = math.radians(latitude)
+    lon_p = math.radians(longitude)
+    sin_p = math.sin(lat_p)
+    cos_p = math.cos(lat_p)
+
+    # Best longitude: the largest cosine of the longitude difference over the box.
+    if min_lon <= longitude <= max_lon:
+        cos_lon = 1.0
+    else:
+        cos_lon = max(
+            math.cos(math.radians(min_lon) - lon_p),
+            math.cos(math.radians(max_lon) - lon_p),
+        )
+
+    # For that longitude, maximise A sin(phi) + B cos(phi) over the latitude range.
+    coef_a = sin_p
+    coef_b = cos_p * cos_lon
+    lat_lo = math.radians(min_lat)
+    lat_hi = math.radians(max_lat)
+
+    def _value(phi: float) -> float:
+        return coef_a * math.sin(phi) + coef_b * math.cos(phi)
+
+    candidates = [_value(lat_lo), _value(lat_hi)]
+    stationary = math.atan2(coef_a, coef_b)
+    if lat_lo <= stationary <= lat_hi:
+        candidates.append(_value(stationary))
+    best_cos = max(-1.0, min(1.0, max(candidates)))
+    return EARTH_RADIUS_KM * math.acos(best_cos)
+
+
+def get_states_for_radius(latitude: float, longitude: float, radius_km: float) -> list[str]:
+    """Return every state whose bounding box intersects the monitored circle.
+
+    A state is fetched when the distance from the point to its box is at most
+    the radius. This follows the configured radius, so a 100 km or 500 km
+    radius reaches a neighbouring state even when the point is far from its
+    border. No state polygon is used; the boxes are the only geometry source.
+
+    Args:
+        latitude: Latitude in degrees.
+        longitude: Longitude in degrees (normalized to -180 to 180).
+        radius_km: Monitored radius in kilometers.
+
+    Returns:
+        State codes in STATE_BOUNDING_BOXES order, or an empty list outside
+        the tracked boxes.
+    """
+    while longitude > 180:
+        longitude -= 360
+    while longitude < -180:
+        longitude += 360
+
+    matches: list[str] = []
+    for state_code, bbox in STATE_BOUNDING_BOXES.items():
+        if _distance_to_box_km(latitude, longitude, bbox) <= radius_km:
+            matches.append(state_code)
+    return matches

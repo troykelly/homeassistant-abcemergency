@@ -165,3 +165,31 @@ def test_official_warning_url_accepts_only_official_links(
 ) -> None:
     """Relative source paths are made absolute; unsafe or empty values are dropped."""
     assert official_warning_url(path) == expected
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/emergency/../private",
+        "/emergency/warning/../private",
+        "/emergency/warning/id/extra",
+        "/emergency/warning/",
+        "/emergency/warning/undefined",
+        "/emergency/warning/.",
+        "/emergency/warning/..",
+        "https://www.abc.net.au/emergency/warning/id?next=https://evil.example",
+        "https://www.abc.net.au/emergency/warning/id#fragment",
+        "https://www.abc.net.au:443/emergency/warning/id",
+        "https://user@www.abc.net.au/emergency/warning/id",
+        "/emergency/warning/id\\\\..\\\\private",
+        "/emergency/warning/id%2f..%2fprivate",
+    ],
+)
+def test_official_warning_url_rejects_invalid_warning_paths(path: str) -> None:
+    """Only one canonical warning identifier path may form a URL."""
+    assert official_warning_url(path) is None
+
+
+def test_official_warning_url_rejects_non_string_payload() -> None:
+    """Malformed API payload types never become links."""
+    assert official_warning_url(123) is None  # type: ignore[arg-type]

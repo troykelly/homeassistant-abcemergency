@@ -66,7 +66,7 @@ from .helpers import (
     bearing_to_direction,
     calculate_distance,
     get_bearing,
-    get_state_from_coordinates,
+    get_states_for_radius,
     sanitize_plain_text,
     sanitize_web_url,
 )
@@ -198,6 +198,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
+        self._last_feed_incomplete: bool = False
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
@@ -329,6 +330,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if feature_id and state:
                 feature_state_map[feature_id] = state.lower()
 
+        # An unidentified card cannot be assigned to a state or safely ignored.
+        if any(not emergency.get("id") for emergency in emergencies):
+            self._last_feed_incomplete = True
+
         # If no feature-to-state mapping is available, return all emergencies
         # This handles edge cases where the API response doesn't include features
         if not feature_state_map:
@@ -345,7 +350,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         for emergency in emergencies:
             emergency_id = emergency.get("id", "")
+            if not emergency_id:
+                self._last_feed_incomplete = True
+                continue
             emergency_state = feature_state_map.get(emergency_id, "")
+            if not emergency_state:
+                # A card with no matching feature cannot be safely excluded.
+                self._last_feed_incomplete = True
+                filtered.append(emergency)
+                continue
 
             if emergency_state == target_state_lower:
                 filtered.append(emergency)
@@ -485,7 +498,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         data = replace(
             data,
             last_successful_feed_check=self._last_successful_feed_check,
-            feed_complete=confirmed,
+            registry_sweep_safe=confirmed,
         )
 
         # Detect new incidents and fire events
@@ -535,6 +548,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         except ABCEmergencyAPIError as err:
             raise UpdateFailed(f"API error: {err}") from err
 
+        self._last_feed_incomplete = False
         # Filter emergencies to only include those from the configured state
         # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
@@ -547,46 +561,85 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             filtered_emergencies,
             response.get("features", []),
         )
+        data = replace(
+            data,
+            feed_incomplete=data.feed_incomplete or self._last_feed_incomplete,
+        )
         self._last_successful_feed_check = datetime.now(UTC)
-        return replace(data, feed_complete=True)
+        return replace(data, registry_sweep_safe=True)
+
+    async def _fetch_states_filtered(
+        self, states: list[str]
+    ) -> tuple[list[Emergency], list[Feature], bool]:
+        """Fetch each state, keep only its own incidents, and dedupe by ID (Issue #122).
+
+        A failed state is logged and skipped while other states still succeed, so
+        successful incidents are kept (issue #122 review). UpdateFailed is raised
+        only when every requested state fails.
+
+        Raises:
+            UpdateFailed: If every requested state fetch fails.
+        """
+        self._last_feed_incomplete = False
+        filtered_all: list[Emergency] = []
+        features_all: list[Feature] = []
+        seen_ids: set[str] = set()
+        failures: list[tuple[str, Exception]] = []
+        for state in states:
+            try:
+                response = await self._client.async_get_emergencies_by_state(state)
+            except (ABCEmergencyConnectionError, ABCEmergencyAPIError) as err:
+                _LOGGER.warning("Failed to fetch emergencies for state %s: %s", state, err)
+                failures.append((state, err))
+                continue
+
+            # Filter to incidents tagged with this state (Issue #117)
+            features = response.get("features", [])
+            features_all.extend(features)
+            for emergency in self._filter_emergencies_by_state(
+                response["emergencies"], features, state
+            ):
+                emergency_id = emergency.get("id", "")
+                if emergency_id and emergency_id in seen_ids:
+                    continue
+                seen_ids.add(emergency_id)
+                filtered_all.append(emergency)
+
+        # Partial failure keeps successful incidents (issue #122), but the snapshot is
+        # incomplete: an empty result must not read as No alert (issue #149).
+        self._last_feed_incomplete = (
+            bool(failures) and len(failures) < len(states)
+        ) or self._last_feed_incomplete
+        if failures and len(failures) == len(states):
+            _, first_err = failures[0]
+            if isinstance(first_err, ABCEmergencyConnectionError):
+                raise UpdateFailed(f"Connection error: {first_err}") from first_err
+            raise UpdateFailed(f"API error: {first_err}") from first_err
+        return filtered_all, features_all, not failures
 
     async def _update_zone_mode(self) -> CoordinatorData:
         """Fetch data for zone mode (incidents near a fixed location)."""
         if self._latitude is None or self._longitude is None:
             raise UpdateFailed("No location configured")
 
-        # Determine which state to query based on coordinates
-        state = get_state_from_coordinates(self._latitude, self._longitude)
-        if not state:
+        # Fetch every state whose box meets the largest configured radius (Issue #122)
+        states = get_states_for_radius(self._latitude, self._longitude, max(self._radii.values()))
+        if not states:
             raise UpdateFailed("Could not determine state from coordinates")
 
-        try:
-            _LOGGER.debug(
-                "Fetching emergency data for zone at %s, %s", self._latitude, self._longitude
-            )
-            response = await self._client.async_get_emergencies_by_state(state)
-        except ABCEmergencyConnectionError as err:
-            raise UpdateFailed(f"Connection error: {err}") from err
-        except ABCEmergencyAPIError as err:
-            raise UpdateFailed(f"API error: {err}") from err
-
-        # Filter emergencies to only include those from the determined state
-        # The ABC API returns incidents from neighboring states (Issue #117)
-        filtered_emergencies = self._filter_emergencies_by_state(
-            response["emergencies"],
-            response.get("features", []),
-            state,
-        )
+        _LOGGER.debug("Fetching emergency data for zone at %s, %s", self._latitude, self._longitude)
+        filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
         data = self._process_location_emergencies(
             filtered_emergencies,
             self._latitude,
             self._longitude,
             INSTANCE_TYPE_ZONE,
-            response.get("features", []),
+            features,
         )
+        data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
         self._last_successful_feed_check = datetime.now(UTC)
-        return replace(data, feed_complete=True)
+        return replace(data, registry_sweep_safe=True)
 
     async def _update_person_mode(self) -> CoordinatorData:
         """Fetch data for person mode (incidents near a person's location)."""
@@ -610,19 +663,21 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     self.data,
                     instance_type=INSTANCE_TYPE_PERSON,
                     location_available=False,
+                    feed_incomplete=True,
                     # Never carry a stale winner for an unknown location.
                     notification_incident=None,
                     # This refresh fetched nothing: it confirms no feed (#124).
-                    feed_complete=False,
+                    registry_sweep_safe=False,
                 )
             return CoordinatorData(
                 instance_type=INSTANCE_TYPE_PERSON,
                 location_available=False,
+                feed_incomplete=True,
             )
 
-        # Determine which state to query based on coordinates
-        state = get_state_from_coordinates(latitude, longitude)
-        if not state:
+        # Fetch every state whose box meets the largest configured radius (Issue #122)
+        states = get_states_for_radius(latitude, longitude, max(self._radii.values()))
+        if not states:
             # Person might be outside Australia
             _LOGGER.debug("Person %s is outside tracked area", self._person_entity_id)
             return CoordinatorData(
@@ -631,35 +686,24 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 nearby_count=0,
                 instance_type=INSTANCE_TYPE_PERSON,
                 location_available=True,
+                feed_incomplete=True,
                 current_latitude=latitude,
                 current_longitude=longitude,
             )
 
-        try:
-            _LOGGER.debug("Fetching emergency data for person at %s, %s", latitude, longitude)
-            response = await self._client.async_get_emergencies_by_state(state)
-        except ABCEmergencyConnectionError as err:
-            raise UpdateFailed(f"Connection error: {err}") from err
-        except ABCEmergencyAPIError as err:
-            raise UpdateFailed(f"API error: {err}") from err
-
-        # Filter emergencies to only include those from the determined state
-        # The ABC API returns incidents from neighboring states (Issue #117)
-        filtered_emergencies = self._filter_emergencies_by_state(
-            response["emergencies"],
-            response.get("features", []),
-            state,
-        )
+        _LOGGER.debug("Fetching emergency data for person at %s, %s", latitude, longitude)
+        filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
         data = self._process_location_emergencies(
             filtered_emergencies,
             latitude,
             longitude,
             INSTANCE_TYPE_PERSON,
-            response.get("features", []),
+            features,
         )
+        data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
         self._last_successful_feed_check = datetime.now(UTC)
-        return replace(data, feed_complete=True)
+        return replace(data, registry_sweep_safe=True)
 
     def _process_state_emergencies(
         self,
@@ -694,6 +738,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
             if incident:
                 incidents.append(incident)
+            else:
+                self._last_feed_incomplete = True
 
         # Keep legacy bucket but publish the explicit official tier separately.
         highest_alert_level = self._get_highest_alert_level(incidents)
@@ -718,6 +764,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             incidents_by_type=incidents_by_type,
             instance_type=INSTANCE_TYPE_STATE,
             location_available=True,
+            alert_unclassified=(
+                bool(incidents) and any(not incident.alert_level for incident in incidents)
+            ),
+            feed_incomplete=self._last_feed_incomplete,
         )
 
     def _process_location_emergencies(
@@ -745,6 +795,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         all_incidents: list[EmergencyIncident] = []
         feature_metadata = self._feature_alert_metadata(features or [])
+        unparsed_count = 0
 
         for emergency in emergencies:
             matched = feature_metadata.get(emergency.get("id", ""), _EMPTY_FEATURE_METADATA)
@@ -763,6 +814,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
             if incident:
                 all_incidents.append(incident)
+            else:
+                unparsed_count += 1
+                self._last_feed_incomplete = True
 
         # CRITICAL: Check containment for ALL incidents BEFORE radius filtering
         # This is required because a polygon's centroid may be far away but the
@@ -831,6 +885,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             location_available=True,
             current_latitude=latitude,
             current_longitude=longitude,
+            feed_incomplete=unparsed_count > 0 or self._last_feed_incomplete,
+            alert_unclassified=any(
+                not incident.alert_level
+                for incident in [*nearby_incidents, *containment_data["containing_incidents"]]
+            ),
             containing_incidents=containment_data["containing_incidents"],
             inside_polygon=containment_data["inside_polygon"],
             inside_emergency_warning=containment_data["inside_emergency_warning"],
@@ -1477,6 +1536,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             "status": incident.status,
             "source": incident.source,
             "updated": incident.updated.isoformat() if incident.updated else None,
+            "warning_url": incident.warning_url,
         }
 
     def _fire_entered_polygon_event(

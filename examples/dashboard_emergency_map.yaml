@@ -51,28 +51,77 @@ views:
         default_zoom: 10
         aspect_ratio: 16:9
 
-      # Alert Status tiles
+      # Alert status appears before tiles. Active alerts hide tiles.
       - type: vertical-stack
         cards:
           - type: markdown
-            content: "## Alert Status"
-          - type: horizontal-stack
-            cards:
-              - type: tile
-                entity: binary_sensor.abc_emergency_your_zone_emergency_warning
-                name: Emergency
-                icon: mdi:alert-octagon
-                color: red
-              - type: tile
-                entity: binary_sensor.abc_emergency_your_zone_watch_and_act
-                name: Watch & Act
-                icon: mdi:alert
-                color: orange
-              - type: tile
-                entity: binary_sensor.abc_emergency_your_zone_advice
-                name: Advice
-                icon: mdi:information
-                color: amber
+            content: |
+              {% set sensor = 'sensor.abc_emergency_your_zone_nearest_incident' %}
+              {% set incidents = state_attr('sensor.abc_emergency_your_zone_total_incidents', 'incidents') or [] %}
+              {% set extreme = incidents | selectattr('hazard_severity', 'eq', 'extreme') | list %}
+              {% set untiered_extreme = extreme | rejectattr('official_warning_tier') | list | count > 0
+                 or extreme | selectattr('official_warning_tier') | list | count == 0 %}
+              {% set ns = namespace(unavailable=false) %}
+              {% for entity in ['binary_sensor.abc_emergency_your_zone_active_alert',
+                                'binary_sensor.abc_emergency_your_zone_emergency_warning',
+                                'binary_sensor.abc_emergency_your_zone_watch_and_act',
+                                'binary_sensor.abc_emergency_your_zone_advice'] %}
+              {% if states(entity) in ['unavailable', 'unknown'] %}{% set ns.unavailable = true %}{% endif %}
+              {% endfor %}
+              {# The hazard sensor reads 'unknown' when quiet; only unavailable means failure. #}
+              {% if is_state('sensor.abc_emergency_your_zone_highest_hazard_severity', 'unavailable') %}{% set ns.unavailable = true %}{% endif %}
+              {% set status_unavailable = ns.unavailable %}
+              {% if is_state('binary_sensor.abc_emergency_your_zone_emergency_warning', 'on') %}
+              ## EMERGENCY WARNING
+              **Immediate action required!**
+              {% elif is_state('binary_sensor.abc_emergency_your_zone_active_alert', 'on')
+                 and is_state('sensor.abc_emergency_your_zone_highest_hazard_severity', 'extreme')
+                 and untiered_extreme %}
+              ## URGENT: EXTREME HAZARD
+              **An extreme hazard is active, but no official warning level has been confirmed.
+              Check the source instructions now. Follow official warnings and the issuing authority’s instructions.**
+              {% elif is_state('binary_sensor.abc_emergency_your_zone_watch_and_act', 'on') %}
+              ## WATCH AND ACT
+              **Conditions are changing. Take action now; follow the issuing authority’s instructions.**
+              {% elif is_state('binary_sensor.abc_emergency_your_zone_advice', 'on') %}
+              ## ADVICE
+              **An incident has started. Stay informed.**
+              {% elif is_state('binary_sensor.abc_emergency_your_zone_active_alert', 'on') %}
+              ## ACTIVE INCIDENT
+              **No official warning level has been confirmed. Check the source instructions.**
+              {% elif status_unavailable %}
+              ## STATUS UNAVAILABLE
+              **Alert status is unavailable. Check the source instructions and official sources now.**
+              {% else %}
+              ## NO ACTIVE ALERTS
+              No active alerts in your monitored area. Keep monitoring official sources.
+              {% endif %}
+              {% if states(sensor) not in ['unknown', 'unavailable'] %}
+              **Nearest:** {{ state_attr(sensor, 'headline') }} - {{ states(sensor) }} km {{ state_attr(sensor, 'direction') }}
+              {% endif %}
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: binary_sensor.abc_emergency_your_zone_active_alert
+                state: "off"
+            card:
+              type: horizontal-stack
+              cards:
+                - type: tile
+                  entity: binary_sensor.abc_emergency_your_zone_emergency_warning
+                  name: Emergency
+                  icon: mdi:alert-octagon
+                  color: red
+                - type: tile
+                  entity: binary_sensor.abc_emergency_your_zone_watch_and_act
+                  name: Watch & Act
+                  icon: mdi:alert
+                  color: orange
+                - type: tile
+                  entity: binary_sensor.abc_emergency_your_zone_advice
+                  name: Advice
+                  icon: mdi:information
+                  color: amber
 
       # Incident counts
       - type: entities

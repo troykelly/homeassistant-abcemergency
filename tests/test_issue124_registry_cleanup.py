@@ -77,8 +77,8 @@ def _geo_registry_ids(hass: HomeAssistant) -> set[str]:
     }
 
 
-async def test_cleared_incident_leaves_no_registry_orphan(hass: HomeAssistant) -> None:
-    """A cleared incident must not keep a registry entry (issue #124)."""
+async def test_omitted_live_incident_keeps_registry_row(hass: HomeAssistant) -> None:
+    """An incident omitted from a successful partial snapshot stays registered."""
     entry = _entry()
     entry.add_to_hass(hass)
 
@@ -94,11 +94,11 @@ async def test_cleared_incident_leaves_no_registry_orphan(hass: HomeAssistant) -
         assert any(uid.endswith("AUREMER-1") for uid in live_before)
         assert any(uid.endswith("AUREMER-2") for uid in live_before)
 
-        # AUREMER-2 clears from the feed; a normal poll runs.
+        # The successful snapshot omits AUREMER-2; the API gives no completeness guarantee.
         client.async_get_emergencies_by_state = AsyncMock(return_value=_feed(["AUREMER-1"]))
         coordinator = hass.data[DOMAIN][entry.entry_id]
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
-    orphans = {uid for uid in _geo_registry_ids(hass) if uid.endswith("AUREMER-2")}
-    assert orphans == set(), f"cleared incident left registry entry: {orphans}"
+    retained = {uid for uid in _geo_registry_ids(hass) if uid.endswith("AUREMER-2")}
+    assert retained, "a successful partial snapshot must not delete an omitted live ID"

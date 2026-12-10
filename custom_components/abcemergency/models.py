@@ -197,8 +197,6 @@ class CoordinatorData:
     last_successful_feed_check: datetime | None = None
     alert_unclassified: bool = False
     feed_incomplete: bool = False
-    # True only when this refresh confirms a complete response with records.
-    registry_sweep_safe: bool = False
 
     @property
     def feed_complete(self) -> bool:

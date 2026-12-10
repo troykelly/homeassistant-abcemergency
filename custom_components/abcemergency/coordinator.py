@@ -487,18 +487,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             data = await self._update_person_mode()
         else:
             raise UpdateFailed(f"Unknown instance type: {self._instance_type}")
-        # A refresh confirms a complete feed only when it processed a fresh,
-        # successful response with incidents in scope (issue #124). Cached or
-        # failed refreshes never confirm completeness.
-        confirmed = (
-            data.feed_complete
-            and self._last_successful_feed_check is not None
-            and bool(data.incidents)
-        )
         data = replace(
             data,
             last_successful_feed_check=self._last_successful_feed_check,
-            registry_sweep_safe=confirmed,
         )
 
         # Detect new incidents and fire events
@@ -566,7 +557,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             feed_incomplete=data.feed_incomplete or self._last_feed_incomplete,
         )
         self._last_successful_feed_check = datetime.now(UTC)
-        return replace(data, registry_sweep_safe=True)
+        return data
 
     async def _fetch_states_filtered(
         self, states: list[str]
@@ -639,7 +630,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
         data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
         self._last_successful_feed_check = datetime.now(UTC)
-        return replace(data, registry_sweep_safe=True)
+        return data
 
     async def _update_person_mode(self) -> CoordinatorData:
         """Fetch data for person mode (incidents near a person's location)."""
@@ -667,7 +658,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     # Never carry a stale winner for an unknown location.
                     notification_incident=None,
                     # This refresh fetched nothing: it confirms no feed (#124).
-                    registry_sweep_safe=False,
                 )
             return CoordinatorData(
                 instance_type=INSTANCE_TYPE_PERSON,
@@ -703,7 +693,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
         data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
         self._last_successful_feed_check = datetime.now(UTC)
-        return replace(data, registry_sweep_safe=True)
+        return data
 
     def _process_state_emergencies(
         self,

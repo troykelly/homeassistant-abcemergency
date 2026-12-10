@@ -157,15 +157,15 @@ async def test_state_filtered_empty_feed_preserves_orphan(hass: HomeAssistant) -
     assert orphan.unique_id in _geo_unique_ids(hass)
 
 
-async def test_later_complete_feed_removes_only_stale_entry(hass: HomeAssistant) -> None:
-    """After a confirmed full feed, only the stale managed row is removed."""
+async def test_successful_nonempty_feed_preserves_omitted_live_id(hass: HomeAssistant) -> None:
+    """A successful nonempty snapshot cannot prove an omitted ID is cleared."""
     entry = _entry()
     entry.add_to_hass(hass)
-    orphan = _seed(hass, entry, STALE)
+    omitted_live = _seed(hass, entry, STALE)
 
     await _setup_with(hass, entry, feed=_feed([LIVE]))
 
-    assert orphan.unique_id not in _geo_unique_ids(hass)
+    assert omitted_live.unique_id in _geo_unique_ids(hass)
     assert _uid(entry, LIVE) in _geo_unique_ids(hass)
 
 

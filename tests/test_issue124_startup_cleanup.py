@@ -102,10 +102,10 @@ async def _setup(hass: HomeAssistant, entry: MockConfigEntry, feed: list[str]) -
         await hass.async_block_till_done()
 
 
-async def test_seeded_orphan_restored_before_setup_is_removed_on_initial_update(
+async def test_seeded_orphan_restored_before_setup_is_preserved_on_initial_update(
     hass: HomeAssistant,
 ) -> None:
-    """A stale row restored before setup is removed; live incidents keep rows."""
+    """An absent ID is not proof of clearance; retain its registry row."""
     entry = _entry()
     entry.add_to_hass(hass)
     orphan = _seed_orphan(hass, entry, "AUREMER-OLD")
@@ -114,20 +114,20 @@ async def test_seeded_orphan_restored_before_setup_is_removed_on_initial_update(
     await _setup(hass, entry, ["AUREMER-1"])
 
     ids = _geo_unique_ids(hass)
-    assert orphan not in ids
+    assert orphan in ids
     assert any(uid.endswith("AUREMER-1") for uid in ids)
 
 
-async def test_restart_keeps_registry_clean_across_repeated_cycles(
+async def test_restart_preserves_registry_rows_across_repeated_cycles(
     hass: HomeAssistant,
 ) -> None:
-    """Each restart prunes a freshly seeded stale row; repeated cycles stay clean."""
+    """Each restart retains seeded absent IDs because feeds may be partial."""
     entry = _entry()
     entry.add_to_hass(hass)
     for cycle in range(3):
         orphan = _seed_orphan(hass, entry, f"AUREMER-OLD-{cycle}")
         await _setup(hass, entry, ["AUREMER-1"])
-        assert orphan not in _geo_unique_ids(hass), f"cycle {cycle} kept orphan"
+        assert orphan in _geo_unique_ids(hass), f"cycle {cycle} deleted absent ID"
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
 

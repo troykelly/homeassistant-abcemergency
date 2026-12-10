@@ -13,7 +13,7 @@ from typing import Any, ClassVar
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
+from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, callback
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -1075,7 +1075,13 @@ class TestIntegrationFarCentroidContainingTransitionsIssue127:
             for state in hass.states.async_all("geo_location")
             if self.INCIDENT_ID.lower().replace("-", "_") in state.entity_id
         ]
-        assert geo_ids == []
+        # The feed has no authoritative tombstone, so retain an unavailable marker.
+        assert len(geo_ids) == 1
+        geo_state = hass.states.get(geo_ids[0])
+        assert geo_state is not None
+        assert geo_state.state == STATE_UNAVAILABLE
+        assert geo_state.attributes.get("alert_level") is None
+        assert "geojson" not in geo_state.attributes
 
     async def test_zone_far_centroid_containing_transitions(
         self,

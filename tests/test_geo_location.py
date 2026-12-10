@@ -596,12 +596,12 @@ class TestABCEmergencyGeolocationEvent:
         assert event.name == "Updated Bushfire Headline"
         event.async_write_ha_state.assert_called_once()
 
-    def test_handle_coordinator_update_not_found(
+    def test_handle_coordinator_update_not_found_marks_unavailable(
         self,
         mock_coordinator: MagicMock,
         mock_incident_bushfire: EmergencyIncident,
     ) -> None:
-        """Test handling coordinator update when incident is no longer present."""
+        """Mark an omitted incident unavailable without deleting its entity."""
         event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
         event.async_write_ha_state = MagicMock()
 
@@ -610,8 +610,13 @@ class TestABCEmergencyGeolocationEvent:
 
         event._handle_coordinator_update()
 
-        # Should not write state since incident is gone
-        event.async_write_ha_state.assert_not_called()
+        # Preserve the entity but clear its active state and warning attributes.
+        event.async_write_ha_state.assert_called_once_with()
+        assert event.available is False
+        assert event.latitude is None
+        assert event.longitude is None
+        assert event.distance is None
+        assert event.extra_state_attributes == {}
 
 
 class TestABCEmergencyGeoLocationManager:
@@ -678,13 +683,13 @@ class TestABCEmergencyGeoLocationManager:
         manager.async_update()
         assert add_entities.call_count == 1
 
-    def test_async_update_removes_old_entities(
+    def test_async_update_retains_entities_omitted_from_snapshot(
         self,
         hass: HomeAssistant,
         mock_coordinator: MagicMock,
         mock_incident_bushfire: EmergencyIncident,
     ) -> None:
-        """Test that async_update removes entities for removed incidents."""
+        """Test that snapshot omission does not remove an incident entity."""
         add_entities = MagicMock()
         mock_coordinator.data = CoordinatorData(
             incidents=[mock_incident_bushfire],
@@ -698,6 +703,7 @@ class TestABCEmergencyGeoLocationManager:
         # Get the entity that was added
         entity = manager._entities[mock_incident_bushfire.id]
         entity.async_remove = AsyncMock()
+        entity.async_write_ha_state = MagicMock()
 
         # Update coordinator to have no incidents
         mock_coordinator.data = CoordinatorData(
@@ -707,9 +713,25 @@ class TestABCEmergencyGeoLocationManager:
         )
 
         manager.async_update()
+        entity._handle_coordinator_update()
 
-        # Entity should be removed
-        assert mock_incident_bushfire.id not in manager._entities
+        # ABC does not guarantee that a successful snapshot includes all live IDs.
+        assert mock_incident_bushfire.id in manager._entities
+        assert entity.available is False
+        assert entity.latitude is None
+        assert entity.longitude is None
+        assert entity.distance is None
+        assert entity.extra_state_attributes == {}
+        entity.async_write_ha_state.assert_called_once_with()
+
+        # A later snapshot can restore the marker without changing its identity.
+        mock_coordinator.data = CoordinatorData(
+            incidents=[mock_incident_bushfire], total_count=1, nearby_count=1
+        )
+        manager.async_update()
+        entity._handle_coordinator_update()
+        assert entity.available is True
+        assert entity._incident is mock_incident_bushfire
 
     def test_async_update_handles_none_data(
         self,
@@ -1125,7 +1147,7 @@ class TestManagerIndexesIncidentsOncePerRefresh:
             entities = list(manager._entities.values())
             assert len(entities) == 500
 
-            # Refresh: change headlines of 10 retained markers, remove 5, add 3.
+            # Refresh: change headlines of 10 markers, omit 5, and add 3.
             changed = [
                 _synthetic_incident(i, headline=f"Renamed {i}") if i < 10 else base[i]
                 for i in range(500)
@@ -1143,20 +1165,17 @@ class TestManagerIndexesIncidentsOncePerRefresh:
                 for entity in entities:
                     entity._handle_coordinator_update()
 
-            # The feed must be walked (indexed) a bounded number of times per
-            # refresh -- once for the manager and at most once shared for all
-            # markers -- independent of the number of markers (500 here).
-            # A per-marker scan would call this helper 500+ times.
+            # The feed must be indexed once per refresh, regardless of retained markers.
             assert spy.call_count <= 2, spy.call_count
 
         # Updated attributes applied to retained markers; behaviour unchanged.
         renamed = manager._entities[_synthetic_incident(0).id]
         assert renamed.name == "Renamed 0"
         assert renamed._incident.headline == "Renamed 0"
-        # Removed markers are gone from the registry; added markers exist.
-        assert _synthetic_incident(495).id not in manager._entities
+        # Omitted markers remain registered, and added markers exist.
+        assert _synthetic_incident(495).id in manager._entities
         assert _synthetic_incident(502).id in manager._entities
-        assert len(manager._entities) == 498
+        assert len(manager._entities) == 503
 
 
 class TestPersonModeMarkerAvailabilityDuringGpsLoss:

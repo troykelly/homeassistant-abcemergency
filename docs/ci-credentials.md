@@ -20,25 +20,25 @@ One person can hold both roles. The two steps below stay separate.
 1. The issuer creates a new dedicated, rate-limited LLAP key for this repository's CI only.
 2. The issuer passes the key to the administrator through an approved secret channel. Do not use chat, issues or logs.
 3. The administrator replaces the `LLAP_API_TOKEN` Actions secret. Paste the value directly into the GitHub secret form.
-4. Verify (see below).
-5. After verification passes, the issuer revokes the old key at LLAP.
+4. Verify with a fresh event (see Verification below). The change time T is the moment of step 3.
+5. After verification passes and the drain rule has passed, the issuer revokes the old key at LLAP.
 
 If verification fails, keep the old key valid until you find the cause. Then follow the rollback steps below.
 
-## In-flight jobs before revocation
+## Runs that can keep a key (drain rule)
 
-GitHub reads a secret when a job starts. A job that started before the replacement can hold the old key until it ends. Neither `issue-triage.yml` nor `pr-review.yml` sets `timeout-minutes` or `concurrency`, so a job can run up to the GitHub default of 360 minutes. In `pr-review.yml`, the `wait-for-ci` job waits up to 10 minutes. Then the `AI Code Review` job starts and reads the secret.
+GitHub reads a repository secret when a workflow run is queued, not when a job starts ([GitHub docs: Secrets reference](https://docs.github.com/en/actions/reference/security/secrets)). A run that was queued before a secret change can keep the old value, even if its job has not started yet. In `pr-review.yml` the `AI Code Review` job waits for `wait-for-ci` (up to 10 minutes), so a run can hold a key for a long time before it uses it. Neither `issue-triage.yml` nor `pr-review.yml` sets `timeout-minutes` or `concurrency`, so a job can run up to the GitHub default of 360 minutes.
 
-Before step 5 (revocation), the administrator does this:
+Use this one rule before you revoke **either** key: the old key after a rotation, or the failed replacement key after a rollback.
 
-1. Open Actions and filter for the `AI Code Review` and `Issue Triage` workflows. Check the `in progress` and `queued` runs.
-2. Let each `in progress` run finish. Do not cancel it. A run that is cancelled loses its result and can leave a PR or issue without its review or labels.
-3. A `queued` job reads the secret when it starts. After the replacement it gets the new key. It does not need the old key. A queued job that starts before the replacement is an in-flight job: let it finish.
-4. If a run is stuck, re-run it after verification passes. A re-run reads the new secret. Cancel a stuck run only when the issuer accepts that the result is lost.
-5. Wait until no run of these two workflows is `in progress` and each remaining `queued` run was created after the replacement.
-6. Only then does the issuer revoke the old key.
+1. Name the change time T: the moment when the administrator finished saving the secret change. If you are not sure when it was, use the latest time it could have been. Add a margin, not subtract one.
+2. Open Actions. Filter for the `Issue Triage` and `AI Code Review` workflows. List every run in the status `queued`, `waiting`, `pending` or `in progress`.
+3. Any run that was created before T, or that you cannot place with certainty, can hold the key you want to revoke. Count queued runs that have not started. Count in-flight runs.
+4. Let each of these runs finish. Do not cancel it. A cancelled run loses its result and can leave a PR or issue without its review or labels.
+5. Revoke only when no such run remains. A run that was created after T read the current secret and does not block revocation.
+6. If a run is stuck, do not rely on a re-run. A re-run keeps the original commit SHA and ref ([GitHub docs: Re-running workflows](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)). These docs do not say which secret value a re-run reads, so this runbook makes no assumption. Cancel a stuck run only when the issuer accepts that its result is lost. Then use a fresh event (see Verification).
 
-Do not revoke the old key while an in-flight job can still use it. It would fail that job with an authentication error.
+Do not revoke a key while a run that can hold it exists. It would fail that run with an authentication error.
 
 ## Rollback
 
@@ -46,16 +46,18 @@ Use rollback when verification fails and the replacement key is the cause (for e
 
 1. Do not revoke the old key. It must stay valid until verification passes. Keep it in approved custody (the issuer's approved secret store). Do not copy it to chat, issues, logs or files.
 2. The issuer passes the old key to the administrator through the approved secret channel. If the old key was already revoked, the issuer issues a new dedicated key instead and starts safe rotation again.
-3. The administrator restores the prior key: replace the `LLAP_API_TOKEN` Actions secret with it. Paste the value directly into the GitHub secret form.
-4. Verify recovery with the Verification steps above. Both jobs must pass and the expected labels must be applied.
-5. Re-run any `AI Code Review` or `Issue Triage` run that failed because of the failed replacement key.
-6. The issuer revokes the failed replacement key at LLAP. Find the cause before the next rotation.
+3. The administrator restores the prior key: replace the `LLAP_API_TOKEN` Actions secret with it. Paste the value directly into the GitHub secret form. This is a new change time T.
+4. Verify recovery with a fresh event (see Verification below). Both jobs must pass and the expected labels must be applied.
+5. Do not re-run a run that failed because of the failed key. Its secret semantics are not proven. Create a fresh event for each affected issue or PR instead: for a PR, push a new commit to its branch. Do this only when the result is still needed.
+6. Apply the drain rule above to the failed replacement key. Runs queued before the new T can hold it. Then the issuer revokes that key at LLAP. Find the cause before the next rotation.
 
 If recovery verification also fails, stop. Keep both keys valid and escalate to the issuer to find the cause. Do not change the workflows.
 
 Rotate on a suspected leak, on a change of role holder, and on the schedule that the issuer sets.
 
 ## Verification
+
+Use a fresh controlled event, created after the secret change. Do not re-run an older run: it keeps its original SHA and ref, and its secret value is not proven.
 
 1. Open a benign test issue. Say in its body that it is a credential test.
 2. Open the Actions run of the `Issue Triage` workflow for that issue.

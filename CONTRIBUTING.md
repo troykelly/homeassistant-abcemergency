@@ -66,7 +66,7 @@ python -m pip install pip==25.3 pip-tools==7.5.3
 CUSTOM_COMPILE_COMMAND='pip-compile --index-url https://pypi.org/simple --generate-hashes --allow-unsafe --resolver=backtracking --output-file requirements_test.lock requirements_test.txt' pip-compile --index-url https://pypi.org/simple --generate-hashes --allow-unsafe --resolver=backtracking --output-file requirements_test.lock requirements_test.txt
 
 # Rebuild the experimental Python 3.14 lane only when that lane changes
-CUSTOM_COMPILE_COMMAND='pip-compile --upgrade --index-url https://pypi.org/simple --generate-hashes --allow-unsafe --resolver=backtracking --output-file requirements_test-3.14.lock requirements_test-3.14.txt' pip-compile --upgrade --index-url https://pypi.org/simple --generate-hashes --allow-unsafe --resolver=backtracking --output-file requirements_test-3.14.lock requirements_test-3.14.txt
+uv pip compile --python-version 3.14.2 --python-platform linux --generate-hashes requirements_test-3.14.txt -o requirements_test-3.14.lock
 
 # Verify installation and all quality gates before merging dependency changes.
 ```

@@ -61,7 +61,7 @@ async def _attach(
     trigger_cls = triggers[trigger_key]
     instance = trigger_cls(hass, TriggerConfig(key=trigger_key, options=options))
     run_action = MagicMock()
-    remove = await instance.async_attach_runner(run_action)
+    remove = await instance.async_attach_runner(run_action, None)
     return run_action, remove
 
 
@@ -209,11 +209,14 @@ def _snapshot(
     return data  # type: ignore[return-value]
 
 
-async def _checker(hass: HomeAssistant, options: dict[str, object]) -> Callable[[], bool]:
-    """Create the currently-covered checker for the given options."""
+async def _checker(hass: HomeAssistant, options: dict[str, object]) -> Callable[..., bool | None]:
+    """Create the currently-covered checker through the Core's native condition API."""
     conditions = await condition_module.async_get_conditions(hass)
     cond = conditions["currently_covered"](hass, ConditionConfig(options=options))
-    return await cond.async_get_checker()  # type: ignore[no-any-return]
+    if hasattr(cond, "async_check"):  # Core 2026.10: the condition is its own checker.
+        await cond.async_setup()
+        return cond.async_check
+    return await cond.async_get_checker()  # type: ignore[attr-defined,no-any-return,unused-ignore]
 
 
 class TestCurrentlyCoveredCondition:
@@ -224,6 +227,16 @@ class TestCurrentlyCoveredCondition:
             "entry-a": _coordinator(_snapshot([_incident("inc-1")])),
         }
         checker = await _checker(hass, {"config_entry_id": "entry-a"})
+        assert checker(variables=None) is True
+
+    async def test_get_checker_returns_working_checker(self, hass: HomeAssistant) -> None:
+        """The pre-2026.10 checker entry point stays usable on every Core."""
+        hass.data[DOMAIN] = {"entry-a": _coordinator(_snapshot([_incident("inc-1")]))}
+        conditions = await condition_module.async_get_conditions(hass)
+        cond = conditions["currently_covered"](
+            hass, ConditionConfig(options={"config_entry_id": "entry-a"})
+        )
+        checker = await cond.async_get_checker()  # type: ignore[attr-defined,unused-ignore]
         assert checker(variables=None) is True
 
     async def test_false_when_no_warning_covers_location(self, hass: HomeAssistant) -> None:

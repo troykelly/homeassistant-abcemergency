@@ -10,7 +10,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-import voluptuous as vol
+try:  # Core 2026.9+ validates with probatio; older Core keeps voluptuous.
+    import probatio as vol  # type: ignore[import-not-found,unused-ignore]
+except ImportError:  # pragma: no cover - exercised only on Core without probatio
+    import voluptuous as vol  # type: ignore[no-redef,unused-ignore]
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,

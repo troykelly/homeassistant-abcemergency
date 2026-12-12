@@ -924,3 +924,30 @@ class TestReconfigurePreservesEntityIdentity:
 
         # Identity frozen at the pre-upgrade title survives the rename.
         assert hass.states.get(total_entity_id) is not None
+
+
+class TestCoreSchemaBackend:
+    """The schema library must be the one Core's data entry flow uses (PR #243)."""
+
+    def test_follows_core_flow_module_not_installed_packages(self) -> None:
+        """Core on voluptuous with probatio installed must select voluptuous."""
+        from types import ModuleType
+
+        import voluptuous
+        from homeassistant import data_entry_flow
+
+        from custom_components.abcemergency import config_flow
+
+        expected = getattr(data_entry_flow, "probatio", None) or data_entry_flow.vol
+        assert config_flow.vol is expected
+        assert config_flow._core_schema_backend(data_entry_flow) is expected
+
+        old_core = ModuleType("old_core")
+        old_core.vol = voluptuous  # type: ignore[attr-defined]
+        assert config_flow._core_schema_backend(old_core) is voluptuous
+
+        new_core = ModuleType("new_core")
+        marker = ModuleType("probatio")
+        new_core.probatio = marker  # type: ignore[attr-defined]
+        new_core.vol = voluptuous  # type: ignore[attr-defined]
+        assert config_flow._core_schema_backend(new_core) is marker

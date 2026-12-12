@@ -675,6 +675,19 @@ def _render_dashboard_status(
     )
 
 
+_TILE_CONDITIONS = [
+    *(
+        {"condition": "state", "entity": f"binary_sensor.{_TH}_{name}", "state": "off"}
+        for name in ("active_alert", "emergency_warning", "watch_and_act", "advice")
+    ),
+    {
+        "condition": "state",
+        "entity": f"sensor.{_TH}_highest_hazard_severity",
+        "state_not": "unavailable",
+    },
+]
+
+
 def test_alert_tiles_are_hidden_until_alert_status_is_safe_to_show() -> None:
     """Render alert text before tiles and hide tiles while any alert is active."""
     card = yaml.safe_load(_CARD.read_text())
@@ -687,13 +700,7 @@ def test_alert_tiles_are_hidden_until_alert_status_is_safe_to_show() -> None:
         index for index, item in enumerate(card["cards"]) if item["type"] == "conditional"
     )
     assert card_status_index < card_tiles_index
-    assert card["cards"][card_tiles_index]["conditions"] == [
-        {
-            "condition": "state",
-            "entity": f"binary_sensor.{_TH}_active_alert",
-            "state": "off",
-        }
-    ]
+    assert card["cards"][card_tiles_index]["conditions"] == _TILE_CONDITIONS
 
     overview = next(view for view in dashboard["views"] if view.get("path") == "overview")
     dashboard_cards = overview["cards"]
@@ -707,13 +714,61 @@ def test_alert_tiles_are_hidden_until_alert_status_is_safe_to_show() -> None:
     )
     assert status_index < tiles_index
     assert status_cards[tiles_index]["type"] == "conditional"
-    assert status_cards[tiles_index]["conditions"] == [
-        {
-            "condition": "state",
-            "entity": f"binary_sensor.{_TH}_active_alert",
-            "state": "off",
-        }
-    ]
+    assert status_cards[tiles_index]["conditions"] == _TILE_CONDITIONS
+
+
+def _tile_conditions(path: Path) -> list[dict[str, str]]:
+    """Return the conditions of the conditional tile row in an example file."""
+    data = yaml.safe_load(path.read_text())
+    if path == _DASHBOARD:
+        overview = next(view for view in data["views"] if view.get("path") == "overview")
+        stack = next(card for card in overview["cards"] if card["type"] == "vertical-stack")
+        cards = stack["cards"]
+    else:
+        cards = data["cards"]
+    conditional = next(card for card in cards if card["type"] == "conditional")
+    return list(conditional["conditions"])
+
+
+def _tiles_visible(path: Path, states: dict[str, str]) -> bool:
+    """Evaluate state/state_not conditions with Home Assistant AND semantics."""
+    for cond in _tile_conditions(path):
+        current = states.get(cond["entity"], "unavailable")
+        if "state" in cond and current != cond["state"]:
+            return False
+        if "state_not" in cond and current == cond["state_not"]:
+            return False
+    return True
+
+
+_TILE_FILES = (_CARD, _DASHBOARD)
+_TH_HAZARD = f"sensor.{_TH}_highest_hazard_severity"
+
+
+def test_tiles_show_for_quiet_including_hazard_unknown() -> None:
+    """Quiet keeps the Safe tiles, also when the hazard sensor reads unknown."""
+    for path in _TILE_FILES:
+        assert _tiles_visible(path, _TH_QUIET)
+        assert _tiles_visible(path, {**_TH_QUIET, _TH_HAZARD: "unknown"})
+
+
+def test_tiles_hidden_for_untiered_extreme_and_active_alerts() -> None:
+    """Untiered extreme and any active tier keep the row hidden."""
+    for path in _TILE_FILES:
+        assert not _tiles_visible(path, _TH_UNTIERED)
+        for tier in ("emergency_warning", "watch_and_act", "advice"):
+            assert not _tiles_visible(path, {**_TH_QUIET, f"binary_sensor.{_TH}_{tier}": "on"})
+
+
+def test_tiles_hidden_when_hazard_unavailable_or_a_tier_is_not_known() -> None:
+    """Partial availability failures hide Safe tiles, as the status text does."""
+    for path in _TILE_FILES:
+        assert not _tiles_visible(path, {**_TH_QUIET, _TH_HAZARD: "unavailable"})
+        for tier in ("active_alert", "emergency_warning", "watch_and_act", "advice"):
+            for bad in ("unavailable", "unknown"):
+                states = {**_TH_QUIET, f"binary_sensor.{_TH}_{tier}": bad}
+                assert not _tiles_visible(path, states), (path.name, tier, bad)
+                assert "STATUS UNAVAILABLE" in _render_alert_status_card(states, [])
 
 
 def test_dashboard_status_rendering_matches_card_alert_precedence() -> None:

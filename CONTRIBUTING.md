@@ -27,6 +27,7 @@ We use GitHub issue templates to help you provide the right information. Choose 
 - Fix typos or unclear instructions
 - Add examples
 - Improve troubleshooting guides
+- Maintain the [CI AI credential runbook](docs/ci-credentials.md) (role ownership and rotation)
 
 ### Code Contributions
 

@@ -67,6 +67,18 @@ cards:
       - condition: state
         entity: binary_sensor.abc_emergency_your_zone_active_alert
         state: "off"
+      - condition: state
+        entity: binary_sensor.abc_emergency_your_zone_emergency_warning
+        state: "off"
+      - condition: state
+        entity: binary_sensor.abc_emergency_your_zone_watch_and_act
+        state: "off"
+      - condition: state
+        entity: binary_sensor.abc_emergency_your_zone_advice
+        state: "off"
+      - condition: state
+        entity: sensor.abc_emergency_your_zone_highest_hazard_severity
+        state_not: unavailable
     card:
       type: horizontal-stack
       cards:

@@ -203,6 +203,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
         self._seen_incidents: dict[str, str] = {}
+        self._persisted_seen_incidents: dict[str, str] = {}
+        self._history_removed: bool = False
         self._first_refresh: bool = True
 
         # Last time an ABC response was fetched and processed successfully (UTC).
@@ -390,12 +392,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         data = await self._store.async_load()
         if data is None:
+            self._persisted_seen_incidents = {}
+            self._history_removed = False
             return
 
         # Handle v2 format: dict with timestamps
         if "seen_incidents" in data and isinstance(data["seen_incidents"], dict):
             self._seen_incidents = dict(data["seen_incidents"])
-            self._cleanup_old_incidents()
+            self._persisted_seen_incidents = dict(self._seen_incidents)
+            self._history_removed = False
+            if self._cleanup_old_incidents():
+                await self._save_seen_incidents()
             self._first_refresh = False
             _LOGGER.debug(
                 "Loaded %d previously seen incident IDs from storage (v2 format)",
@@ -407,6 +414,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if "seen_ids" in data and isinstance(data["seen_ids"], list):
             now = datetime.now(UTC).isoformat()
             self._seen_incidents = dict.fromkeys(data["seen_ids"], now)
+            self._persisted_seen_incidents = {}
+            self._history_removed = False
             self._first_refresh = False
             _LOGGER.debug(
                 "Loaded %d previously seen incident IDs from storage (migrated from v1)",
@@ -415,7 +424,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             # Save in v2 format to complete migration
             await self._save_seen_incidents()
 
-    def _cleanup_old_incidents(self) -> None:
+    def _cleanup_old_incidents(self) -> bool:
         """Remove incidents not seen in the retention period.
 
         Cleans up the _seen_incidents dict by removing entries with
@@ -446,13 +455,22 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         if to_remove:
             _LOGGER.debug("Cleaned up %d old incident IDs", len(to_remove))
+        return bool(to_remove)
 
     async def _save_seen_incidents(self) -> None:
-        """Save seen incident IDs to storage in v2 format."""
-        await self._store.async_save({"seen_incidents": self._seen_incidents})
+        """Save seen incident IDs to storage in v2 format when they change."""
+        if self._history_removed:
+            return
+        if self._seen_incidents == self._persisted_seen_incidents:
+            return
+        snapshot = dict(self._seen_incidents)
+        await self._store.async_save({"seen_incidents": snapshot})
+        self._persisted_seen_incidents = snapshot
 
     async def async_remove_storage(self) -> None:
         """Remove storage file when config entry is removed."""
+        # Stop later updates from recreating history for this removed entry.
+        self._history_removed = True
         await self._store.async_remove()
 
     @staticmethod
@@ -506,6 +524,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Args:
             data: The processed coordinator data.
         """
+        # GPS loss carries a stale snapshot for display, but is not a fresh sighting.
+        if self._instance_type == INSTANCE_TYPE_PERSON and not data.location_available:
+            history_before_cleanup = dict(self._seen_incidents)
+            self._cleanup_old_incidents()
+            if self._seen_incidents != history_before_cleanup:
+                await self._save_seen_incidents()
+            return
+
         # Get current incident IDs
         current_ids = {incident.id for incident in data.incidents}
 
@@ -519,12 +545,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Merge current IDs into history: refresh last-seen timestamps for
         # current incidents and keep absent ones until retention expires.
         now = datetime.now(UTC).isoformat()
+        previous_history = dict(self._seen_incidents)
         self._seen_incidents.update(dict.fromkeys(current_ids, now))
-        self._cleanup_old_incidents()
+        history_changed = self._cleanup_old_incidents()
         self._first_refresh = False
 
-        # Persist to storage
-        await self._save_seen_incidents()
+        # Persist only when sightings or retention change the history.
+        if self._seen_incidents != previous_history or history_changed:
+            await self._save_seen_incidents()
 
     async def _update_state_mode(self) -> CoordinatorData:
         """Fetch data for state mode (all incidents in a state)."""

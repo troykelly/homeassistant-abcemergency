@@ -96,7 +96,6 @@ jobs:
       contents: read
       pull-requests: write
       issues: write
-      id-token: write
       actions: read
     steps:
       - name: Checkout
@@ -105,13 +104,20 @@ jobs:
           fetch-depth: 0
 
       - name: Review with Claude
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@a052a3efa871868d76f33efdaf97d0a367b6798d # v1
+        env:
+          # Every model call goes through LLAP, never directly to the vendor (#236).
+          ANTHROPIC_BASE_URL: https://llap.sy1.ovh.aperim.net
+          ANTHROPIC_API_KEY: ${{ secrets.LLAP_API_TOKEN }}
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+          ENABLE_PROMPT_CACHING_1H: "1"
         with:
-          # Use OAuth token if available, otherwise fall back to API key
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          timeout_minutes: 10
+          # The workflow token avoids the vendor's OIDC GitHub App token exchange.
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          # The inline comment classifier calls the vendor API directly.
+          classify_inline_comments: "false"
           claude_args: |
+            --model claude-sonnet-5-5
             --max-turns 10
             --allowedTools "Bash(gh pr:*),Bash(gh api:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
           prompt: |

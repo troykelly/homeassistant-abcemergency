@@ -5,6 +5,8 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).parents[1]
 
 
@@ -117,3 +119,52 @@ def test_declared_minimum_core_agrees_everywhere() -> None:
     assert "requirements_min_core.lock" in workflow
     assert "tests/test_min_core_acceptance.py" in workflow
     assert ".homeassistant" in workflow and "hacs.json" in workflow
+
+
+LLAP_BASE_URL = "https://llap.sy1.ovh.aperim.net"
+AI_WORKFLOWS = ("pr-review.yml", "issue-triage.yml")
+
+
+def _claude_steps(workflow_name: str) -> list[dict[str, object]]:
+    """Return every claude-code-action step in a workflow."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows" / workflow_name).read_text())
+    steps: list[dict[str, object]] = []
+    for job in workflow["jobs"].values():
+        for step in job.get("steps", []):
+            if "claude-code-action" in str(step.get("uses", "")):
+                steps.append(step)
+    return steps
+
+
+def test_ai_workflows_route_model_calls_through_llap() -> None:
+    """Keep every CI model call on LLAP and off direct vendor credentials."""
+    for name in AI_WORKFLOWS:
+        text = (ROOT / ".github/workflows" / name).read_text()
+        for marker in (
+            "grll/claude-code-action",
+            "secrets.CLAUDE_",
+            "secrets.ANTHROPIC",
+            "claude_code_oauth_token",
+            "anthropic_api_key",
+            "use_oauth",
+            "id-token: write",
+        ):
+            assert marker not in text, f"{name} contains {marker}"
+
+        steps = _claude_steps(name)
+        assert steps, f"{name} has no claude-code-action step"
+        for step in steps:
+            uses = str(step["uses"])
+            assert uses.startswith("anthropics/claude-code-action@")
+            assert len(uses.split("@", 1)[1].split()[0]) == 40, "pin the action SHA"
+            env = step["env"]
+            assert isinstance(env, dict)
+            assert env["ANTHROPIC_BASE_URL"] == LLAP_BASE_URL
+            assert env["ANTHROPIC_API_KEY"] == "${{ secrets.LLAP_API_TOKEN }}"
+            assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
+            inputs = step["with"]
+            assert isinstance(inputs, dict)
+            # Without github_token the action exchanges an OIDC token with the vendor.
+            assert inputs["github_token"] == "${{ secrets.GITHUB_TOKEN }}"
+            # The comment classifier calls the vendor API directly.
+            assert inputs.get("classify_inline_comments") == "false"

@@ -936,6 +936,41 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             for incident in previous.containing_incidents
             if incident.id not in current_contained
         )
+        current_by_id = {incident.id: incident for incident in incidents}
+        for previous_incident in previous.containing_incidents:
+            current_incident = current_by_id.get(previous_incident.id)
+            if current_incident is None or ALERT_LEVEL_PRIORITY.get(
+                current_incident.alert_level, 0
+            ) >= ALERT_LEVEL_PRIORITY.get(previous_incident.alert_level, 0):
+                continue
+            retained = replace(
+                previous_incident,
+                distance_km=current_incident.distance_km,
+                bearing=current_incident.bearing,
+                direction=current_incident.direction,
+            )
+            current_by_id[previous_incident.id] = retained
+            containing = [
+                retained if incident.id == previous_incident.id else incident
+                for incident in containing
+            ]
+        incidents = list(current_by_id.values())
+        retained_containing_levels = [incident.alert_level for incident in containing]
+        retained_containing_official_tiers = [
+            incident.official_warning_tier
+            for incident in containing
+            if incident.official_warning_tier is not None
+        ]
+        retained_containing_highest = max(
+            retained_containing_levels,
+            key=lambda level: ALERT_LEVEL_PRIORITY.get(level, 0),
+            default="",
+        )
+        retained_official_highest = max(
+            retained_containing_official_tiers,
+            key=lambda tier: {"Advice": 1, "Watch and Act": 2, "Emergency Warning": 3}.get(tier, 0),
+            default="",
+        )
         return replace(
             current,
             incidents=incidents,
@@ -968,12 +1003,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 (
                     previous.highest_containing_alert_level,
                     current.highest_containing_alert_level,
+                    retained_containing_highest,
                 ),
                 key=lambda level: ALERT_LEVEL_PRIORITY.get(level, 0),
             ),
             highest_containing_official_warning_tier=ABCEmergencyCoordinator._higher_official_tier(
-                previous.highest_containing_official_warning_tier,
-                current.highest_containing_official_warning_tier,
+                ABCEmergencyCoordinator._higher_official_tier(
+                    previous.highest_containing_official_warning_tier,
+                    current.highest_containing_official_warning_tier,
+                ),
+                retained_official_highest or "",
             ),
         )
 

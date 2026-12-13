@@ -514,9 +514,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Detect new incidents and fire events
         await self._handle_new_incident_detection(data)
 
-        # Fire containment events for zone/person modes
-        if not data.feed_incomplete:
-            self._fire_containment_events(data)
+        # Partial feeds can confirm positive containment and escalation events,
+        # but cannot establish an exit from coverage that may be missing.
+        self._fire_containment_events(data)
 
         return data
 
@@ -772,6 +772,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             or self._last_feed_incomplete
             or len(results) < len(states)
         )
+        if not any(response is not None for _, response, _ in results) and len(results) < len(
+            states
+        ):
+            raise UpdateFailed("No state feeds returned data")
         if failures and len(failures) == len(states):
             _, first_err = failures[0]
             if isinstance(first_err, ABCEmergencyConnectionError):
@@ -1609,10 +1613,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if prev_state is None or not prev_state["was_containing"]:
                 self._fire_entered_polygon_event(incident, data, monitored_lat, monitored_lon)
 
+        # Incomplete coverage cannot prove exit. Preserve previous containment
+        # entries while still processing positive entered/inside/escalation state.
         # Detect EXITED polygons:
         # - Incident was containing and is now gone, OR
         # - Incident was containing and still exists but no longer contains (polygon shrank)
-        for incident_id, prev_state in self._previous_containment_state.items():
+        for incident_id, prev_state in (
+            () if data.feed_incomplete else self._previous_containment_state.items()
+        ):
             if not prev_state[
                 "was_containing"
             ]:  # pragma: no cover - already skipped at state update
@@ -1668,8 +1676,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 alert_text=incident.alert_text,
             )
 
+        if data.feed_incomplete:
+            for incident_id, previous_state in self._previous_containment_state.items():
+                new_containment_state.setdefault(incident_id, previous_state)
         self._previous_containment_state = new_containment_state
-        self._previously_containing_incidents = {inc.id: inc for inc in data.containing_incidents}
+        previous_incidents = dict(self._previously_containing_incidents)
+        previous_incidents.update({inc.id: inc for inc in data.containing_incidents})
+        self._previously_containing_incidents = (
+            previous_incidents
+            if data.feed_incomplete
+            else {inc.id: inc for inc in data.containing_incidents}
+        )
 
     def _build_containment_event_data(
         self,

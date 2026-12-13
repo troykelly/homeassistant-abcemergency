@@ -377,7 +377,7 @@ class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
             # infer off because missing Advice/unclassified coverage can hide a
             # higher tier. Only that same binary's positive result is decisive.
             positive = self.entity_description.is_on_fn(self.data)
-            return positive or self.entity_description.key in {"advice", "inside_advice"}
+            return bool(positive)
         return True
 
     @property

@@ -594,12 +594,12 @@ class TestContainmentBinarySensorDescriptions:
             CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS,
         )
 
-        coordinator.data = CoordinatorData(
-            feed_incomplete=True, alert_unclassified=True, highest_alert_level=AlertLevel.ADVICE
+        coordinator.data = dataclasses.replace(
+            coordinator.data, feed_incomplete=True, alert_unclassified=True, highest_alert_level=""
         )
         for desc in (*BINARY_SENSOR_DESCRIPTIONS, *CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS):
             entity = ABCEmergencyBinarySensor(coordinator, mock_config_entry_zone, desc)
-            expected = desc.key in {"advice", "inside_advice"}
+            expected = False
             assert entity.available is expected, desc.key
 
     def test_inside_emergency_warning_description(self) -> None:

@@ -6608,6 +6608,86 @@ class TestIssue247BoundedStateFetch:
 
         assert _is_active_alert(merged)
 
+    async def test_partial_binary_positive_condition_only_is_available(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Each partial safety binary is available only on its own positive."""
+        from unittest.mock import MagicMock
+
+        from custom_components.abcemergency.binary_sensor import (
+            BINARY_SENSOR_DESCRIPTIONS,
+            ABCEmergencyBinarySensor,
+        )
+        from custom_components.abcemergency.models import CoordinatorData
+
+        coordinator = MagicMock()
+        coordinator.last_update_success = True
+        coordinator.data = CoordinatorData(feed_incomplete=True, alert_unclassified=True)
+        entities = {
+            desc.key: ABCEmergencyBinarySensor(coordinator, mock_config_entry_zone, desc)
+            for desc in BINARY_SENSOR_DESCRIPTIONS
+        }
+        assert all(not entity.available for entity in entities.values())
+        coordinator.data = replace(coordinator.data, highest_alert_level=AlertLevel.ADVICE)
+        assert entities["advice"].available
+        assert not entities["emergency_warning"].available
+        assert not entities["watch_and_act"].available
+
+    async def test_successful_empty_state_response_is_not_a_timeout(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A completed empty feed is distinct from no response."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=TestIssue122OverlappingStateBoxes._response("nsw", [], [])
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        emergencies, _, complete = await coordinator._fetch_states_filtered(["nsw"])
+        assert emergencies == []
+        assert complete
+
+    async def test_mixed_connection_failure_and_state_timeout_fails_refresh(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Connection failure plus a timeout leaves no trustworthy feed."""
+        import asyncio
+
+        import custom_components.abcemergency.coordinator as coordinator_module
+
+        monkeypatch.setattr(coordinator_module, "_STATE_FETCH_TIMEOUT", 0.01)
+
+        async def mixed(state: str) -> dict:
+            if state == "nsw":
+                raise ABCEmergencyConnectionError("unavailable")
+            await asyncio.Event().wait()
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=mixed)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        with pytest.raises(UpdateFailed, match="No state feeds returned data"):
+            await coordinator._fetch_states_filtered(["nsw", "vic"])
+
     async def test_all_hung_state_requests_timeout_as_update_failed(
         self,
         hass: HomeAssistant,
@@ -6765,12 +6845,16 @@ class TestIssue247BoundedStateFetch:
             )
         }
         previous = dict(coordinator._previous_containment_state)
+        previous_incidents = dict(coordinator._previously_containing_incidents)
         data_with_location_missing = replace(first, location_available=False)
         with patch.object(coordinator, "_fire_exited_polygon_event") as exited:
             coordinator._fire_containment_events(data_with_location_missing)
             assert coordinator._previous_containment_state.keys() >= previous.keys()
 
-        with patch.object(coordinator, "_fire_exited_polygon_event") as exited:
+        with (
+            patch.object(coordinator, "_fire_exited_polygon_event") as exited,
+            patch.object(coordinator, "_fire_inside_polygon_event") as inside,
+        ):
             coordinator.data = first
             second = await coordinator._async_update_data()
             assert second.feed_incomplete
@@ -6780,7 +6864,9 @@ class TestIssue247BoundedStateFetch:
             assert second.highest_hazard_severity == first.highest_hazard_severity
             assert second.inside_polygon is True
             assert coordinator._previous_containment_state.keys() >= previous.keys()
+            assert coordinator._previously_containing_incidents.keys() >= previous_incidents.keys()
             exited.assert_not_called()
+            inside.assert_called()
 
 
 class TestIssue122PartialStateFailure:

@@ -14,20 +14,23 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import replace
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.core import CoreState, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.json import json_bytes
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
 )
 from homeassistant.util.file import WriteError
-from homeassistant.util.json import load_json
+from homeassistant.util.hass_dict import HassKey
+from homeassistant.util.json import json_loads, load_json
 
 from .api import ABCEmergencyClient
 from .const import (
@@ -56,6 +59,7 @@ from .const import (
     AlertLevelInfo,
     ContainmentState,
     Emergency,
+    EmergencySearchResponse,
     Feature,
     FeatureAlertTypeLiteral,
     Geometry,
@@ -87,6 +91,7 @@ from .warning_levels import (
 )
 
 if TYPE_CHECKING:
+    from aiohttp import ClientSession
     from homeassistant.config_entries import ConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
@@ -106,6 +111,69 @@ STORAGE_KEY_PREFIX = f"{DOMAIN}_seen_incidents"
 
 # Seen incident retention (days) - incidents older than this are cleaned up
 SEEN_INCIDENT_RETENTION_DAYS = 30
+
+
+@dataclass(slots=True)
+class _StateRequest:
+    """One in-flight state read and the number of callers awaiting it."""
+
+    task: asyncio.Task[EmergencySearchResponse]
+    waiters: int = 0
+
+
+# Keyed by state and by what the client talks to (session and endpoint)
+_STATE_REQUESTS: HassKey[dict[tuple[str, tuple[ClientSession, str]], _StateRequest]] = HassKey(
+    f"_{DOMAIN}_state_requests"
+)
+
+
+def _copy_response(response: EmergencySearchResponse) -> EmergencySearchResponse:
+    """Copy a parsed response so no two callers share nested data."""
+    try:
+        # A JSON round trip is far cheaper on the event loop than deepcopy
+        return cast(EmergencySearchResponse, json_loads(json_bytes(response)))
+    except TypeError:
+        # orjson rejects some text the response parser accepts, such as lone surrogates
+        return deepcopy(response)
+
+
+async def _async_fetch_state(
+    hass: HomeAssistant, client: ABCEmergencyClient, state: str
+) -> EmergencySearchResponse:
+    """Share identical in-flight state reads within this Home Assistant instance.
+
+    Finished responses are never cached. A cancelled caller leaves the read
+    running for the others; the read is cancelled when the last caller leaves.
+    Each caller owns the response it receives.
+    """
+    requests = hass.data.setdefault(_STATE_REQUESTS, {})
+    key = (state.lower(), client.request_scope)
+    request = requests.get(key)
+    if request is None or request.task.done():
+        request = requests[key] = _StateRequest(
+            hass.async_create_task(client.async_get_emergencies_by_state(state))
+        )
+
+        def release(task: asyncio.Task[EmergencySearchResponse]) -> None:
+            if not task.cancelled():
+                task.exception()  # Every caller may be gone; do not log it as lost
+            if (current := requests.get(key)) is not None and current.task is task:
+                del requests[key]
+
+        request.task.add_done_callback(release)
+
+    request.waiters += 1
+    try:
+        # Unlike awaiting the task, wait() does not forward our cancellation
+        await asyncio.wait([request.task])
+        response: EmergencySearchResponse = request.task.result()
+    finally:
+        request.waiters -= 1
+        if not request.waiters and not request.task.done():
+            del requests[key]
+            request.task.cancel()
+    # The last caller can take the original; the others need their own copy
+    return _copy_response(response) if request.waiters else response
 
 
 class _ContainmentSummary(TypedDict):
@@ -697,7 +765,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         try:
             _LOGGER.debug("Fetching emergency data for configured state")
-            response = await self._client.async_get_emergencies_by_state(self._state)
+            response = await _async_fetch_state(self.hass, self._client, self._state)
         except ABCEmergencyConnectionError as err:
             category = (
                 "timeout"
@@ -762,7 +830,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         failures: list[tuple[str, Exception]] = []
         for state in states:
             try:
-                response = await self._client.async_get_emergencies_by_state(state)
+                response = await _async_fetch_state(self.hass, self._client, state)
             except (ABCEmergencyConnectionError, ABCEmergencyAPIError) as err:
                 failures.append((state, err))
                 continue

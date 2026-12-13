@@ -32,6 +32,7 @@ from custom_components.abcemergency.sensor import (
     _incident_to_dict,
     async_setup_entry,
 )
+from tests.conftest import set_live_markers
 
 if TYPE_CHECKING:
     pass
@@ -1082,6 +1083,7 @@ class TestEntityIdsAttribute:
             title="",  # Empty title
         )
         desc = next(d for d in COMMON_SENSOR_DESCRIPTIONS if d.key == "bushfires")
+        set_live_markers(mock_coordinator, "ABC Emergency")
 
         sensor = ABCEmergencySensor(mock_coordinator, entry, desc)
 

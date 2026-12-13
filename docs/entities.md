@@ -620,6 +620,8 @@ These sensors indicate when your monitored location is **inside** the actual bou
 
 The `containing_entity_ids` attribute contains entity IDs of incidents that contain your location. Use this for filtering map displays to show only the incidents affecting you:
 
+`entity_ids` (sensors) and `containing_entity_ids` use the entity ID that Home Assistant assigned to each marker, including a collision suffix or your rename. An incident with no live marker (disabled or deleted) is listed in `incidents` only, so do not match the two lists by position.
+
 ```yaml
 type: custom:abc-emergency-map-card
 geo_location_sources:

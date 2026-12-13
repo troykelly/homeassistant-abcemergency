@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
+from homeassistant.util import slugify
 
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
@@ -275,6 +276,13 @@ def mock_coordinator_data_empty() -> CoordinatorData:
     )
 
 
+def set_live_markers(coordinator: MagicMock, source: str = "ABC Emergency (Home)") -> None:
+    """Give a mocked coordinator the marker IDs HA assigns without collision."""
+    coordinator.marker_ids.resolve.side_effect = lambda incident_id: (
+        f"geo_location.{slugify(f'{source}_{incident_id}')}"
+    )
+
+
 @pytest.fixture
 def mock_coordinator(
     mock_coordinator_data: CoordinatorData,
@@ -283,6 +291,7 @@ def mock_coordinator(
     coordinator = MagicMock()
     coordinator.data = mock_coordinator_data
     coordinator.last_update_success = True
+    set_live_markers(coordinator)
     return coordinator
 
 
@@ -294,6 +303,7 @@ def mock_coordinator_state(
     coordinator = MagicMock()
     coordinator.data = mock_coordinator_data_state
     coordinator.last_update_success = True
+    set_live_markers(coordinator)
     return coordinator
 
 
@@ -305,6 +315,7 @@ def mock_coordinator_empty(
     coordinator = MagicMock()
     coordinator.data = mock_coordinator_data_empty
     coordinator.last_update_success = True
+    set_live_markers(coordinator)
     return coordinator
 
 
@@ -398,6 +409,7 @@ def mock_coordinator_with_containment(
     coordinator = MagicMock()
     coordinator.data = mock_coordinator_data_with_containment
     coordinator.last_update_success = True
+    set_live_markers(coordinator)
     return coordinator
 
 

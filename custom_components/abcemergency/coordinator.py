@@ -623,11 +623,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         ) or self._last_feed_incomplete
         failure_signature = tuple(
             sorted(
-                (
-                    type(err).__name__,
-                    err.status if isinstance(err, ABCEmergencyAPIError) else None,
-                )
-                for _, err in failures
+                [
+                    (
+                        type(err).__name__,
+                        err.status if isinstance(err, ABCEmergencyAPIError) else None,
+                    )
+                    for _, err in failures
+                ],
+                key=lambda item: (item[0], item[1] is not None, item[1] or 0),
             )
         )
         if failure_signature != self._logged_failure_signature:

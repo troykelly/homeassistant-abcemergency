@@ -71,6 +71,44 @@ async def test_repeated_full_outages_log_once_then_recovery_resets(
         assert "HTTP 503" in records[0].getMessage()
 
 
+async def test_mixed_api_error_statuses_keep_healthy_state_data(
+    hass: HomeAssistant,
+    mock_config_entry_data_zone: dict[str, object],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Mixed HTTP and statusless API errors are ordered safely; healthy feeds survive."""
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        MagicMock(),
+        MockConfigEntry(
+            domain=DOMAIN,
+            data=mock_config_entry_data_zone,
+            unique_id="issue248-mixed-error-logging",
+        ),
+        instance_type=INSTANCE_TYPE_ZONE,
+        latitude=-33.0,
+        longitude=151.0,
+    )
+
+    async def fetch(state: str) -> dict[str, list[object]]:
+        if state == "nsw":
+            raise ABCEmergencyAPIError("HTTP error 503", status=503)
+        if state == "vic":
+            raise ABCEmergencyAPIError("invalid response")
+        return {"emergencies": [], "features": []}
+
+    coordinator._client.async_get_emergencies_by_state = AsyncMock(side_effect=fetch)
+    with caplog.at_level("WARNING"):
+        result = await coordinator._fetch_states_filtered(["nsw", "vic", "qld"])
+
+    assert result == ([], [], False)
+    assert coordinator._last_feed_incomplete
+    records = [r for r in caplog.records if r.name.endswith("coordinator")]
+    assert len(records) == 1
+    assert "configured state(s)" in records[0].getMessage()
+    assert "private" not in caplog.text
+
+
 async def test_single_state_http_status_is_logged_safely(
     hass: HomeAssistant,
     mock_config_entry_data_state: dict[str, object],

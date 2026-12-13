@@ -458,6 +458,7 @@ class TestPreparedGeometryContentCache:
         cold = [get_prepared_polygons(incident) for incident in incidents]
         repeat = [get_prepared_polygons(incident) for incident in incidents]
         assert all(first is second for first, second in zip(cold, repeat, strict=True))
+        assert all(incident._prepared_polygon_source is incident.polygons for incident in incidents)
 
     def test_preparation_rebuilds_after_geometry_changes(self) -> None:
         polygon: StoredPolygon = {

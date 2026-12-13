@@ -75,24 +75,12 @@ def get_prepared_polygons(incident: EmergencyIncident) -> list[Any]:
     # A cached result is valid only while the current ring coordinates match.
     prepared = incident._prepared_polygons
     polygons = incident.polygons or []
-    if prepared is not None and getattr(incident, "_prepared_polygon_source", None) == polygons:
+    if prepared is not None and incident._prepared_polygon_source == polygons:
         return prepared
 
     prepared = _build_prepared_polygons(polygons)
     incident._prepared_polygons = prepared
-    object.__setattr__(
-        incident,
-        "_prepared_polygon_source",
-        [
-            {
-                "outer_ring": [list(point) for point in polygon["outer_ring"]],
-                "inner_rings": None
-                if polygon.get("inner_rings") is None
-                else [[list(point) for point in ring] for ring in polygon["inner_rings"] or []],
-            }
-            for polygon in polygons
-        ],
-    )
+    incident._prepared_polygon_source = polygons
     return prepared
 
 

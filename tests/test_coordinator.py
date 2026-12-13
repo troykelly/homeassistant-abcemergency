@@ -53,7 +53,7 @@ from custom_components.abcemergency.exceptions import (
     ABCEmergencyAPIError,
     ABCEmergencyConnectionError,
 )
-from custom_components.abcemergency.helpers_geo import point_in_incident
+from custom_components.abcemergency.helpers_geo import _build_prepared_polygons, point_in_incident
 from custom_components.abcemergency.models import CoordinatorData, EmergencyIncident
 
 if TYPE_CHECKING:
@@ -3971,11 +3971,13 @@ class TestContainmentEventEdgeCases:
         )
 
         # First refresh - inside at Advice level
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
         assert len(severity_events) == 0
 
         # Second refresh - escalated to Emergency Warning
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
@@ -5589,6 +5591,7 @@ async def test_zone_update_yields_to_event_loop_before_geometry_processing(
         latitude=-33.5,
         longitude=151.0,
     )
+    hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
     emergency: Emergency = {
         "id": "polygon",
         "headline": "Area",
@@ -5637,30 +5640,86 @@ async def test_zone_update_yields_to_event_loop_before_geometry_processing(
             coordinator_module.asyncio, "sleep", wraps=coordinator_module.asyncio.sleep
         ) as sleep,
     ):
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         result = await coordinator._update_zone_mode()
 
     assert thread_ids and thread_ids[0] != threading.get_ident()
     sleep.assert_awaited_once_with(0)
     assert result.inside_polygon is True
+    hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
     assert coordinator._prepared_geometry_by_id["polygon"]
     cached_polygons, cached_prepared = coordinator._prepared_geometry_by_id["polygon"]
     assert cached_polygons == result.incidents[0].polygons
     assert len(cached_prepared) == 1
     assert coordinator._prepared_geometry_by_id
-    coordinator.async_invalidate_geometry_cache()
-    assert not coordinator._prepared_geometry_by_id
-    coordinator._geometry_work_generation += 1
-    original_sleep = coordinator_module.asyncio.sleep
-
-    async def invalidate_after_yield(delay: float) -> None:
-        if delay == 0:
-            coordinator._geometry_work_generation += 1
-        await original_sleep(delay)
-
-    with patch.object(coordinator_module.asyncio, "sleep", side_effect=invalidate_after_yield):
-        await coordinator._async_process_location_emergencies(
+    with (
+        patch.object(
+            coordinator_module, "_prepare_geometry_batch", wraps=original_prepare
+        ) as prepare,
+        patch(
+            "custom_components.abcemergency.helpers_geo._build_prepared_polygons",
+            wraps=_build_prepared_polygons,
+        ) as build,
+    ):
+        repeated = await coordinator._async_process_location_emergencies(
             [emergency], -33.5, 151.0, INSTANCE_TYPE_ZONE
         )
+    assert repeated.inside_polygon is True
+    prepare.assert_not_called()
+    build.assert_not_called()
+    coordinator._prepared_geometry_by_id.clear()
+    from custom_components.abcemergency import async_unload_entry
+
+    started = threading.Event()
+    release = threading.Event()
+    loop = hass.loop
+    coordinator.hass.async_add_executor_job = lambda target, *args: loop.run_in_executor(
+        None, target, *args
+    )
+    original_prepare = coordinator_module._prepare_geometry_batch
+
+    def blocked_prepare(batch: list[EmergencyIncident]) -> None:
+        started.set()
+        assert release.wait(timeout=5)
+        original_prepare(batch)
+
+    mock_client.async_get_emergencies_by_state = AsyncMock(
+        return_value={"emergencies": [emergency], "features": []}
+    )
+    hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+
+    stale_events: list[str] = []
+
+    def record_stale_event(event: object) -> None:
+        stale_events.append("entered")
+
+    unsub = hass.bus.async_listen("abc_emergency_entered_polygon", record_stale_event)
+    coordinator._instance_type = "zone"
+    stale_hass = hass
+    coordinator.hass.data = stale_hass.data
+    with patch.object(coordinator_module, "_prepare_geometry_batch", side_effect=blocked_prepare):
+        pending = hass.async_create_task(coordinator._async_update_data())
+        await hass.async_add_executor_job(started.wait, 5)
+        generation_before_unload = coordinator._geometry_work_generation
+        assert await async_unload_entry(hass, mock_config_entry_zone)
+        assert coordinator._geometry_cache_valid is False
+        assert coordinator._geometry_work_generation == generation_before_unload + 1
+        assert not coordinator._is_current_entry()
+        assert mock_config_entry_zone.entry_id not in hass.data[DOMAIN]
+        release.set()
+        stale_result = await pending
+    unsub()
+    await hass.async_block_till_done()
+    assert stale_result.inside_polygon is False
+    assert not coordinator._prepared_geometry_by_id
+    assert not coordinator._previous_containment_state
+    after_unload = await coordinator._async_process_location_emergencies(
+        [emergency], -33.5, 151.0, INSTANCE_TYPE_ZONE
+    )
+    assert after_unload.inside_polygon is True
+    await coordinator._handle_new_incident_detection(stale_result)
+    assert not coordinator._previous_containment_state
+    assert not stale_events
 
 
 @pytest.mark.asyncio

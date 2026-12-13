@@ -158,9 +158,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     Returns:
         True if unload was successful.
     """
+    coordinator: ABCEmergencyCoordinator | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        coordinator: ABCEmergencyCoordinator = hass.data[DOMAIN][entry.entry_id]
-        coordinator.async_invalidate_geometry_cache()
+        if coordinator is not None:
+            coordinator.async_invalidate_geometry_cache()
         hass.data[DOMAIN].pop(entry.entry_id)
 
     return unload_ok

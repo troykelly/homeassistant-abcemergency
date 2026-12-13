@@ -16,6 +16,11 @@ class ABCEmergencyConnectionError(ABCEmergencyError):
 class ABCEmergencyAPIError(ABCEmergencyError):
     """Exception raised when ABC Emergency API returns an error."""
 
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        """Store a safe message and optional HTTP status."""
+        super().__init__(message)
+        self.status = status
+
 
 class ABCEmergencyAuthError(ABCEmergencyError):
     """Exception raised for authentication errors (unexpected - API is public)."""

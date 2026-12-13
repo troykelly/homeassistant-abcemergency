@@ -9,11 +9,13 @@ title and message templates.
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import entity_registry as er
@@ -32,6 +34,7 @@ from custom_components.abcemergency.const import (
     INSTANCE_TYPE_PERSON,
     INSTANCE_TYPE_ZONE,
 )
+from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
 from custom_components.abcemergency.helpers import calculate_distance
 from custom_components.abcemergency.warning_levels import official_warning_url
 
@@ -156,7 +159,15 @@ class _Feed:
         self.entry = entry
         self.client = client
 
-    async def poll(self, response: dict[str, Any]) -> None:
+    async def poll(
+        self,
+        response: dict[str, Any],
+        *,
+        advance: timedelta = timedelta(0),
+        freezer: FrozenDateTimeFactory | None = None,
+    ) -> None:
+        if freezer and advance:
+            freezer.tick(advance)
         self.client.async_get_emergencies_by_state = AsyncMock(return_value=response)
         await self.hass.data[DOMAIN][self.entry.entry_id].async_refresh()
         await self.hass.async_block_till_done()
@@ -418,6 +429,207 @@ async def test_family_escalation_and_containing_red(
     assert "includes Dad's location" in message
     assert _km(RED_LAT) in message
     assert "Neutral Bay" not in message
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_family_missing_official_warning_leaves_untiered_hazard(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """Official warning removal can notify remaining hazard once, without tier text."""
+    active_without_tier = dict(UNTIERED_EXTREME)
+    active_without_tier["alertLevelInfoPrepared"] = {
+        "text": "",
+        "level": "extreme",
+        "style": "extreme",
+    }
+    active_without_tier["eventAlertType"] = "Warning"
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        await feed.poll(_response(EXTREME_FLOOD, active_without_tier))
+        assert len(calls) == 1
+        calls.clear()
+        await feed.poll(_response(active_without_tier))
+
+    assert len(calls) == 1, _messages(calls)
+    title, message = _messages(calls)[0]
+    assert title == "Emergency Near Dad"
+    assert "Storm hazard Hornsby" in message
+    assert "No official warning level" in message
+    assert "Emergency Warning" not in message
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_family_untiered_hazard_after_tiered_alert_is_not_duplicated(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """A selection downgraded by a remaining warning still renders that hazard."""
+    active_without_tier = dict(UNTIERED_EXTREME)
+    active_without_tier["eventAlertType"] = "Warning"
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        await feed.poll(_response(ADVICE_FLOOD))
+        assert len(calls) == 1
+        calls.clear()
+        await feed.poll(_response(active_without_tier))
+        assert len(calls) == 1
+        first_message = calls[0].data["message"]
+        calls.clear()
+        await feed.poll(_response(active_without_tier))
+
+    assert calls == [], _messages(calls)
+    assert "Storm hazard Hornsby" in first_message
+    assert "No official warning level" in first_message
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_family_state_trigger_ignores_attribute_only_updates(
+    hass: HomeAssistant,
+    zone_entry: MockConfigEntry,
+    mode: str | None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Age and distance attribute changes do not retrigger selected-incident notices."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        await feed.poll(_response(UNTIERED_EXTREME))
+        assert len(calls) == 1
+        calls.clear()
+        await feed.poll(_response(UNTIERED_EXTREME), advance=timedelta(seconds=61), freezer=freezer)
+
+    assert calls == [], _messages(calls)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_family_cleared_selected_incident_does_not_notify_unknown(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """Clearing the selected record is not a new incident notification."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        await feed.poll(_response(UNTIERED_EXTREME))
+        assert len(calls) == 1
+        calls.clear()
+        await feed.poll(_response())
+        assert calls == []
+        await feed.poll(_response(UNTIERED_EXTREME))
+
+    assert len(calls) == 1, _messages(calls)
+    assert "Storm hazard Hornsby" in calls[0].data["message"]
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_family_outage_selected_sensor_does_not_notify_unknown(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """A real feed failure makes nearest incident unavailable and sends no alert."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        await feed.poll(_response(UNTIERED_EXTREME))
+        assert len(calls) == 1
+        calls.clear()
+        client_class.return_value.async_get_emergencies_by_state = AsyncMock(
+            side_effect=ABCEmergencyConnectionError("feed unavailable")
+        )
+        await feed.hass.data[DOMAIN][zone_entry.entry_id].async_refresh()
+        await hass.async_block_till_done()
+        nearest = _entity(hass, zone_entry, "sensor", "nearest_incident")
+        state = hass.states.get(nearest)
+        assert state is not None and state.state == "unavailable"
+
+    assert calls == [], _messages(calls)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_family_person_gps_loss_nearest_sensor_unavailable_and_no_alert(
+    hass: HomeAssistant, person_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """A real person location loss invalidates stale nearest sensor state."""
+    hass.states.async_set("person.dad", "home", {"latitude": HOME_LAT, "longitude": HOME_LON})
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, person_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, person_entry, mode, official_only=False)
+        await feed.poll(_response(UNTIERED_EXTREME))
+        assert len(calls) == 1
+        calls.clear()
+        hass.states.async_set("person.dad", "unknown", {})
+        await feed.hass.data[DOMAIN][person_entry.entry_id].async_refresh()
+        await hass.async_block_till_done()
+        nearest = _entity(hass, person_entry, "sensor", "nearest_incident")
+        state = hass.states.get(nearest)
+        assert state is not None and state.state == "unavailable"
+
+    assert calls == [], _messages(calls)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_family_warning_cleared_to_no_incident_does_not_notify_again(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """A cleared selected warning is not a second alert or an unknown hazard."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        await feed.poll(_response(ADVICE_FLOOD))
+        assert len(calls) == 1
+        calls.clear()
+        await feed.poll(_response())
+        assert calls == []
+        await feed.poll(_response(ADVICE_FLOOD))
+
+    assert len(calls) == 1, _messages(calls)
+    assert "Flood Advice Neutral Bay" in calls[0].data["message"]
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_family_warning_recovery_notifies_new_selection(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """A real incident appearing after a clear is eligible for one notification."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        await feed.poll(_response(ADVICE_FLOOD))
+        assert len(calls) == 1
+        calls.clear()
+        await feed.poll(_response())
+        assert calls == []
+        await feed.poll(_response(UNTIERED_EXTREME))
+        assert len(calls) == 1
+        message = calls[0].data["message"]
+        calls.clear()
+        await feed.poll(_response(UNTIERED_EXTREME))
+
+    assert calls == []
+    assert "Storm hazard Hornsby" in message
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_family_waits_until_selected_record_exists(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """A fast alert-state update cannot render a blank selected incident."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        alert_sensor = _entity(hass, zone_entry, "binary_sensor", "active_alert")
+        nearest_sensor = _entity(hass, zone_entry, "sensor", "nearest_incident")
+        nearest = hass.states.get(nearest_sensor)
+        assert nearest is not None
+
+        # Simulate HA updating the aggregate alert entity before nearest-incident attrs.
+        hass.states.async_set(alert_sensor, "on")
+        await hass.async_block_till_done()
+        assert calls == []
+
+        await feed.poll(_response(UNTIERED_EXTREME))
+
+    assert len(calls) == 1, _messages(calls)
+    assert "Storm hazard Hornsby" in _messages(calls)[0][1]
 
 
 @pytest.mark.parametrize("mode", MODES)

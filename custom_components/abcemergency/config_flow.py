@@ -590,6 +590,10 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
 
     def _radius_save(self, values: Mapping[str, float]) -> ConfigFlowResult:
         """Create the zone or person entry with the chosen radii."""
+        # The target can become configured after its initial step (for example,
+        # while a second browser request is in flight). Check again at commit.
+        if self._radius_prefix and self.unique_id is not None:
+            self._abort_if_unique_id_configured()
         self._data.update({key: values[name] for name, (key, _) in _RADII.items()})
         if self._data[CONF_INSTANCE_TYPE] == INSTANCE_TYPE_PERSON:
             name = self._data.get(CONF_PERSON_NAME, "Person")

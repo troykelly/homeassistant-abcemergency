@@ -10,6 +10,7 @@ from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.data_entry_flow import FlowResultType
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
@@ -398,6 +399,49 @@ class TestConfigFlowZoneSteps:
         assert result["data"][CONF_RADIUS_FIRE] == DEFAULT_RADIUS_FIRE
         assert result["data"][CONF_RADIUS_HEAT] == DEFAULT_RADIUS_HEAT
         assert result["data"][CONF_RADIUS_OTHER] == DEFAULT_RADIUS_OTHER
+
+    async def test_zone_duplicate_added_before_final_submit_aborts(
+        self,
+        hass: HomeAssistant,
+        mock_setup_entry: AsyncMock,
+    ) -> None:
+        """A duplicate entry that appears before the final submit is not created again."""
+        hass.config.latitude = -33.8688
+        hass.config.longitude = 151.2093
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_ZONE_NAME: "Race Zone",
+                "location": {"latitude": -33.8688, "longitude": 151.2093},
+            },
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_mode": "all"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_all": 20}
+        )
+        assert result["step_id"] == "zone_radius_review"
+
+        MockConfigEntry(
+            domain=DOMAIN,
+            title="ABC Emergency (Race Zone)",
+            data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE, CONF_ZONE_NAME: "Race Zone"},
+            unique_id="abc_emergency_zone_race_zone",
+        ).add_to_hass(hass)
+
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_action": "confirm"}
+        )
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "already_configured"
+        assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
     async def test_zone_custom_radii(
         self,

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
@@ -206,6 +207,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
+        self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
+        self._geometry_work_generation = 0
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
@@ -233,6 +236,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             STORAGE_VERSION,
             f"{STORAGE_KEY_PREFIX}_{entry.entry_id}",
         )
+
+    def async_invalidate_geometry_cache(self) -> None:
+        """Invalidate geometry after config-entry unload or replacement."""
+        self._geometry_work_generation += 1
+        self._prepared_geometry_by_id.clear()
 
     @property
     def instance_type(self) -> Literal["state", "zone", "person"]:
@@ -776,14 +784,43 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         features: list[Feature] | None = None,
     ) -> CoordinatorData:
         """Prepare polygon geometry in bounded worker batches before loop work."""
+        self._geometry_work_generation += 1
+        generation = self._geometry_work_generation
         incidents = self._create_location_incidents(emergencies, latitude, longitude, features)
-        for offset in range(0, len(incidents), 8):
-            batch = [
-                incident for incident in incidents[offset : offset + 8] if incident.has_polygon
-            ]
-            if batch:
-                await self.hass.async_add_executor_job(_prepare_geometry_batch, batch)
+        active_polygons = {
+            incident.id: incident.polygons
+            for incident in incidents
+            if incident.has_polygon and incident.polygons
+        }
+        self._prepared_geometry_by_id = {
+            incident_id: value
+            for incident_id, value in self._prepared_geometry_by_id.items()
+            if incident_id in active_polygons and value[0] == active_polygons[incident_id]
+        }
+        work: list[EmergencyIncident] = []
+        for incident in incidents:
+            if not incident.has_polygon or not incident.polygons:
+                continue
+            cached = self._prepared_geometry_by_id.get(incident.id)
+            if cached is not None and cached[0] == incident.polygons:
+                object.__setattr__(incident, "_prepared_polygons", cached[1])
+            else:
+                work.append(incident)
+        for offset in range(0, len(work), 8):
+            batch = work[offset : offset + 8]
+            await self.hass.async_add_executor_job(_prepare_geometry_batch, batch)
             await asyncio.sleep(0)
+        if generation != self._geometry_work_generation:
+            self._prepared_geometry_by_id.clear()
+            return self._process_location_emergencies_from_incidents(
+                incidents, latitude, longitude, instance_type
+            )
+        for incident in incidents:
+            if incident.has_polygon and incident.polygons:
+                self._prepared_geometry_by_id[incident.id] = (
+                    deepcopy(incident.polygons),
+                    cast(list[object], incident._prepared_polygons or []),
+                )
         return self._process_location_emergencies_from_incidents(
             incidents, latitude, longitude, instance_type
         )

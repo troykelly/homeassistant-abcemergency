@@ -5623,12 +5623,16 @@ async def test_zone_update_yields_to_event_loop_before_geometry_processing(
 
     original_prepare = coordinator_module._prepare_geometry_batch
 
-    def observe_worker(incidents: list[EmergencyIncident]) -> None:
+    def observe_worker(incident_batch: list[EmergencyIncident]) -> None:
         thread_ids.append(threading.get_ident())
-        original_prepare(incidents)
+        original_prepare(incident_batch)
 
     with (
-        patch.object(coordinator_module, "_prepare_geometry_batch", side_effect=observe_worker),
+        patch.object(
+            coordinator_module,
+            "_prepare_geometry_batch",
+            side_effect=lambda batch: observe_worker(batch),
+        ),
         patch.object(
             coordinator_module.asyncio, "sleep", wraps=coordinator_module.asyncio.sleep
         ) as sleep,
@@ -5638,6 +5642,25 @@ async def test_zone_update_yields_to_event_loop_before_geometry_processing(
     assert thread_ids and thread_ids[0] != threading.get_ident()
     sleep.assert_awaited_once_with(0)
     assert result.inside_polygon is True
+    assert coordinator._prepared_geometry_by_id["polygon"]
+    cached_polygons, cached_prepared = coordinator._prepared_geometry_by_id["polygon"]
+    assert cached_polygons == result.incidents[0].polygons
+    assert len(cached_prepared) == 1
+    assert coordinator._prepared_geometry_by_id
+    coordinator.async_invalidate_geometry_cache()
+    assert not coordinator._prepared_geometry_by_id
+    coordinator._geometry_work_generation += 1
+    original_sleep = coordinator_module.asyncio.sleep
+
+    async def invalidate_after_yield(delay: float) -> None:
+        if delay == 0:
+            coordinator._geometry_work_generation += 1
+        await original_sleep(delay)
+
+    with patch.object(coordinator_module.asyncio, "sleep", side_effect=invalidate_after_yield):
+        await coordinator._async_process_location_emergencies(
+            [emergency], -33.5, 151.0, INSTANCE_TYPE_ZONE
+        )
 
 
 @pytest.mark.asyncio

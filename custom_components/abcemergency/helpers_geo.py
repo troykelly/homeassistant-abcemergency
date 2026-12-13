@@ -7,10 +7,7 @@ efficient repeated containment checks.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
-from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
 from shapely.geometry import Point, Polygon
@@ -21,14 +18,6 @@ if TYPE_CHECKING:
     from .models import EmergencyIncident
 
 _LOGGER = logging.getLogger(__name__)
-_PREPARED_CACHE_MAX_ENTRIES = 256
-_PREPARED_CACHE: OrderedDict[str, list[Any]] = OrderedDict()
-
-
-def _polygon_cache_key(polygons: list[StoredPolygon]) -> str:
-    """Return a content key that includes every exterior and interior ring."""
-    payload = json.dumps(polygons, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def stored_polygon_to_shapely(poly_data: StoredPolygon) -> Polygon:
@@ -83,25 +72,27 @@ def get_prepared_polygons(incident: EmergencyIncident) -> list[Any]:
     Returns:
         List of prepared Shapely geometries. Empty list if no valid polygons.
     """
-    # Return cached if available
-    if incident._prepared_polygons is not None:
-        return incident._prepared_polygons
-
-    # Cache immutable geometry content across newly parsed poll incidents.
+    # A cached result is valid only while the current ring coordinates match.
+    prepared = incident._prepared_polygons
     polygons = incident.polygons or []
-    cache_key = _polygon_cache_key(polygons)
-    cached = _PREPARED_CACHE.get(cache_key)
-    if cached is not None:
-        _PREPARED_CACHE.move_to_end(cache_key)
-        incident._prepared_polygons = cached
-        return cached
+    if prepared is not None and getattr(incident, "_prepared_polygon_source", None) == polygons:
+        return prepared
 
     prepared = _build_prepared_polygons(polygons)
-    _PREPARED_CACHE[cache_key] = prepared
-    _PREPARED_CACHE.move_to_end(cache_key)
-    if len(_PREPARED_CACHE) > _PREPARED_CACHE_MAX_ENTRIES:
-        _PREPARED_CACHE.popitem(last=False)
     incident._prepared_polygons = prepared
+    object.__setattr__(
+        incident,
+        "_prepared_polygon_source",
+        [
+            {
+                "outer_ring": [list(point) for point in polygon["outer_ring"]],
+                "inner_rings": None
+                if polygon.get("inner_rings") is None
+                else [[list(point) for point in ring] for ring in polygon["inner_rings"] or []],
+            }
+            for polygon in polygons
+        ],
+    )
     return prepared
 
 

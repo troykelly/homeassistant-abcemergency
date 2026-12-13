@@ -365,6 +365,13 @@ class TestGetLocationEmergencyAttrs:
             distance_km=None,
             alert_level=AlertLevel.ADVICE,
         )
+        fractional = dataclasses.replace(
+            emergency,
+            id="emergency-fractional",
+            headline="Emergency fractional",
+            distance_km=3.25,
+            direction="NE",
+        )
         nearby = [emergency, tie_emergency, watch, advice]
         containing = [emergency, watch, advice, containment_only]
         expected_location = {
@@ -541,6 +548,23 @@ class TestGetLocationEmergencyAttrs:
                     ],
                 },
             ),
+        }
+        # A separate location snapshot makes the fractional incident nearest.
+        emergency_description = next(
+            description
+            for description in BINARY_SENSOR_DESCRIPTIONS
+            if description.key == "emergency_warning"
+        )
+        fractional_data = CoordinatorData(
+            instance_type=INSTANCE_TYPE_ZONE,
+            incidents=[fractional],
+            highest_alert_level=AlertLevel.EMERGENCY,
+        )
+        assert emergency_description.attr_fn(fractional_data) == {
+            "count": 1,
+            "nearest_headline": "Emergency fractional",
+            "nearest_distance_km": 3.2,
+            "nearest_direction": "NE",
         }
         for mode in (INSTANCE_TYPE_STATE, INSTANCE_TYPE_ZONE, INSTANCE_TYPE_PERSON):
             expected_mode = expected_location.copy()

@@ -412,6 +412,7 @@ class TestPerSnapshotIncidentProjection:
             replace(
                 mock_incident_bushfire,
                 id="bushfire-1",
+                distance_km=0.0,
                 contains_point=True,
                 official_warning_tier="Emergency Warning",
                 hazard_severity="extreme",
@@ -419,6 +420,7 @@ class TestPerSnapshotIncidentProjection:
             replace(
                 mock_incident_flood,
                 id="flood-1",
+                alert_level=AlertLevel.WATCH_AND_ACT,
                 distance_km=3.25,
                 contains_point=True,
                 official_warning_tier="Watch and Act",
@@ -427,7 +429,7 @@ class TestPerSnapshotIncidentProjection:
             replace(
                 mock_incident_storm,
                 id="storm-1",
-                alert_level=AlertLevel.ADVICE,
+                alert_level=AlertLevel.EMERGENCY,
                 event_type="Storm",
                 contains_point=False,
                 hazard_severity="moderate",
@@ -471,9 +473,9 @@ class TestPerSnapshotIncidentProjection:
         bushfire_records = [output_records[0], output_records[3]]
         flood_records = [output_records[1], output_records[4]]
         storm_records = [output_records[2], output_records[5]]
-        emergency_records = [output_records[0], output_records[3]]
+        emergency_records = [output_records[0], output_records[2], output_records[3]]
         watch_records = [output_records[1], output_records[5]]
-        advice_records = [output_records[2], output_records[4]]
+        advice_records = [output_records[4]]
         containing_records_by_type = {"Bushfire": 2, "Flood": 1, "Storm": 1}
         expected = {
             INSTANCE_TYPE_STATE: {
@@ -545,7 +547,7 @@ class TestPerSnapshotIncidentProjection:
                 },
                 "bushfires": {
                     "incidents": bushfire_records,
-                    "containing_count": containing_records_by_type["Bushfire"],
+                    "containing_count": 2,
                 },
                 "floods": {
                     "incidents": flood_records,
@@ -595,7 +597,7 @@ class TestPerSnapshotIncidentProjection:
                 },
                 "bushfires": {
                     "incidents": bushfire_records,
-                    "containing_count": containing_records_by_type["Bushfire"],
+                    "containing_count": 2,
                 },
                 "floods": {
                     "incidents": flood_records,
@@ -623,7 +625,7 @@ class TestPerSnapshotIncidentProjection:
             data = CoordinatorData(
                 instance_type=mode,
                 incidents=incidents,
-                nearest_incident=incidents[1],
+                nearest_incident=incidents[0],
                 total_count=len(incidents),
                 nearby_count=len(incidents),
                 nearest_distance_km=3.25,
@@ -652,15 +654,18 @@ class TestPerSnapshotIncidentProjection:
                 "bushfires": 2,
                 "floods": 2,
                 "storms": 2,
-                "emergency_warnings": 2,
+                "emergency_warnings": 3,
                 "watch_and_acts": 2,
-                "advices": 2,
+                "advices": 1,
                 "last_successful_feed_check": None,
             }
             if mode != INSTANCE_TYPE_STATE:
                 expected_values.update(
                     {"incidents_nearby": 6, "nearest_incident": 3.25, "warning_state": "inside"}
                 )
+            if mode != INSTANCE_TYPE_STATE:
+                location_data = replace(data, nearest_distance_km=0.0)
+                assert LOCATION_SENSOR_DESCRIPTIONS[1].value_fn(location_data) == 0.0
             for description in (*COMMON_SENSOR_DESCRIPTIONS, *LOCATION_SENSOR_DESCRIPTIONS):
                 if description.location_only and mode == INSTANCE_TYPE_STATE:
                     continue
@@ -674,16 +679,16 @@ class TestPerSnapshotIncidentProjection:
                         description.key,
                     )
             assert LOCATION_SENSOR_DESCRIPTIONS[1].attr_fn(data) == {
-                "headline": "Flood Warning at River Area",
-                "alert_level": AlertLevel.WATCH_AND_ACT,
-                "official_warning_tier": "Watch and Act",
-                "hazard_severity": "severe",
-                "warning_freshness": incidents[1].warning_freshness,
-                "warning_age_seconds": incidents[1].warning_age_seconds,
-                "event_type": "Flood",
-                "direction": incidents[1].direction,
+                "headline": "Bushfire at Test Location",
+                "alert_level": AlertLevel.EMERGENCY,
+                "official_warning_tier": "Emergency Warning",
+                "hazard_severity": "extreme",
+                "warning_freshness": incidents[0].warning_freshness,
+                "warning_age_seconds": incidents[0].warning_age_seconds,
+                "event_type": "Bushfire",
+                "direction": incidents[0].direction,
                 "contains_point": True,
-                "has_polygon": incidents[1].has_polygon,
+                "has_polygon": incidents[0].has_polygon,
                 "notification_incident": None,
             }
 

@@ -186,6 +186,12 @@ If **Settings → Marketplace** is missing, check that you are an administrator 
    - Some networks block certain domains
    - Verify outbound HTTPS (port 443) is allowed
 
+### API Errors and Safe Logs
+
+The integration logs the operation and error category. It does not log request URLs, coordinates, person IDs, incident text, or API response bodies. This protects location details in Home Assistant logs.
+
+If an update fails, check **Settings → System → Logs** for the ABC Emergency error category and HTTP status. Check that Home Assistant can reach `www.abc.net.au` over HTTPS, then retry the update. A timeout or connection error usually indicates a network problem. An HTTP status or invalid response can indicate a temporary service issue; report the status and time without sharing raw logs that contain personal data.
+
 ### Rate Limiting
 
 **Symptom:** Occasional errors or delays in data updates.

@@ -1,0 +1,455 @@
+"""Incident-history lifecycle against the real Home Assistant ``Store`` (#252).
+
+The plugin's in-memory storage mock is switched off for this module, so every
+test reads and writes real files below ``tmp_path``. Failures are injected at
+the operating-system boundary (``os.replace``), which is what makes the real
+``Store`` raise, log and swallow ``WriteError``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import threading
+from collections.abc import Callable
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from freezegun.api import FrozenDateTimeFactory
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
+from homeassistant.core import CoreState, Event, HomeAssistant, callback
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.abcemergency import async_remove_entry
+from custom_components.abcemergency.const import (
+    CONF_INSTANCE_TYPE,
+    CONF_STATE,
+    DOMAIN,
+    INSTANCE_TYPE_PERSON,
+    INSTANCE_TYPE_STATE,
+)
+from custom_components.abcemergency.coordinator import (
+    STORAGE_KEY_PREFIX,
+    ABCEmergencyCoordinator,
+)
+
+ENTRY_ID = "history_entry"
+KEY = f"{STORAGE_KEY_PREFIX}_{ENTRY_ID}"
+CLIENT = "custom_components.abcemergency.ABCEmergencyClient"
+
+
+@pytest.fixture
+def hass_storage() -> dict[str, object]:
+    """Replace the plugin's storage mock so that ``hass`` uses the real Store."""
+    return {}
+
+
+@pytest.fixture
+def history_path(hass: HomeAssistant, tmp_path: Path) -> Path:
+    """Point Home Assistant at an empty config dir and return the history file."""
+    hass.config.config_dir = str(tmp_path)
+    return tmp_path / ".storage" / KEY
+
+
+class _Replace:
+    """Wrap ``os.replace`` for the history file only: count, fail or block."""
+
+    def __init__(self) -> None:
+        self.real = os.replace
+        self.attempts = 0
+        self.failures = 0
+        self.block: threading.Event | None = None
+        self.blocked = threading.Event()
+
+    def __call__(self, src: str, dst: str) -> None:
+        if Path(dst).name == KEY:
+            self.attempts += 1
+            if self.failures:
+                self.failures -= 1
+                raise OSError(28, "No space left on device")
+            if self.block is not None:
+                self.blocked.set()
+                assert self.block.wait(5)
+        self.real(src, dst)
+
+
+@pytest.fixture
+def replace() -> object:
+    """Observe and control the real atomic rename of the history file."""
+    wrapper = _Replace()
+    with patch("homeassistant.util.file.os.replace", wrapper):
+        yield wrapper
+
+
+def _entry(hass: HomeAssistant) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id=ENTRY_ID,
+        version=3,
+        data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "nsw"},
+        unique_id="abc_emergency_state_nsw",
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+def _response(*incident_ids: str) -> dict[str, object]:
+    return {
+        "emergencies": [
+            {
+                "id": incident_id,
+                "headline": f"Fire {incident_id}",
+                "alertLevelInfoPrepared": {
+                    "text": "Advice",
+                    "level": "moderate",
+                    "style": "yellow",
+                },
+                "emergencyTimestampPrepared": {
+                    "date": "2026-07-20T01:00:00+00:00",
+                    "formattedTime": "11:00 am AEST",
+                    "prefix": "Effective from",
+                    "updatedTime": "2026-07-20T01:00:00+00:00",
+                },
+                "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+                "cardBody": {"type": "Bush Fire", "status": "Being controlled"},
+                "geometry": {
+                    "type": "Point",
+                    "coordinates": [151.2, -33.8, 0],
+                },
+            }
+            for incident_id in incident_ids
+        ],
+        "features": [],
+    }
+
+
+def _client(*incident_ids: str) -> MagicMock:
+    client = MagicMock()
+    client.async_get_emergencies_by_state = AsyncMock(return_value=_response(*incident_ids))
+    return client
+
+
+def _coordinator(hass: HomeAssistant, client: MagicMock) -> ABCEmergencyCoordinator:
+    return ABCEmergencyCoordinator(
+        hass,
+        client,
+        _entry(hass),
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+
+
+def _stored_ids(path: Path) -> set[str]:
+    return set(json.loads(path.read_text())["data"]["seen_incidents"])
+
+
+def _record_new_incidents(hass: HomeAssistant) -> list[str]:
+    fired: list[str] = []
+
+    @callback
+    def _record(event: Event) -> None:
+        fired.append(event.data["incident_id"])
+
+    hass.bus.async_listen("abc_emergency_new_incident", _record)
+    return fired
+
+
+async def test_empty_history_is_written_once(
+    hass: HomeAssistant, history_path: Path, replace: _Replace
+) -> None:
+    """The first empty snapshot is stored once; unchanged polls add no writes."""
+    coordinator = _coordinator(hass, _client())
+    await coordinator.async_load_seen_incidents()
+
+    for _ in range(4):
+        await coordinator._async_update_data()
+
+    assert _stored_ids(history_path) == set()
+    assert replace.attempts == 1
+
+
+@pytest.mark.parametrize("incident_ids", [(), ("A",)])
+async def test_swallowed_write_error_is_retried_on_unchanged_poll(
+    hass: HomeAssistant,
+    history_path: Path,
+    replace: _Replace,
+    freezer: FrozenDateTimeFactory,
+    incident_ids: tuple[str, ...],
+) -> None:
+    """A write the real Store swallows stays dirty until a poll lands it."""
+    coordinator = _coordinator(hass, _client(*incident_ids))
+    await coordinator.async_load_seen_incidents()
+    replace.failures = 1
+
+    await coordinator._async_update_data()
+    assert not history_path.exists()
+    assert coordinator._has_persisted_seen_incidents is False
+
+    await coordinator._async_update_data()
+    await coordinator._async_update_data()
+
+    assert replace.attempts == 2
+    assert history_path.exists()
+    assert coordinator._has_persisted_seen_incidents is True
+
+
+async def test_failed_update_of_existing_history_is_retried_by_polls(
+    hass: HomeAssistant, history_path: Path, replace: _Replace
+) -> None:
+    """A failed rewrite keeps the old file, does not fail the poll and retries."""
+    client = _client("A")
+    coordinator = _coordinator(hass, client)
+    await coordinator.async_load_seen_incidents()
+    await coordinator._async_update_data()
+    client.async_get_emergencies_by_state.return_value = _response("A", "B")
+    replace.failures = 1
+
+    data = await coordinator._async_update_data()
+
+    assert {incident.id for incident in data.incidents} == {"A", "B"}
+    assert _stored_ids(history_path) == {"A"}
+
+    await coordinator._async_update_data()
+
+    assert _stored_ids(history_path) == {"A", "B"}
+
+
+async def test_unreadable_history_path_stays_dirty_until_repaired(
+    hass: HomeAssistant, history_path: Path
+) -> None:
+    """A target that can be neither written nor read back is not marked saved."""
+    coordinator = _coordinator(hass, _client("A"))
+    await coordinator.async_load_seen_incidents()
+    history_path.mkdir(parents=True)
+
+    await coordinator._async_update_data()
+    assert coordinator._has_persisted_seen_incidents is False
+
+    history_path.rmdir()
+    await coordinator._async_update_data()
+
+    assert _stored_ids(history_path) == {"A"}
+
+
+async def test_save_while_stopping_lands_on_final_write(
+    hass: HomeAssistant, history_path: Path, replace: _Replace
+) -> None:
+    """The deferred shutdown write is accepted and happens exactly once."""
+    coordinator = _coordinator(hass, _client("A"))
+    await coordinator.async_load_seen_incidents()
+    hass.set_state(CoreState.stopping)
+
+    await coordinator._async_update_data()
+    assert not history_path.exists()
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+
+    assert _stored_ids(history_path) == {"A"}
+    assert replace.attempts == 1
+    hass.set_state(CoreState.running)
+
+
+async def test_empty_first_refresh_survives_restart(
+    hass: HomeAssistant, history_path: Path
+) -> None:
+    """After an empty first refresh, a reload announces the first new incident."""
+    entry = _entry(hass)
+    fired = _record_new_incidents(hass)
+    with patch(CLIENT) as client_class:
+        client_class.return_value = _client()
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert history_path.exists()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        assert entry.entry_id not in hass.data[DOMAIN]
+
+        client_class.return_value = _client("A")
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert fired == ["A"]
+    assert _stored_ids(history_path) == {"A"}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("retire", ["unload", "remove"])
+async def test_late_refresh_after_retirement_writes_and_announces_nothing(
+    hass: HomeAssistant, history_path: Path, retire: str
+) -> None:
+    """A response that arrives after unload or removal is discarded."""
+    entry = _entry(hass)
+    fired = _record_new_incidents(hass)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _pending(_: str) -> dict[str, object]:
+        started.set()
+        await release.wait()
+        return _response("late")
+
+    with patch(CLIENT) as client_class:
+        client = client_class.return_value = _client()
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        coordinator = hass.data[DOMAIN][ENTRY_ID]
+        client.async_get_emergencies_by_state = AsyncMock(side_effect=_pending)
+        update = hass.async_create_task(coordinator._async_update_data())
+        await started.wait()
+        action: Callable = getattr(hass.config_entries, f"async_{retire}")
+        await action(entry.entry_id)
+        release.set()
+        await update
+        await hass.async_block_till_done()
+
+    assert fired == []
+    if retire == "remove":
+        assert not history_path.exists()
+    else:
+        assert _stored_ids(history_path) == set()
+
+
+async def test_removal_waits_for_write_in_progress(
+    hass: HomeAssistant, history_path: Path, replace: _Replace
+) -> None:
+    """A write already in the executor cannot recreate removed history."""
+    entry = _entry(hass)
+    with patch(CLIENT) as client_class:
+        client = client_class.return_value = _client()
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        coordinator = hass.data[DOMAIN][ENTRY_ID]
+        client.async_get_emergencies_by_state.return_value = _response("A")
+        replace.block = threading.Event()
+        update = hass.async_create_task(coordinator._async_update_data())
+        assert await hass.async_add_executor_job(replace.blocked.wait, 5)
+
+        removal = hass.async_create_task(hass.config_entries.async_remove(entry.entry_id))
+        await asyncio.wait([removal], timeout=0.2)
+        replace.block.set()
+        await removal
+        await update
+        await hass.async_block_till_done()
+
+    assert not history_path.exists()
+
+
+async def test_removal_after_failed_unload_retires_the_coordinator(
+    hass: HomeAssistant, history_path: Path
+) -> None:
+    """A coordinator left registered by a failed unload cannot write again."""
+    entry = _entry(hass)
+    with patch(CLIENT) as client_class:
+        client_class.return_value = _client("A")
+        assert await hass.config_entries.async_setup(entry.entry_id)
+    coordinator = hass.data[DOMAIN][ENTRY_ID]
+    with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=False)):
+        assert not await hass.config_entries.async_unload(entry.entry_id)
+    assert hass.data[DOMAIN][ENTRY_ID] is coordinator
+
+    await async_remove_entry(hass, entry)
+    await coordinator._async_update_data()
+
+    assert not history_path.exists()
+    await coordinator.async_shutdown()
+
+
+def _person_coordinator(
+    hass: HomeAssistant, entry: MockConfigEntry, client: MagicMock
+) -> ABCEmergencyCoordinator:
+    return ABCEmergencyCoordinator(
+        hass,
+        client,
+        entry,
+        instance_type=INSTANCE_TYPE_PERSON,
+        person_entity_id="person.john",
+    )
+
+
+def _set_gps(hass: HomeAssistant, available: bool) -> None:
+    if available:
+        hass.states.async_set("person.john", "home", {"latitude": -33.87, "longitude": 151.21})
+    else:
+        hass.states.async_set("person.john", "unknown", {})
+
+
+async def test_first_run_without_gps_does_not_initialize_history(
+    hass: HomeAssistant, history_path: Path
+) -> None:
+    """Nothing was observed, so a restart must still suppress the first sighting."""
+    fired = _record_new_incidents(hass)
+    entry = _entry(hass)
+    _set_gps(hass, False)
+    coordinator = _person_coordinator(hass, entry, _client("A"))
+    await coordinator.async_load_seen_incidents()
+    await coordinator._async_update_data()
+    assert not history_path.exists()
+
+    _set_gps(hass, True)
+    restarted = _person_coordinator(hass, entry, _client("A"))
+    await restarted.async_load_seen_incidents()
+    await restarted._async_update_data()
+    await hass.async_block_till_done()
+
+    assert fired == []
+    assert _stored_ids(history_path) == {"A"}
+
+
+@pytest.mark.parametrize(("days", "announced"), [(20, []), (31, ["A"])])
+async def test_return_from_gps_loss_before_and_after_expiry(
+    hass: HomeAssistant,
+    history_path: Path,
+    replace: _Replace,
+    freezer: FrozenDateTimeFactory,
+    days: int,
+    announced: list[str],
+) -> None:
+    """Loss never renews a sighting; expiry is stored once, then re-announced."""
+    fired = _record_new_incidents(hass)
+    _set_gps(hass, True)
+    coordinator = _person_coordinator(hass, _entry(hass), _client("A"))
+    await coordinator.async_load_seen_incidents()
+    await coordinator._async_update_data()
+    original = history_path.read_text()
+    replace.attempts = 0
+    freezer.tick(delta=timedelta(days=days))
+    _set_gps(hass, False)
+
+    for _ in range(3):
+        await coordinator._async_update_data()
+
+    expired = days > 30
+    assert replace.attempts == int(expired)
+    assert _stored_ids(history_path) == (set() if expired else {"A"})
+    assert expired or history_path.read_text() == original
+    assert fired == []
+
+    _set_gps(hass, True)
+    await coordinator._async_update_data()
+    await hass.async_block_till_done()
+
+    assert fired == announced
+
+
+async def test_load_that_migrates_the_file_does_not_deadlock(
+    hass: HomeAssistant, history_path: Path
+) -> None:
+    """``Store`` saves from inside a migrating load, e.g. after a downgrade."""
+    history_path.parent.mkdir(parents=True)
+    history_path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "minor_version": 2,
+                "key": KEY,
+                "data": {"seen_incidents": {"A": "2999-01-01T00:00:00+00:00"}},
+            }
+        )
+    )
+    coordinator = _coordinator(hass, _client("A"))
+
+    async with asyncio.timeout(5):
+        await coordinator.async_load_seen_incidents()
+
+    assert coordinator._seen_incident_ids == {"A"}
+    assert json.loads(history_path.read_text())["minor_version"] == 1

@@ -130,7 +130,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             person_entity_id=entry.data[CONF_PERSON_ENTITY_ID],
         )
     else:
-        _LOGGER.error("Unknown instance type: %s", instance_type)
+        _LOGGER.error("Unknown ABC Emergency instance type")
         return False
 
     # Restore incident history before the first refresh so that incidents
@@ -141,6 +141,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data[DOMAIN][entry.entry_id] = coordinator
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    # A refresh still running after unload must not write history or fire events
+    entry.async_on_unload(coordinator.async_retire_history)
 
     # Register update listener for options
     entry.async_on_unload(entry.add_update_listener(async_update_options))
@@ -275,9 +278,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             ) is not None and other.entry_id != entry.entry_id:  # pragma: no cover
                 unique_id = f"{unique_id}_x"
             _LOGGER.warning(
-                "Migrated v2 entry unique id collided with %s; using %s instead",
-                colliding_entry.entry_id,
-                unique_id,
+                "Migrated v2 entry unique id collision; generated a distinct identifier",
             )
 
         hass.config_entries.async_update_entry(entry, data=v2_data, unique_id=unique_id, version=3)
@@ -298,7 +299,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 translation_key="legacy_v2_restore",
                 translation_placeholders={"restore": "; ".join(restore_parts)},
             )
-            _LOGGER.warning("Migrated v2 entry; restore required: %s", "; ".join(restore_parts))
+            _LOGGER.warning("Migrated v2 entry; restore required for configured options")
 
         _LOGGER.info("Migration from v2 to v3 successful")
 

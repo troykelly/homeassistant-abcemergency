@@ -15,16 +15,23 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-from dataclasses import replace
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
-from homeassistant.core import HomeAssistant
+from homeassistant.components.binary_sensor import BinarySensorEntity
+from homeassistant.core import CoreState, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.json import json_bytes
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
 )
+from homeassistant.util.file import WriteError
+from homeassistant.util.hass_dict import HassKey
+from homeassistant.util.json import json_loads
 
 from .api import ABCEmergencyClient
 from .const import (
@@ -53,6 +60,7 @@ from .const import (
     AlertLevelInfo,
     ContainmentState,
     Emergency,
+    EmergencySearchResponse,
     Feature,
     FeatureAlertTypeLiteral,
     Geometry,
@@ -84,6 +92,7 @@ from .warning_levels import (
 )
 
 if TYPE_CHECKING:
+    from aiohttp import ClientSession
     from homeassistant.config_entries import ConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
@@ -103,6 +112,69 @@ STORAGE_KEY_PREFIX = f"{DOMAIN}_seen_incidents"
 
 # Seen incident retention (days) - incidents older than this are cleaned up
 SEEN_INCIDENT_RETENTION_DAYS = 30
+
+
+@dataclass(slots=True)
+class _StateRequest:
+    """One in-flight state read and the number of callers awaiting it."""
+
+    task: asyncio.Task[EmergencySearchResponse]
+    waiters: int = 0
+
+
+# Keyed by state and by what the client talks to (session and endpoint)
+_STATE_REQUESTS: HassKey[dict[tuple[str, tuple[ClientSession, str]], _StateRequest]] = HassKey(
+    f"_{DOMAIN}_state_requests"
+)
+
+
+def _copy_response(response: EmergencySearchResponse) -> EmergencySearchResponse:
+    """Copy a parsed response so no two callers share nested data."""
+    try:
+        # A JSON round trip is far cheaper on the event loop than deepcopy
+        return cast(EmergencySearchResponse, json_loads(json_bytes(response)))
+    except TypeError:
+        # orjson rejects some text the response parser accepts, such as lone surrogates
+        return deepcopy(response)
+
+
+async def _async_fetch_state(
+    hass: HomeAssistant, client: ABCEmergencyClient, state: str
+) -> EmergencySearchResponse:
+    """Share identical in-flight state reads within this Home Assistant instance.
+
+    Finished responses are never cached. A cancelled caller leaves the read
+    running for the others; the read is cancelled when the last caller leaves.
+    Each caller owns the response it receives.
+    """
+    requests = hass.data.setdefault(_STATE_REQUESTS, {})
+    key = (state.lower(), client.request_scope)
+    request = requests.get(key)
+    if request is None or request.task.done():
+        request = requests[key] = _StateRequest(
+            hass.async_create_task(client.async_get_emergencies_by_state(state))
+        )
+
+        def release(task: asyncio.Task[EmergencySearchResponse]) -> None:
+            if not task.cancelled():
+                task.exception()  # Every caller may be gone; do not log it as lost
+            if (current := requests.get(key)) is not None and current.task is task:
+                del requests[key]
+
+        request.task.add_done_callback(release)
+
+    request.waiters += 1
+    try:
+        # Unlike awaiting the task, wait() does not forward our cancellation
+        await asyncio.wait([request.task])
+        response: EmergencySearchResponse = request.task.result()
+    finally:
+        request.waiters -= 1
+        if not request.waiters and not request.task.done():
+            del requests[key]
+            request.task.cancel()
+    # The last caller can take the original; the others need their own copy
+    return _copy_response(response) if request.waiters else response
 
 
 class _ContainmentSummary(TypedDict):
@@ -166,6 +238,37 @@ _EMPTY_FEATURE_METADATA = _FeatureMetadata(
 )
 
 
+class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
+    """Incident history store whose save reports failure.
+
+    ``Store.async_save`` logs and swallows write errors, so the data is read
+    back through the public load API of a second ``Store``. This instance
+    cannot load it: ``Store`` saves from inside its own load when it migrates
+    a file, and that load would then wait for itself.
+    """
+
+    async def async_save(self, data: dict[str, dict[str, str] | list[str]]) -> None:
+        """Save data and confirm that it reached storage.
+
+        Raises:
+            WriteError: If the data cannot be read back.
+        """
+        # A stopping Core defers the write, so there is nothing to read yet.
+        deferred = self.hass.state is CoreState.stopping
+        await super().async_save(data)
+        if deferred:
+            return
+        reader: Store[dict[str, dict[str, str] | list[str]]] = Store(
+            self.hass, self.version, self.key
+        )
+        try:
+            stored = await reader.async_load()
+        except HomeAssistantError as err:
+            raise WriteError(f"Cannot read back {self.key}") from err
+        if stored != data:
+            raise WriteError(f"{self.key} was not written")
+
+
 class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     """Coordinator for ABC Emergency data.
 
@@ -223,10 +326,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._geometry_cache_valid = True
         self._geometry_generation_lock = threading.Lock()
         self._refresh_lock = asyncio.Lock()
+        self._logged_failure_signature: tuple[tuple[str, int | None], ...] = ()
+        self._single_mode_error_key: tuple[str, int | None] | None = None
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
         self._seen_incidents: dict[str, str] = {}
+        self._persisted_seen_incidents: dict[str, str] = {}
+        self._has_persisted_seen_incidents: bool = False
+        self._history_removed: bool = False
         self._first_refresh: bool = True
 
         # Last time an ABC response was fetched and processed successfully (UTC).
@@ -245,11 +353,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._first_containment_check: bool = True
 
         # Storage for persisting seen incident IDs with timestamps
-        self._store: Store[dict[str, dict[str, str] | list[str]]] = Store(
+        self._store = _HistoryStore(
             hass,
             STORAGE_VERSION,
             f"{STORAGE_KEY_PREFIX}_{entry.entry_id}",
         )
+        # Serializes writes with retirement, so no write outlives removal
+        self._history_lock = asyncio.Lock()
 
     def async_invalidate_geometry_cache(self) -> None:
         """Invalidate geometry after config-entry unload or replacement."""
@@ -403,10 +513,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         if excluded_count > 0:
             _LOGGER.debug(
-                "Filtered out %d incidents from other states (keeping %d for %s)",
+                "Filtered out %d incidents from other states (keeping %d)",
                 excluded_count,
                 len(filtered),
-                target_state,
             )
 
         return filtered
@@ -431,7 +540,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Handle v2 format: dict with timestamps
         if "seen_incidents" in data and isinstance(data["seen_incidents"], dict):
             self._seen_incidents = dict(data["seen_incidents"])
-            self._cleanup_old_incidents()
+            self._persisted_seen_incidents = dict(self._seen_incidents)
+            self._has_persisted_seen_incidents = True
+            if self._cleanup_old_incidents():
+                await self._save_seen_incidents()
             self._first_refresh = False
             _LOGGER.debug(
                 "Loaded %d previously seen incident IDs from storage (v2 format)",
@@ -451,7 +563,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             # Save in v2 format to complete migration
             await self._save_seen_incidents()
 
-    def _cleanup_old_incidents(self) -> None:
+    def _cleanup_old_incidents(self) -> bool:
         """Remove incidents not seen in the retention period.
 
         Cleans up the _seen_incidents dict by removing entries with
@@ -482,13 +594,40 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         if to_remove:
             _LOGGER.debug("Cleaned up %d old incident IDs", len(to_remove))
+        return bool(to_remove)
 
     async def _save_seen_incidents(self) -> None:
-        """Save seen incident IDs to storage in v2 format."""
-        await self._store.async_save({"seen_incidents": self._seen_incidents})
+        """Save seen incident IDs to storage in v2 format when they change.
+
+        A snapshot counts as persisted only after a successful save, so a
+        failed write is retried by the next poll. An empty history is written
+        once, so that a restart does not treat the next poll as the first.
+        """
+        async with self._history_lock:
+            if self._history_removed:
+                return
+            if self._seen_incidents == self._persisted_seen_incidents and (
+                self._has_persisted_seen_incidents or self._first_refresh
+            ):
+                return
+            snapshot = dict(self._seen_incidents)
+            try:
+                await self._store.async_save({"seen_incidents": snapshot})
+            except WriteError as err:
+                _LOGGER.warning("Incident history not saved, will retry: %s", err)
+                return
+            self._persisted_seen_incidents = snapshot
+            self._has_persisted_seen_incidents = True
+
+    async def async_retire_history(self) -> None:
+        """Stop history writes and events, and wait for a write in progress."""
+        self._history_removed = True
+        async with self._history_lock:
+            pass
 
     async def async_remove_storage(self) -> None:
         """Remove storage file when config entry is removed."""
+        await self.async_retire_history()
         await self._store.async_remove()
 
     @staticmethod
@@ -499,12 +638,36 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             hass: Home Assistant instance.
             entry_id: Config entry id whose history store is removed.
         """
+        # A successful unload retires and drops the coordinator. One that is
+        # still registered belongs to a failed unload and can still write.
+        coordinator = hass.data.get(DOMAIN, {}).get(entry_id)
+        if isinstance(coordinator, ABCEmergencyCoordinator):
+            await coordinator.async_remove_storage()
+            return
         store: Store[dict[str, dict[str, str] | list[str]]] = Store(
             hass,
             STORAGE_VERSION,
             f"{STORAGE_KEY_PREFIX}_{entry_id}",
         )
         await store.async_remove()
+
+    @callback
+    def async_update_listeners(self) -> None:
+        """Notify binary sensors after every other listener.
+
+        Automations trigger on a binary sensor and then read the sensor
+        entities, for example ``notification_incident`` (#245). Platforms set up
+        concurrently, so registration order does not guarantee that.
+        """
+        self._listeners = dict(
+            sorted(
+                self._listeners.items(),
+                key=lambda item: isinstance(
+                    getattr(item[1][0], "__self__", None), BinarySensorEntity
+                ),
+            )
+        )
+        super().async_update_listeners()
 
     async def _async_update_data(self) -> CoordinatorData:
         """Serialize each fetch and processing transaction for HA refreshes."""
@@ -535,7 +698,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         elif self._instance_type == INSTANCE_TYPE_PERSON:
             data = await self._update_person_mode()
         else:
-            raise UpdateFailed(f"Unknown instance type: {self._instance_type}")
+            raise UpdateFailed("Unknown instance type")
         data = replace(
             data,
             last_successful_feed_check=self._last_successful_feed_check,
@@ -546,7 +709,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             ),
         )
 
-        if not self._is_current_entry():
+        # Ignore a refresh that completes after the entry was unloaded or removed.
+        if not self._is_current_entry() or self._history_removed:
             return data
 
         # Detect new incidents and fire events
@@ -575,6 +739,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Args:
             data: The processed coordinator data.
         """
+        # GPS loss carries a stale snapshot for display, but is not a fresh sighting.
+        if self._instance_type == INSTANCE_TYPE_PERSON and not data.location_available:
+            self._cleanup_old_incidents()
+            await self._save_seen_incidents()
+            return
+
         # Get current incident IDs
         current_ids = {incident.id for incident in data.incidents}
 
@@ -591,8 +761,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._seen_incidents.update(dict.fromkeys(current_ids, now))
         self._cleanup_old_incidents()
         self._first_refresh = False
-
-        # Persist to storage
         await self._save_seen_incidents()
 
     async def _update_state_mode(self) -> CoordinatorData:
@@ -601,14 +769,22 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             raise UpdateFailed("No state configured")
 
         try:
-            _LOGGER.debug("Fetching emergency data for state: %s", self._state)
-            response = await self._client.async_get_emergencies_by_state(self._state)
+            _LOGGER.debug("Fetching emergency data for configured state")
+            response = await _async_fetch_state(self.hass, self._client, self._state)
         except ABCEmergencyConnectionError as err:
-            raise UpdateFailed(f"Connection error: {err}") from err
+            category = (
+                "timeout"
+                if err.__cause__ and isinstance(err.__cause__, TimeoutError)
+                else "connection"
+            )
+            self._log_single_api_failure(category, None)
+            raise UpdateFailed("Connection error: ABC Emergency API request failed") from err
         except ABCEmergencyAPIError as err:
-            raise UpdateFailed(f"API error: {err}") from err
+            self._log_single_api_failure("api", err.status)
+            raise UpdateFailed("API error: ABC Emergency API request failed") from err
 
         self._last_feed_incomplete = False
+        self._logged_failure_signature = ()
         # Filter emergencies to only include those from the configured state
         # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
@@ -626,7 +802,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             feed_incomplete=data.feed_incomplete or self._last_feed_incomplete,
         )
         self._last_successful_feed_check = datetime.now(UTC)
+        self._single_mode_error_key = None
         return data
+
+    def _log_single_api_failure(self, category: str, status: int | None) -> None:
+        """Log a single-state API failure once until a successful request."""
+        key = (category, status)
+        if key == self._single_mode_error_key:
+            return
+        self._single_mode_error_key = key
+        if status is None:
+            _LOGGER.error("ABC Emergency %s request failed", category)
+        else:
+            _LOGGER.error("ABC Emergency API request failed: HTTP %s", status)
 
     async def _fetch_states_filtered(
         self, states: list[str]
@@ -647,9 +835,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         failures: list[tuple[str, Exception]] = []
         for state in states:
             try:
-                response = await self._client.async_get_emergencies_by_state(state)
+                response = await _async_fetch_state(self.hass, self._client, state)
             except (ABCEmergencyConnectionError, ABCEmergencyAPIError) as err:
-                _LOGGER.warning("Failed to fetch emergencies for state %s: %s", state, err)
                 failures.append((state, err))
                 continue
 
@@ -670,11 +857,42 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_feed_incomplete = (
             bool(failures) and len(failures) < len(states)
         ) or self._last_feed_incomplete
+        failure_signature = tuple(
+            sorted(
+                [
+                    (
+                        type(err).__name__,
+                        err.status if isinstance(err, ABCEmergencyAPIError) else None,
+                    )
+                    for _, err in failures
+                ],
+                key=lambda item: (item[0], item[1] is not None, item[1] or 0),
+            )
+        )
+        if failure_signature != self._logged_failure_signature:
+            self._logged_failure_signature = failure_signature
+            if failure_signature:
+                category, status = failure_signature[0]
+                if status is None:
+                    _LOGGER.warning(
+                        "ABC Emergency request failed for %d configured state(s) (%s)",
+                        len(failures),
+                        category,
+                    )
+                else:
+                    _LOGGER.warning(
+                        "ABC Emergency request failed for %d configured state(s) (%s, HTTP %s)",
+                        len(failures),
+                        category,
+                        status,
+                    )
         if failures and len(failures) == len(states):
             _, first_err = failures[0]
             if isinstance(first_err, ABCEmergencyConnectionError):
-                raise UpdateFailed(f"Connection error: {first_err}") from first_err
-            raise UpdateFailed(f"API error: {first_err}") from first_err
+                raise UpdateFailed(
+                    "Connection error: ABC Emergency API request failed"
+                ) from first_err
+            raise UpdateFailed("API error: ABC Emergency API request failed") from first_err
         return filtered_all, features_all, not failures
 
     async def _update_zone_mode(self) -> CoordinatorData:
@@ -687,7 +905,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if not states:
             raise UpdateFailed("Could not determine state from coordinates")
 
-        _LOGGER.debug("Fetching emergency data for zone at %s, %s", self._latitude, self._longitude)
+        _LOGGER.debug("Fetching emergency data for configured zone")
         filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
         data = await self._async_process_location_emergencies(
@@ -709,7 +927,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Get person's current location
         person_state = self.hass.states.get(self._person_entity_id)
         if person_state is None:
-            raise UpdateFailed(f"Person entity {self._person_entity_id} not found")
+            raise UpdateFailed("Configured person entity was not found")
 
         latitude = person_state.attributes.get("latitude")
         longitude = person_state.attributes.get("longitude")
@@ -717,7 +935,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if latitude is None or longitude is None:
             # Unknown location cannot prove that any previously known alert cleared.
             # Keep last known snapshot; entity availability communicates stale data.
-            _LOGGER.debug("Person %s has no location data", self._person_entity_id)
+            _LOGGER.debug("Configured person has no location data")
             if self.data is not None:
                 return replace(
                     self.data,
@@ -738,7 +956,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         states = get_states_for_radius(latitude, longitude, max(self._radii.values()))
         if not states:
             # Person might be outside Australia
-            _LOGGER.debug("Person %s is outside tracked area", self._person_entity_id)
+            _LOGGER.debug("Configured person is outside the supported area")
             return CoordinatorData(
                 incidents=[],
                 total_count=0,
@@ -750,7 +968,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 current_longitude=longitude,
             )
 
-        _LOGGER.debug("Fetching emergency data for person at %s, %s", latitude, longitude)
+        _LOGGER.debug("Fetching emergency data for configured person")
         filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
         data = await self._async_process_location_emergencies(
@@ -1124,7 +1342,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Cards without a stable id cannot be tracked or de-duplicated (issue #146).
         # Skip them rather than merge unidentified warnings under one entity.
         if not emergency.get("id"):
-            _LOGGER.warning("Skipping emergency card without an id: %s", emergency.get("headline"))
+            _LOGGER.warning("Skipping emergency card without an id")
             return None
 
         # Extract coordinates and geometry from raw geometry
@@ -1132,10 +1350,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             emergency["geometry"]
         )
         if location is None:
-            _LOGGER.warning(
-                "Could not extract location for emergency: %s",
-                emergency["id"],
-            )
+            _LOGGER.warning("Could not extract location for emergency")
             return None
 
         # Calculate distance and bearing if reference location provided
@@ -1496,11 +1711,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 event_data,
             )
 
-            _LOGGER.info(
-                "New %s incident detected: %s",
-                incident.event_type,
-                incident.headline,
-            )
+            _LOGGER.info("New emergency incident detected")
 
     def _fire_containment_events(self, data: CoordinatorData) -> None:
         """Fire events for containment state changes.
@@ -1693,11 +1904,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             incident, data, monitored_lat, monitored_lon
         )
         self.hass.bus.async_fire("abc_emergency_entered_polygon", event_data)
-        _LOGGER.info(
-            "Entered polygon: %s (%s)",
-            incident.headline,
-            incident.alert_text,
-        )
+        _LOGGER.info("Monitored location entered an emergency polygon")
 
     def _fire_exited_polygon_event(
         self,
@@ -1718,7 +1925,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             incident, data, monitored_lat, monitored_lon
         )
         self.hass.bus.async_fire("abc_emergency_exited_polygon", event_data)
-        _LOGGER.info("Exited polygon: %s", incident.headline)
+        _LOGGER.info("Monitored location exited an emergency polygon")
 
     def _fire_inside_polygon_event(
         self,
@@ -1786,10 +1993,4 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self.hass.bus.async_fire("abc_emergency_containment_severity_changed", event_data)
 
         direction = "escalated" if escalated else "de-escalated"
-        _LOGGER.info(
-            "Severity %s for %s: %s -> %s",
-            direction,
-            incident.headline,
-            previous_alert_text or previous_alert_level,
-            incident.alert_text or incident.alert_level,
-        )
+        _LOGGER.info("Emergency warning severity %s", direction)

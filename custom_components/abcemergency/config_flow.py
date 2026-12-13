@@ -183,8 +183,11 @@ class ABCEmergencyConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "cannot_connect"
             except ABCEmergencyAPIError:
                 errors["base"] = "api_error"
-            except Exception:
-                _LOGGER.exception("Unexpected error during API test")
+            except Exception as err:
+                _LOGGER.error(
+                    "Unexpected error during ABC Emergency API test (%s)",
+                    type(err).__name__,
+                )
                 errors["base"] = "unknown"
 
             if not errors:
@@ -504,8 +507,11 @@ class ABCEmergencyConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "cannot_connect"
             except ABCEmergencyAPIError:
                 errors["base"] = "api_error"
-            except Exception:
-                _LOGGER.exception("Unexpected error during API test")
+            except Exception as err:
+                _LOGGER.error(
+                    "Unexpected error during ABC Emergency API test (%s)",
+                    type(err).__name__,
+                )
                 errors["base"] = "unknown"
 
             if not errors:

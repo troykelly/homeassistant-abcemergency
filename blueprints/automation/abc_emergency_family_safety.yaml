@@ -73,34 +73,30 @@ trigger:
   - platform: state
     entity_id: !input family_member_nearest_sensor
     id: selected_incident
-  # Fires once when the selected record reaches each official tier, including
-  # an escalation while an alert is already active.
-  - platform: template
-    value_template: >-
-      {{ (state_attr(nearest_sensor, 'notification_incident') or {}).get('official_warning_tier')
-         == 'Emergency Warning' }}
-    id: tier
-  - platform: template
-    value_template: >-
-      {{ (state_attr(nearest_sensor, 'notification_incident') or {}).get('official_warning_tier')
-         == 'Watch and Act' }}
-    id: tier
-  - platform: template
-    value_template: >-
-      {{ (state_attr(nearest_sensor, 'notification_incident') or {}).get('official_warning_tier')
-         == 'Advice' }}
-    id: tier
+  # One state trigger covers both a new selection and tier changes. The
+  # condition below compares previous and current selected records.
 
 variables:
   member_name: !input family_member_name
   check_warnings: !input only_warn_for_warnings
-  incident: "{{ state_attr(nearest_sensor, 'notification_incident') or {} }}"
+  incident: "{{ (trigger.to_state.attributes.get('notification_incident') or {}) if trigger.id == 'selected_incident' and trigger.to_state else (state_attr(nearest_sensor, 'notification_incident') or {}) }}"
+  previous_incident: >-
+    {{ (trigger.from_state.attributes.get('notification_incident') or {}) if trigger.id == 'selected_incident' and trigger.from_state else {} }}
   tier: "{{ incident.get('official_warning_tier') or '' }}"
 
 condition:
-  # Tiered incidents notify from their tier trigger only (never twice);
-  # selected untiered records notify on change unless official-only is set.
-  - "{{ (trigger.id == 'tier' and tier != '') or (trigger.id == 'selected_incident' and tier == '' and not check_warnings) }}"
+  # Tiered incidents notify from their tier trigger only (never twice).
+  # State-trigger attribute refreshes are common (for example warning age), so
+  # only notify when a real selected incident id or tier changes. Empty/newly
+  # unavailable selection is a clear/outage, not an incident notification.
+  - >-
+    {{ trigger.id == 'selected_incident'
+       and incident.get('id')
+       and (
+         incident.get('id') != previous_incident.get('id')
+         or tier != (previous_incident.get('official_warning_tier') or '')
+       )
+       and (tier != '' or not check_warnings) }}
 
 action:
   - device_id: !input notify_device

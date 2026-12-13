@@ -470,6 +470,98 @@ async def test_family_untiered_hazard_after_tiered_alert_is_not_duplicated(
 
 
 @pytest.mark.parametrize("mode", MODES)
+async def test_family_state_trigger_ignores_attribute_only_updates(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """Age and distance attribute changes do not retrigger selected-incident notices."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        await feed.poll(_response(UNTIERED_EXTREME))
+        assert len(calls) == 1
+        calls.clear()
+        await feed.poll(_response(UNTIERED_EXTREME))
+
+    assert calls == [], _messages(calls)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_family_cleared_selected_incident_does_not_notify_unknown(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """Clearing the selected record is not a new incident notification."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        await feed.poll(_response(UNTIERED_EXTREME))
+        assert len(calls) == 1
+        calls.clear()
+        await feed.poll(_response())
+        assert calls == []
+        await feed.poll(_response(UNTIERED_EXTREME))
+
+    assert len(calls) == 1, _messages(calls)
+    assert "Storm hazard Hornsby" in calls[0].data["message"]
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_family_outage_selected_sensor_does_not_notify_unknown(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """An unavailable nearest sensor cannot be mistaken for an incident."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        nearest = _entity(hass, zone_entry, "sensor", "nearest_incident")
+        hass.states.async_set(nearest, "unavailable")
+        await hass.async_block_till_done()
+
+    assert calls == [], _messages(calls)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_family_warning_cleared_to_no_incident_does_not_notify_again(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """A cleared selected warning is not a second alert or an unknown hazard."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        await feed.poll(_response(ADVICE_FLOOD))
+        assert len(calls) == 1
+        calls.clear()
+        await feed.poll(_response())
+        assert calls == []
+        await feed.poll(_response(ADVICE_FLOOD))
+
+    assert len(calls) == 1, _messages(calls)
+    assert "Flood Advice Neutral Bay" in calls[0].data["message"]
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_family_warning_recovery_notifies_new_selection(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """A real incident appearing after a clear is eligible for one notification."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        await feed.poll(_response(ADVICE_FLOOD))
+        assert len(calls) == 1
+        calls.clear()
+        await feed.poll(_response())
+        assert calls == []
+        await feed.poll(_response(UNTIERED_EXTREME))
+        assert len(calls) == 1
+        message = calls[0].data["message"]
+        calls.clear()
+        await feed.poll(_response(UNTIERED_EXTREME))
+
+    assert calls == []
+    assert "Storm hazard Hornsby" in message
+
+
+@pytest.mark.parametrize("mode", MODES)
 async def test_family_waits_until_selected_record_exists(
     hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
 ) -> None:

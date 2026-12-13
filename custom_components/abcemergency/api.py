@@ -57,6 +57,11 @@ class ABCEmergencyClient:
         self._session = session
         self._base_url = base_url.rstrip("/")
 
+    @property
+    def request_scope(self) -> tuple[ClientSession, str]:
+        """Return what identifies this client's upstream: session and endpoint."""
+        return (self._session, self._base_url)
+
     async def _async_request(
         self,
         endpoint: str,

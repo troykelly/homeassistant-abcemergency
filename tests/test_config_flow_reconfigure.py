@@ -8,6 +8,7 @@ so existing automations that reference the entities keep working.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
 
@@ -15,7 +16,11 @@ import pytest
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
@@ -525,6 +530,7 @@ class TestReconfigurePerson:
         assert updated.unique_id == "abc_emergency_person_person_jane"
         # Radii are preserved, not reset.
         assert updated.data[CONF_RADIUS_BUSHFIRE] == 50
+        await hass.async_block_till_done()
 
     async def test_duplicate_person_does_not_change_entry(
         self,
@@ -583,7 +589,17 @@ class TestReconfigurePerson:
         )
         entry_registration = ent_reg.async_get("person.jane")
         assert entry_registration is not None
-        ent_reg.async_update_entity(entry_registration.entity_id, name="Registry Jane")
+        updated_registration = entry_registration.__class__(
+            **{
+                **{
+                    attribute: getattr(entry_registration, attribute)
+                    for attribute in entry_registration.__slots__
+                    if attribute not in {"domain", "_cache", "__weakref__"}
+                },
+                "name": "Registry Jane",
+            }
+        )
+        ent_reg.entities[entry_registration.entity_id] = updated_registration
         hass.states.async_set("person.jane", "home", {"friendly_name": "State Jane"})
 
         entry = MockConfigEntry(
@@ -611,6 +627,9 @@ class TestReconfigurePerson:
         assert updated is not None
         # The registry name must win over the state's friendly_name.
         assert updated.data[CONF_PERSON_NAME] == "Registry Jane"
+        await hass.async_block_till_done()
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=60))
+        await hass.async_block_till_done()
 
     async def test_falls_back_to_entity_id_when_no_name_available(
         self,

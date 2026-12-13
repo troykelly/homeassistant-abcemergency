@@ -98,19 +98,15 @@ class ABCEmergencyClient:
                 return data
 
         except TimeoutError as err:
-            _LOGGER.error("Timeout connecting to ABC Emergency API")
             raise ABCEmergencyConnectionError("Timeout connecting to ABC Emergency API") from err
 
         except ClientResponseError as err:
-            _LOGGER.error("HTTP error from ABC Emergency API: status %s", err.status)
-            raise ABCEmergencyAPIError(f"HTTP error {err.status}") from err
+            raise ABCEmergencyAPIError(f"HTTP error {err.status}", status=err.status) from err
 
         except ClientError as err:
-            _LOGGER.error("Connection error to ABC Emergency API")
             raise ABCEmergencyConnectionError("Connection error to ABC Emergency API") from err
 
         except json.JSONDecodeError as err:
-            _LOGGER.error("Invalid JSON response from ABC Emergency API")
             raise ABCEmergencyAPIError("Invalid JSON response from ABC Emergency API") from err
 
     async def async_get_emergencies_by_state(

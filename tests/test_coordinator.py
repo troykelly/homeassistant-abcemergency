@@ -1316,6 +1316,7 @@ class TestCoordinatorEdgeCases:
         hass: HomeAssistant,
         mock_client: MagicMock,
         mock_config_entry_person: MockConfigEntry,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """Test person mode outside Australia returns empty data with location."""
         # Set up person entity in London
@@ -1333,8 +1334,18 @@ class TestCoordinatorEdgeCases:
             person_entity_id="person.john",
         )
 
-        data = await coordinator._async_update_data()
+        with caplog.at_level("DEBUG"):
+            data = await coordinator._async_update_data()
 
+        integration_log = "\n".join(
+            record.getMessage()
+            for record in caplog.records
+            if record.name.startswith("custom_components.abcemergency")
+        )
+        assert "person.john" not in integration_log
+        assert "London" not in integration_log
+        assert "51.5074" not in integration_log
+        assert "-0.1278" not in integration_log
         assert data.total_count == 0
         assert data.location_available is True
         assert data.current_latitude == 51.5074
@@ -5918,6 +5929,7 @@ class TestLastSuccessfulFeedCheck:
         mock_config_entry_person: MockConfigEntry,
         empty_api_response: dict,
         freezer: FrozenDateTimeFactory,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """A skipped GPS poll makes no ABC request and keeps the last success time."""
         mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
@@ -5935,9 +5947,19 @@ class TestLastSuccessfulFeedCheck:
         hass.states.async_set("person.john", "unknown", {})
         mock_client.async_get_emergencies_by_state.reset_mock()
         freezer.move_to("2026-12-04T01:05:00+00:00")
-        data = await coordinator._async_update_data()
+        with caplog.at_level("DEBUG"):
+            data = await coordinator._async_update_data()
 
         mock_client.async_get_emergencies_by_state.assert_not_called()
+        coordinator_records = [
+            record
+            for record in caplog.records
+            if record.name.startswith("custom_components.abcemergency")
+        ]
+        integration_log = "\n".join(record.getMessage() for record in coordinator_records)
+        assert "person.john" not in integration_log
+        assert "33.8688" not in integration_log
+        assert "151.2093" not in integration_log
         assert data.location_available is False
         assert data.last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
 
@@ -6155,6 +6177,9 @@ class TestIssue122PartialStateFailure:
         assert "configured state" in caplog.text
         assert "nsw" not in caplog.text
         assert "AUREMER-vic-partial" not in caplog.text
+        assert (
+            len([record for record in caplog.records if record.name.endswith("coordinator")]) == 1
+        )
 
     async def test_person_mode_keeps_successful_state_when_other_state_fails(
         self,
@@ -6196,6 +6221,9 @@ class TestIssue122PartialStateFailure:
         assert data.feed_complete is False
         assert "configured state" in caplog.text
         assert "vic" not in caplog.text
+        assert (
+            len([record for record in caplog.records if record.name.endswith("coordinator")]) == 1
+        )
 
     async def test_zone_mode_marks_feed_incomplete_when_one_state_fails(
         self,

@@ -7,8 +7,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.update_coordinator import UpdateFailed
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency.api import ABCEmergencyClient
+from custom_components.abcemergency.const import INSTANCE_TYPE_STATE
+from custom_components.abcemergency.coordinator import ABCEmergencyCoordinator
 from custom_components.abcemergency.exceptions import (
     ABCEmergencyAPIError,
     ABCEmergencyConnectionError,
@@ -85,7 +90,7 @@ async def test_http_error_log_omits_query_and_exception_text(
         await client.async_get_emergencies_by_geohash(["secret-geohash"])
 
     output = caplog.text
-    assert "503" in output
+    assert "503" not in output
     assert "secret-geohash" not in output
     assert "response body" not in output
     assert "https://" not in output
@@ -120,3 +125,46 @@ async def test_request_failure_categories_are_preserved_without_private_details(
     assert safe_message in str(caught.value)
     assert "secret" not in str(caught.value)
     assert "secret" not in caplog.text
+
+
+async def test_timeout_logs_once_and_next_success_recovers(
+    hass: HomeAssistant,
+    mock_config_entry_data_state: dict[str, object],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A repeated failure logs once per state; a later success resets that state."""
+    session = MagicMock(spec=aiohttp.ClientSession)
+    timed_out = AsyncMock()
+    timed_out.raise_for_status = MagicMock(side_effect=TimeoutError("private details"))
+    healthy = AsyncMock()
+    healthy.raise_for_status = MagicMock()
+    healthy.json = AsyncMock(return_value={"emergencies": [], "features": [], "stateName": "nsw"})
+    responses = [timed_out, timed_out, healthy, timed_out]
+    session.get = MagicMock(side_effect=[AsyncContextManager(response) for response in responses])
+    client = ABCEmergencyClient(session)
+
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        client,
+        MockConfigEntry(
+            domain="abcemergency",
+            data=mock_config_entry_data_state,
+            unique_id="privacy-state",
+        ),
+        instance_type=INSTANCE_TYPE_STATE,
+        state="nsw",
+    )
+
+    with caplog.at_level(logging.ERROR):
+        for _ in range(2):
+            with pytest.raises(UpdateFailed):
+                await coordinator._update_state_mode()
+        assert len(caplog.records) == 1
+        await coordinator._update_state_mode()
+        with pytest.raises(UpdateFailed):
+            await coordinator._update_state_mode()
+
+    assert len(caplog.records) == 2
+    assert "timeout" in caplog.text
+    assert "private details" not in caplog.text
+    assert "nsw" not in caplog.text

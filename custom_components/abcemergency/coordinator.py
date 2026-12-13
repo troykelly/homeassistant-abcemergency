@@ -199,6 +199,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
+        self._logged_failure_signature: tuple[tuple[str, int | None], ...] = ()
+        self._single_mode_error_key: tuple[str, int | None] | None = None
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
@@ -534,11 +536,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             _LOGGER.debug("Fetching emergency data for configured state")
             response = await self._client.async_get_emergencies_by_state(self._state)
         except ABCEmergencyConnectionError as err:
+            category = (
+                "timeout"
+                if err.__cause__ and isinstance(err.__cause__, TimeoutError)
+                else "connection"
+            )
+            self._log_single_api_failure(category, None)
             raise UpdateFailed("Connection error: ABC Emergency API request failed") from err
         except ABCEmergencyAPIError as err:
+            self._log_single_api_failure("api", err.status)
             raise UpdateFailed("API error: ABC Emergency API request failed") from err
 
         self._last_feed_incomplete = False
+        self._logged_failure_signature = ()
         # Filter emergencies to only include those from the configured state
         # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
@@ -556,7 +566,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             feed_incomplete=data.feed_incomplete or self._last_feed_incomplete,
         )
         self._last_successful_feed_check = datetime.now(UTC)
+        self._single_mode_error_key = None
         return data
+
+    def _log_single_api_failure(self, category: str, status: int | None) -> None:
+        """Log a single-state API failure once until a successful request."""
+        key = (category, status)
+        if key == self._single_mode_error_key:
+            return
+        self._single_mode_error_key = key
+        if status is None:
+            _LOGGER.error("ABC Emergency %s request failed", category)
+        else:
+            _LOGGER.error("ABC Emergency API request failed: HTTP %s", status)
 
     async def _fetch_states_filtered(
         self, states: list[str]
@@ -579,10 +601,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             try:
                 response = await self._client.async_get_emergencies_by_state(state)
             except (ABCEmergencyConnectionError, ABCEmergencyAPIError) as err:
-                _LOGGER.warning(
-                    "Failed to fetch emergencies for configured state (%s)",
-                    type(err).__name__,
-                )
                 failures.append((state, err))
                 continue
 
@@ -603,6 +621,32 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_feed_incomplete = (
             bool(failures) and len(failures) < len(states)
         ) or self._last_feed_incomplete
+        failure_signature = tuple(
+            sorted(
+                (
+                    type(err).__name__,
+                    err.status if isinstance(err, ABCEmergencyAPIError) else None,
+                )
+                for _, err in failures
+            )
+        )
+        if failure_signature != self._logged_failure_signature:
+            self._logged_failure_signature = failure_signature
+            if failure_signature:
+                category, status = failure_signature[0]
+                if status is None:
+                    _LOGGER.warning(
+                        "ABC Emergency request failed for %d configured state(s) (%s)",
+                        len(failures),
+                        category,
+                    )
+                else:
+                    _LOGGER.warning(
+                        "ABC Emergency request failed for %d configured state(s) (%s, HTTP %s)",
+                        len(failures),
+                        category,
+                        status,
+                    )
         if failures and len(failures) == len(states):
             _, first_err = failures[0]
             if isinstance(first_err, ABCEmergencyConnectionError):

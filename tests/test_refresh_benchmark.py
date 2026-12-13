@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -9,121 +10,130 @@ from unittest.mock import patch
 
 import pytest
 
-from custom_components.abcemergency.refresh_benchmark import (
+from scripts.refresh_benchmark import (
+    BenchmarkResult,
+    _git,
     _percentile,
-    main,
     run_benchmark,
 )
 
+ROOT = Path(__file__).parents[1]
+BORDER = "AUREMER-BENCH-00000"
+# Every fifth incident belongs to the ACT, so the NSW state entry must not list it.
+ACT_ONLY = "AUREMER-BENCH-00009"
 
-def test_benchmark_runs_real_coordinator_and_reports_observed_counts() -> None:
-    report = run_benchmark(sizes=(2,), repeats=2)
-    case = report["cases"]["2"]
+
+def _run_command(*args: str) -> subprocess.CompletedProcess[str]:
+    """Run the documented command in its own interpreter, as a developer does."""
+    return subprocess.run(
+        [sys.executable, "scripts/refresh_benchmark.py", *args],
+        cwd=ROOT,
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+
+
+def _report(*args: str) -> BenchmarkResult:
+    result: BenchmarkResult = json.loads(_run_command(*args).stdout)
+    return result
+
+
+@pytest.fixture(scope="module")
+def report() -> BenchmarkResult:
+    """Run one real ten-incident case."""
+    return _report("--sizes", "10", "--repeats", "2")
+
+
+def test_counts_come_from_the_running_integration(report: BenchmarkResult) -> None:
+    case = report["cases"]["10"]
+    initial = case["counts"]["initial"]
+    unchanged = case["counts"]["unchanged"]
+
+    # Three entries: one NSW state entry and two zones which each fetch the
+    # shared NSW and ACT feeds (and VIC, which is inside the 100 km radius).
+    assert initial["upstream_requests_by_state"] == {"act": 2, "nsw": 3, "vic": 2}
+    assert initial["upstream_requests"] == 7
+    assert unchanged["upstream_requests"] == 14
+    # 8 state + 10 + 10 zone cards; only zones prepare geometry.
+    assert initial["incident_projections"] == 28
+    assert initial["geometry_preparations"] == 20
+    assert unchanged["geometry_preparations"] == 40
+    assert initial["store_saves"] == 3
+    assert unchanged["store_saves"] == 6
+    assert case["entities"] > 28
+
+
+def test_state_writes_and_recorder_rows_are_observed(report: BenchmarkResult) -> None:
+    case = report["cases"]["10"]
+    initial = case["counts"]["initial"]
+    unchanged = case["counts"]["unchanged"]
+
+    assert initial["state_writes"] == initial["state_changes"] == case["entities"]
+    # An unchanged feed still rewrites entities; only some really change.
+    assert unchanged["state_writes"] == 2 * case["entities"]
+    assert 0 < unchanged["state_changes"] < unchanged["state_writes"]
+    assert unchanged["state_value_changes"] < unchanged["state_changes"]
+    assert unchanged["recorded_state_rows"] == unchanged["state_changes"]
+    assert 0 < unchanged["recorded_attribute_bytes"] <= unchanged["published_attribute_bytes"]
+    assert report["recorder_measurement"] == "local_sqlite_recorder"
+
+
+def test_events_and_outputs_match_expectations(report: BenchmarkResult) -> None:
+    case = report["cases"]["10"]
+
+    assert case["counts"]["initial"]["events"] == {}
+    assert case["counts"]["unchanged"]["events"] == {"abc_emergency_inside_polygon": 2}
+    assert case["counts"]["changed"]["events"] == {
+        "abc_emergency_containment_severity_changed": 1,
+        "abc_emergency_inside_polygon": 1,
+    }
+    # Home is inside the polygon; Cabin is inside its hole.
+    assert case["entries"]["bench_home"]["containing"] == [BORDER]
+    assert case["entries"]["bench_cabin"]["containing"] == []
+    # The border duplicate is merged and the ACT card is filtered from NSW.
+    home = case["entries"]["bench_home"]
+    assert home["incident_count"] == 10
+    assert home["order_head"][:2] == [BORDER, "AUREMER-BENCH-00001"]
+    assert home["alert_levels"] == {"extreme": 1, "moderate": 9}
+    assert case["entries"]["bench_state nsw"]["incident_count"] == 8
+    assert ACT_ONLY not in case["entries"]["bench_state nsw"]["order_head"]
+    assert report["parity"] == dict.fromkeys(report["parity"], True)
+
+
+def test_counts_and_outputs_repeat_between_runs(report: BenchmarkResult) -> None:
+    again = _report("--sizes", "10", "--repeats", "2")
+    for key in ("counts", "outputs", "entries", "entities"):
+        assert again["cases"]["10"][key] == report["cases"]["10"][key]
+
+
+def test_timings_environment_and_memory_are_reported(report: BenchmarkResult) -> None:
+    case = report["cases"]["10"]
+    timing = case["timing"]
 
     assert report["baseline_revision"]
-    assert report["environment"]["python"]
-    assert case["upstream_requests"] == 3
-    assert case["incident_projections"] == 6
-    assert case["geometry_preparations"] == 6
-    assert case["store_saves"] == 3
-    assert case["unchanged_poll_state_changes"] == 0
-    assert case["changed_warning_state_changes"] == 1
-    assert case["border_duplicate_count"] == 1
-    assert case["polygon_hole_count"] == 2
-    assert case["attribute_bytes_estimate"] > 0
-    assert case["recorder_measurement"] == "estimate_only"
-    assert report["parity"]["repeat_runs"] is True
-    assert report["parity"]["warning_levels"] is True
-    assert report["parity"]["containment"] is True
-    assert report["parity"]["ordering"] is True
-    assert report["parity"]["events"] is True
-    assert report["timing"]["refresh_ms"]["p50"] > 0
-    assert report["timing"]["event_loop_delay_ms"]["p99"] >= 0
-    assert report["peak_memory_bytes"] > 0
+    assert report["environment"]["homeassistant"]
+    assert case["peak_traced_memory_bytes"] > 0
+    assert timing["setup_ms"] > 0
+    assert timing["unchanged_refresh_ms"]["samples"] == 2
+    assert timing["unchanged_update_ms"]["p50"] > 0
+    assert timing["unchanged_publish_ms"]["p50"] > 0
+    assert timing["changed_refresh_ms"]["samples"] == 1
+    # Sampled while refreshes run, not once after each of them.
+    assert timing["unchanged_event_loop_delay_ms"]["samples"] > 2
+    assert timing["changed_event_loop_delay_ms"]["samples"] >= 1
 
 
-def test_unchanged_and_changed_warning_runs_are_distinguished() -> None:
-    result = run_benchmark(sizes=(2,), repeats=2)
-    case = result["cases"]["2"]
-
-    assert case["unchanged_poll_state_changes"] == 0
-    assert case["changed_warning_state_changes"] == 1
-    assert case["border_duplicate_count"] > 0
-    assert case["polygon_hole_count"] > 0
-
-
-def test_benchmark_rejects_invalid_inputs() -> None:
+@pytest.mark.parametrize(("sizes", "repeats"), [((), 1), ((0,), 1), ((1,), 0)])
+def test_benchmark_rejects_invalid_inputs(sizes: tuple[int, ...], repeats: int) -> None:
     with pytest.raises(ValueError, match="positive"):
-        run_benchmark(sizes=(0,))
-    with pytest.raises(ValueError, match="positive"):
-        run_benchmark(repeats=0)
+        run_benchmark(sizes=sizes, repeats=repeats)
 
 
 def test_percentile_sorts_values() -> None:
     assert _percentile([9, 1, 5], 0.5) == 5
 
 
-def test_main_prints_report(capsys: pytest.CaptureFixture[str]) -> None:
-    report = main()
-    assert '"baseline_revision"' in report
-    assert capsys.readouterr().out.strip() == report
-
-
-def test_benchmark_module_main_guard() -> None:
-    import custom_components.abcemergency.refresh_benchmark as benchmark
-
-    source = Path(benchmark.__file__).read_text()
-    guard = source[source.rfind('if __name__ == "__main__":') :]
-    namespace = {"__name__": "__main__", "main": main}
-    with patch("custom_components.abcemergency.refresh_benchmark.main") as mocked_main:
-        namespace["main"] = mocked_main
-        exec(compile(guard, "benchmark_guard", "exec"), namespace)
-    mocked_main.assert_called_once_with()
-
-
-def test_revision_falls_back_when_git_is_unavailable() -> None:
-    with patch(
-        "custom_components.abcemergency.refresh_benchmark.subprocess.run",
-        side_effect=FileNotFoundError,
-    ):
-        result = run_benchmark(sizes=(1,), repeats=1)
-    assert result["baseline_revision"] == "unavailable"
-
-
-def test_script_main_guard_executes() -> None:
-    import custom_components.abcemergency.refresh_benchmark as benchmark
-
-    source = Path(benchmark.__file__).read_text()
-    guard = source[source.rfind('if __name__ == "__main__":') :]
-    with patch.object(benchmark, "main") as benchmark_main:
-        exec(
-            compile(guard, "guard", "exec"),
-            {"__name__": "__main__", "main": benchmark_main},
-        )
-    benchmark_main.assert_called_once_with()
-
-
-def test_documented_module_command_emits_json() -> None:
-    root = Path(__file__).parents[1]
-    completed = subprocess.run(
-        [sys.executable, "-m", "custom_components.abcemergency.refresh_benchmark"],
-        cwd=root,
-        capture_output=True,
-        check=True,
-        text=True,
-    )
-    assert '"cases"' in completed.stdout
-    assert '"baseline_revision"' in completed.stdout
-
-
-def test_documented_wrapper_command_emits_json() -> None:
-    root = Path(__file__).parents[1]
-    completed = subprocess.run(
-        [sys.executable, "scripts/refresh-benchmark.py"],
-        cwd=root,
-        capture_output=True,
-        check=True,
-        text=True,
-    )
-    assert '"cases"' in completed.stdout
-    assert '"baseline_revision"' in completed.stdout
+def test_report_survives_missing_git() -> None:
+    with patch("scripts.refresh_benchmark.subprocess.run", side_effect=FileNotFoundError):
+        assert _git("rev-parse", "HEAD") == "unavailable"

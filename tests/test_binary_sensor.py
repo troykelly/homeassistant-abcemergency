@@ -185,6 +185,126 @@ class TestGetLocationEmergencyAttrs:
         replacement = CoordinatorData(incidents=[incident])
         assert _binary_incident_groups(replacement) is not first
 
+    def test_binary_replacement_snapshot_refreshes_warning_metadata(
+        self, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """Replacement snapshots rebuild cached containment status and source fields."""
+        from dataclasses import replace
+
+        old = replace(
+            mock_incident_bushfire,
+            warning_age_seconds=60,
+            warning_freshness="current",
+            source="Old agency",
+        )
+        first = CoordinatorData(containing_incidents=[old])
+        initial = _get_inside_polygon_attributes(first)["incidents"][0]
+        assert initial["warning_age_text"] == "1 minute ago"
+        assert initial["source"] == "Old agency"
+        new = replace(
+            old,
+            headline="Updated warning",
+            warning_age_seconds=3600,
+            warning_freshness="stale",
+            source="New agency",
+        )
+        second = dataclasses.replace(first, containing_incidents=[new])
+        refreshed = _get_inside_polygon_attributes(second)["incidents"][0]
+        assert refreshed["headline"] == "Updated warning"
+        assert refreshed["warning_age_text"] == "1 hour ago"
+        assert refreshed["warning_status"] != initial["warning_status"]
+        assert refreshed["source"] == "New agency"
+
+    def test_all_binary_outputs_match_legacy_reference_across_modes(self) -> None:
+        """Every binary description retains legacy outputs for all instance modes."""
+        from custom_components.abcemergency.binary_sensor import (
+            _is_active_alert,
+        )
+
+        records = [
+            MagicMock(
+                id="advice",
+                alert_level=AlertLevel.ADVICE,
+                distance_km=2.0,
+                headline="Advice",
+                direction="N",
+            ),
+            MagicMock(
+                id="emergency",
+                alert_level=AlertLevel.EMERGENCY,
+                distance_km=4.0,
+                headline="Emergency",
+                direction="S",
+            ),
+        ]
+        expected = {
+            INSTANCE_TYPE_STATE: {
+                "active_alert": True,
+                "emergency_warning": {"count": 1, "headline": "Emergency"},
+                "watch_and_act": {"count": 1, "headline": "Emergency"},
+                "advice": {"count": 2, "headline": "Advice"},
+            },
+            INSTANCE_TYPE_ZONE: {
+                "active_alert": True,
+                "emergency_warning": {
+                    "count": 1,
+                    "nearest_headline": "Emergency",
+                    "nearest_distance_km": 4.0,
+                    "nearest_direction": "S",
+                },
+                "watch_and_act": {
+                    "count": 1,
+                    "nearest_headline": "Emergency",
+                    "nearest_distance_km": 4.0,
+                    "nearest_direction": "S",
+                },
+                "advice": {
+                    "count": 2,
+                    "nearest_headline": "Advice",
+                    "nearest_distance_km": 2.0,
+                    "nearest_direction": "N",
+                },
+            },
+            INSTANCE_TYPE_PERSON: {
+                "active_alert": True,
+                "emergency_warning": {
+                    "count": 1,
+                    "nearest_headline": "Emergency",
+                    "nearest_distance_km": 4.0,
+                    "nearest_direction": "S",
+                },
+                "watch_and_act": {
+                    "count": 1,
+                    "nearest_headline": "Emergency",
+                    "nearest_distance_km": 4.0,
+                    "nearest_direction": "S",
+                },
+                "advice": {
+                    "count": 2,
+                    "nearest_headline": "Advice",
+                    "nearest_distance_km": 2.0,
+                    "nearest_direction": "N",
+                },
+            },
+        }
+        for mode, expected_values in expected.items():
+            data = CoordinatorData(
+                instance_type=mode,
+                incidents=list(records),
+                total_count=2,
+                nearby_count=2,
+                highest_alert_level=AlertLevel.EMERGENCY,
+            )
+            actual = {}
+            for description in BINARY_SENSOR_DESCRIPTIONS:
+                if description.key == "active_alert":
+                    actual[description.key] = _is_active_alert(data)
+                else:
+                    actual[description.key] = (
+                        description.attr_fn(data) if description.attr_fn else None
+                    )
+            assert actual == expected_values
+
     def test_binary_attribute_mutation_is_isolated(self) -> None:
         """Caller mutation cannot change serialized containment attributes."""
         incident = MagicMock(
@@ -224,7 +344,8 @@ class TestGetLocationEmergencyAttrs:
                 for i in range(20)
             ]
         )
-        data = CoordinatorData(incidents=incidents, containing_incidents=list(incidents))
+        containing = list(incidents)
+        data = CoordinatorData(incidents=incidents, containing_incidents=containing)
         with patch(
             "custom_components.abcemergency.binary_sensor._binary_incident_groups",
             wraps=_binary_incident_groups,
@@ -235,6 +356,7 @@ class TestGetLocationEmergencyAttrs:
                 _get_containment_attributes_for_level(data, (AlertLevel.EMERGENCY,))
         assert lookup.call_count == 15
         assert incidents.iterations == 5
+        assert len(data._binary_projection.by_level[AlertLevel.EMERGENCY]) == 20
 
 
 class TestGetEmergencyAttrs:

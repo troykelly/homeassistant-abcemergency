@@ -17,6 +17,7 @@ from custom_components.abcemergency.const import (
     CONF_STATE,
     CONF_ZONE_NAME,
     DOMAIN,
+    INSTANCE_TYPE_PERSON,
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
     AlertLevel,
@@ -375,6 +376,121 @@ class TestPerSnapshotIncidentProjection:
         assert second[0]["headline"] != "caller mutation"
         assert convert.call_count == len(copied.incidents)
 
+    def test_sensor_outputs_match_legacy_reference_across_modes(
+        self,
+        mock_incident_bushfire: EmergencyIncident,
+        mock_incident_flood: EmergencyIncident,
+        mock_incident_storm: EmergencyIncident,
+    ) -> None:
+        """All sensor attributes equal fixed legacy outputs for each mode."""
+        from dataclasses import replace
+
+        incidents = [
+            replace(mock_incident_bushfire, contains_point=True),
+            mock_incident_flood,
+            mock_incident_storm,
+        ]
+        expected = {
+            INSTANCE_TYPE_STATE: {
+                "incidents_total": {
+                    "incidents": [_incident_to_dict(item) for item in incidents],
+                    "containing_count": None,
+                    "inside_polygon": None,
+                    "highest_containing_level": None,
+                    "highest_containing_official_warning_tier": None,
+                    "highest_hazard_severity": None,
+                },
+                "bushfires": {
+                    "incidents": [_incident_to_dict(incidents[0])],
+                    "containing_count": None,
+                },
+                "floods": {
+                    "incidents": [_incident_to_dict(incidents[1])],
+                    "containing_count": None,
+                },
+                "storms": {
+                    "incidents": [_incident_to_dict(incidents[2])],
+                    "containing_count": None,
+                },
+                "emergency_warnings": {
+                    "incidents": [_incident_to_dict(incidents[0])],
+                    "containing_count": None,
+                },
+            },
+            INSTANCE_TYPE_ZONE: {
+                "incidents_total": {
+                    "incidents": [_incident_to_dict(item) for item in incidents],
+                    "containing_count": 1,
+                    "inside_polygon": True,
+                    "highest_containing_level": AlertLevel.EMERGENCY,
+                    "highest_containing_official_warning_tier": None,
+                    "highest_hazard_severity": None,
+                },
+                "bushfires": {
+                    "incidents": [_incident_to_dict(incidents[0])],
+                    "containing_count": 1,
+                },
+                "floods": {"incidents": [_incident_to_dict(incidents[1])], "containing_count": 0},
+                "storms": {"incidents": [_incident_to_dict(incidents[2])], "containing_count": 0},
+                "emergency_warnings": {
+                    "incidents": [_incident_to_dict(incidents[0])],
+                    "containing_count": 1,
+                },
+            },
+            INSTANCE_TYPE_PERSON: {
+                "incidents_total": {
+                    "incidents": [_incident_to_dict(item) for item in incidents],
+                    "containing_count": 1,
+                    "inside_polygon": True,
+                    "highest_containing_level": AlertLevel.EMERGENCY,
+                    "highest_containing_official_warning_tier": None,
+                    "highest_hazard_severity": None,
+                },
+                "bushfires": {
+                    "incidents": [_incident_to_dict(incidents[0])],
+                    "containing_count": 1,
+                },
+                "floods": {"incidents": [_incident_to_dict(incidents[1])], "containing_count": 0},
+                "storms": {"incidents": [_incident_to_dict(incidents[2])], "containing_count": 0},
+                "emergency_warnings": {
+                    "incidents": [_incident_to_dict(incidents[0])],
+                    "containing_count": 1,
+                },
+            },
+        }
+        for mode, goldens in expected.items():
+            data = CoordinatorData(
+                instance_type=mode,
+                incidents=incidents,
+                containing_incidents=[incidents[0]],
+                inside_polygon=True,
+                highest_containing_alert_level=AlertLevel.EMERGENCY,
+            )
+            descriptions = {
+                d.key: d for d in (*COMMON_SENSOR_DESCRIPTIONS, *LOCATION_SENSOR_DESCRIPTIONS)
+            }
+            assert descriptions["incidents_total"].attr_fn(data) == goldens["incidents_total"]
+            for key in ("bushfires", "floods", "storms", "emergency_warnings"):
+                assert descriptions[key].attr_fn(data) == goldens[key], (mode, key)
+
+    def test_two_entry_snapshots_keep_independent_projection_caches(
+        self, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """Snapshots belonging to separate entries never share serialized records."""
+        from dataclasses import replace
+
+        first = CoordinatorData(incidents=[mock_incident_bushfire])
+        second_incident = replace(
+            mock_incident_bushfire, headline="Second entry", source="Agency B"
+        )
+        second = CoordinatorData(incidents=[second_incident])
+        assert (
+            _get_incidents_list_attrs(first)["incidents"][0]["headline"]
+            == "Bushfire at Test Location"
+        )
+        assert _get_incidents_list_attrs(second)["incidents"][0]["headline"] == "Second entry"
+        assert first._sensor_projection is not second._sensor_projection
+
     def test_alert_level_values_use_projection_without_rescanning(
         self, mock_coordinator_data: CoordinatorData
     ) -> None:
@@ -383,27 +499,31 @@ class TestPerSnapshotIncidentProjection:
 
         from custom_components.abcemergency.sensor import COMMON_SENSOR_DESCRIPTIONS
 
+        class CountedIncidents(list[EmergencyIncident]):
+            iterations = 0
+
+            def __iter__(self):
+                self.iterations += 1
+                return super().__iter__()
+
+        counted = CountedIncidents(mock_coordinator_data.incidents)
+        data = CoordinatorData(incidents=counted)
         descriptions = {
             description.key: description
             for description in COMMON_SENSOR_DESCRIPTIONS
             if description.key in {"emergency_warnings", "watch_and_acts", "advices"}
         }
-        with (
-            patch(
-                "custom_components.abcemergency.sensor._incident_to_dict",
-                wraps=_incident_to_dict,
-            ) as convert,
-            patch.object(
-                mock_coordinator_data,
-                "incidents",
-                wraps=mock_coordinator_data.incidents,
-            ) as incident_reads,
-        ):
+
+        with patch(
+            "custom_components.abcemergency.sensor._incident_to_dict",
+            wraps=_incident_to_dict,
+        ) as convert:
             for _ in range(4):
                 for description in descriptions.values():
-                    description.value_fn(mock_coordinator_data)
-        assert convert.call_count == 0
-        assert incident_reads.__iter__.call_count <= 2
+                    description.value_fn(data)
+            assert convert.call_count == len(counted)
+        assert len(counted) == len(mock_coordinator_data.incidents)
+        assert counted.iterations == 2
 
     def test_replacement_snapshot_recomputes_warning_age_and_metadata(
         self, mock_incident_bushfire: EmergencyIncident

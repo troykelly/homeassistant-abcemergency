@@ -418,6 +418,58 @@ async def test_family_escalation_and_containing_red(
 
 
 @pytest.mark.parametrize("mode", MODES)
+async def test_family_missing_official_warning_leaves_untiered_hazard(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """Official warning removal can notify remaining hazard once, without tier text."""
+    active_without_tier = dict(UNTIERED_EXTREME)
+    active_without_tier["alertLevelInfoPrepared"] = {
+        "text": "",
+        "level": "extreme",
+        "style": "extreme",
+    }
+    active_without_tier["eventAlertType"] = "Warning"
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        await feed.poll(_response(EXTREME_FLOOD, active_without_tier))
+        assert len(calls) == 1
+        calls.clear()
+        await feed.poll(_response(active_without_tier))
+
+    assert len(calls) == 1, _messages(calls)
+    title, message = _messages(calls)[0]
+    assert title == "Emergency Near Dad"
+    assert "Storm hazard Hornsby" in message
+    assert "No official warning level" in message
+    assert "Emergency Warning" not in message
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_family_untiered_hazard_after_tiered_alert_is_not_duplicated(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """A selection downgraded by a remaining warning still renders that hazard."""
+    active_without_tier = dict(UNTIERED_EXTREME)
+    active_without_tier["eventAlertType"] = "Warning"
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        await feed.poll(_response(ADVICE_FLOOD))
+        assert len(calls) == 1
+        calls.clear()
+        await feed.poll(_response(active_without_tier))
+        assert len(calls) == 1
+        first_message = calls[0].data["message"]
+        calls.clear()
+        await feed.poll(_response(active_without_tier))
+
+    assert calls == [], _messages(calls)
+    assert "Storm hazard Hornsby" in first_message
+    assert "No official warning level" in first_message
+
+
+@pytest.mark.parametrize("mode", MODES)
 async def test_family_waits_until_selected_record_exists(
     hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
 ) -> None:

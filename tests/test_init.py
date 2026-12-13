@@ -236,7 +236,8 @@ class TestAsyncUnloadEntry:
         entry.add_to_hass(hass)
 
         # Set up the data structure
-        hass.data[DOMAIN] = {entry.entry_id: MagicMock()}
+        coordinator = MagicMock()
+        hass.data[DOMAIN] = {entry.entry_id: coordinator}
 
         with patch.object(
             hass.config_entries,
@@ -247,6 +248,7 @@ class TestAsyncUnloadEntry:
             result = await async_unload_entry(hass, entry)
 
             assert result is True
+            coordinator.async_invalidate_geometry_cache.assert_called_once_with()
             mock_unload.assert_called_once_with(entry, PLATFORMS)
             assert entry.entry_id not in hass.data[DOMAIN]
 

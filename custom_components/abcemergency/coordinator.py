@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -79,7 +80,7 @@ from .helpers import (
     sanitize_plain_text,
     sanitize_web_url,
 )
-from .helpers_geo import point_in_incident
+from .helpers_geo import point_in_incident, prepare_incident_geometry
 from .models import Coordinate, CoordinatorData, EmergencyIncident
 from .notification import select_notification_incident
 from .warning_levels import (
@@ -208,6 +209,23 @@ class _FeatureMetadata(NamedTuple):
 
 
 # Shared default when a card's id has no matching feature; every field is None.
+def _prepare_geometry_batch(incidents: list[EmergencyIncident]) -> None:
+    """Prepare one bounded set of polygon geometries in the executor."""
+    for incident in incidents:
+        prepare_incident_geometry(incident)
+        incident._prepared_polygon_source = [
+            {
+                "outer_ring": [list(point) for point in polygon["outer_ring"]],
+                "inner_rings": (
+                    None
+                    if polygon.get("inner_rings") is None
+                    else [[list(point) for point in ring] for ring in polygon["inner_rings"] or []]
+                ),
+            }
+            for polygon in (incident.polygons or [])
+        ]
+
+
 _EMPTY_FEATURE_METADATA = _FeatureMetadata(
     alert_level=None,
     alert_type=None,
@@ -303,10 +321,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
+        self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
+        self._geometry_work_generation = 0
+        self._geometry_cache_valid = True
+        self._geometry_generation_lock = threading.Lock()
+        self._refresh_lock = asyncio.Lock()
         self._logged_failure_signature: tuple[tuple[str, int | None], ...] = ()
         self._single_mode_error_key: tuple[str, int | None] | None = None
-        # Core 2024.12 lets refreshes overlap: see _async_refresh (#260)
-        self._refresh_lock = asyncio.Lock()
+        # Core 2024.12 lets refreshes overlap: see _async_refresh (#260).
+        # Held around the whole refresh, outside _refresh_lock.
+        self._publish_lock = asyncio.Lock()
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
@@ -339,6 +363,18 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
         # Serializes writes with retirement, so no write outlives removal
         self._history_lock = asyncio.Lock()
+
+    def async_invalidate_geometry_cache(self) -> None:
+        """Invalidate geometry after config-entry unload or replacement."""
+        with self._geometry_generation_lock:
+            self._geometry_work_generation += 1
+            self._geometry_cache_valid = False
+        self._prepared_geometry_by_id.clear()
+
+    def _is_current_entry(self) -> bool:
+        """Return whether this coordinator still belongs to the loaded entry."""
+        with self._geometry_generation_lock:
+            return self._geometry_cache_valid
 
     @property
     def instance_type(self) -> Literal["state", "zone", "person"]:
@@ -650,7 +686,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         unannounced, or let an older response replace a newer warning. Every
         refresh path, scheduled or requested, goes through this method.
         """
-        async with self._refresh_lock:
+        async with self._publish_lock:
             was_successful = self.last_update_success
             try:
                 await super()._async_refresh(
@@ -672,7 +708,20 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 raise
 
     async def _async_update_data(self) -> CoordinatorData:
-        """Fetch and process emergency data.
+        """Serialize each fetch and processing transaction for HA refreshes."""
+        async with self._refresh_lock:
+            if not self._is_current_entry():
+                return CoordinatorData(
+                    incidents=[],
+                    instance_type=self._instance_type,
+                    location_available=False,
+                    current_latitude=self._latitude,
+                    current_longitude=self._longitude,
+                )
+            return await self._async_update_data_serialized()
+
+    async def _async_update_data_serialized(self) -> CoordinatorData:
+        """Fetch and process data while holding the refresh lock.
 
         Returns:
             Processed coordinator data with all emergency information.
@@ -691,14 +740,31 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         data = replace(
             data,
             last_successful_feed_check=self._last_successful_feed_check,
+            geometry_generation=(
+                data.geometry_generation
+                if data.geometry_generation is not None
+                else self._geometry_work_generation
+            ),
         )
 
         # Ignore a refresh that completes after the entry was unloaded or removed.
-        if self._history_removed:
+        if not self._is_current_entry() or self._history_removed:
             return data
 
         # Detect new incidents and fire events
         await self._handle_new_incident_detection(data)
+
+        # Unload or a newer location poll can supersede this result while the
+        # seen-incident store is saving. Never publish stale containment state.
+        if not self._is_current_entry():
+            return data
+        with self._geometry_generation_lock:
+            result_is_current = (
+                self._geometry_cache_valid
+                and data.geometry_generation == self._geometry_work_generation
+            )
+        if not result_is_current:
+            return data
 
         # Fire containment events for zone/person modes
         self._fire_containment_events(data)
@@ -880,7 +946,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         _LOGGER.debug("Fetching emergency data for configured zone")
         filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
-        data = self._process_location_emergencies(
+        data = await self._async_process_location_emergencies(
             filtered_emergencies,
             self._latitude,
             self._longitude,
@@ -943,7 +1009,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         _LOGGER.debug("Fetching emergency data for configured person")
         filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
-        data = self._process_location_emergencies(
+        data = await self._async_process_location_emergencies(
             filtered_emergencies,
             latitude,
             longitude,
@@ -1019,6 +1085,75 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             feed_incomplete=self._last_feed_incomplete,
         )
 
+    async def _async_process_location_emergencies(
+        self,
+        emergencies: list[Emergency],
+        latitude: float,
+        longitude: float,
+        instance_type: Literal["zone", "person"],
+        features: list[Feature] | None = None,
+    ) -> CoordinatorData:
+        """Prepare polygon geometry in bounded worker batches before loop work."""
+        with self._geometry_generation_lock:
+            self._geometry_work_generation += 1
+            generation = self._geometry_work_generation
+            geometry_cache_valid = self._geometry_cache_valid
+        if not geometry_cache_valid:
+            incidents = self._create_location_incidents(emergencies, latitude, longitude, features)
+            return self._process_location_emergencies_from_incidents(
+                incidents, latitude, longitude, instance_type
+            )
+        incidents = self._create_location_incidents(emergencies, latitude, longitude, features)
+        active_polygons = {
+            incident.id: incident.polygons
+            for incident in incidents
+            if incident.has_polygon and incident.polygons
+        }
+        self._prepared_geometry_by_id = {
+            incident_id: value
+            for incident_id, value in self._prepared_geometry_by_id.items()
+            if incident_id in active_polygons and value[0] == active_polygons[incident_id]
+        }
+        work: list[EmergencyIncident] = []
+        for incident in incidents:
+            if not incident.has_polygon or not incident.polygons:
+                continue
+            cached = self._prepared_geometry_by_id.get(incident.id)
+            if cached is not None and cached[0] == incident.polygons:
+                incident._prepared_polygons = cached[1]
+                incident._prepared_polygon_source = cached[0]
+            else:
+                work.append(incident)
+        for offset in range(0, len(work), 8):
+            batch = work[offset : offset + 8]
+            await self.hass.async_add_executor_job(_prepare_geometry_batch, batch)
+            await asyncio.sleep(0)
+        with self._geometry_generation_lock:
+            entry_is_valid = self._geometry_cache_valid
+        if not entry_is_valid:
+            self._prepared_geometry_by_id.clear()
+            return CoordinatorData(
+                incidents=[],
+                instance_type=instance_type,
+                location_available=False,
+                current_latitude=latitude,
+                current_longitude=longitude,
+            )
+        result = self._process_location_emergencies_from_incidents(
+            incidents, latitude, longitude, instance_type
+        )
+        result.geometry_generation = generation
+        for incident in incidents:
+            if incident.has_polygon and incident.polygons:
+                geometry_snapshot = incident._prepared_polygon_source
+                prepared = incident._prepared_polygons
+                if geometry_snapshot is not None and prepared is not None:
+                    self._prepared_geometry_by_id[incident.id] = (
+                        geometry_snapshot,
+                        cast(list[object], prepared),
+                    )
+        return result
+
     def _process_location_emergencies(
         self,
         emergencies: list[Emergency],
@@ -1027,25 +1162,24 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         instance_type: Literal["zone", "person"],
         features: list[Feature] | None = None,
     ) -> CoordinatorData:
-        """Process emergencies for zone/person mode (with distance filtering).
+        """Keep synchronous compatibility for existing integrations and tests."""
+        return self._process_location_emergencies_from_incidents(
+            self._create_location_incidents(emergencies, latitude, longitude, features),
+            latitude,
+            longitude,
+            instance_type,
+        )
 
-        CRITICAL: Containment is checked for ALL incidents BEFORE radius filtering.
-        This ensures that large polygons whose centroid is far away but which still
-        contain the monitored point are properly detected.
-
-        Args:
-            emergencies: List of emergency objects from the API.
-            latitude: Reference latitude.
-            longitude: Reference longitude.
-            instance_type: Type of instance (zone or person).
-
-        Returns:
-            Processed coordinator data.
-        """
-        all_incidents: list[EmergencyIncident] = []
+    def _create_location_incidents(
+        self,
+        emergencies: list[Emergency],
+        latitude: float,
+        longitude: float,
+        features: list[Feature] | None,
+    ) -> list[EmergencyIncident]:
+        """Create parsed incidents and preserve incomplete-feed tracking."""
+        incidents: list[EmergencyIncident] = []
         feature_metadata = self._feature_alert_metadata(features or [])
-        unparsed_count = 0
-
         for emergency in emergencies:
             matched = feature_metadata.get(emergency.get("id", ""), _EMPTY_FEATURE_METADATA)
             incident = self._create_incident(
@@ -1061,12 +1195,20 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 feature_source_url=matched.source_url,
                 feature_affected_abc_region=matched.affected_abc_region,
             )
-            if incident:
-                all_incidents.append(incident)
+            if incident is not None:
+                incidents.append(incident)
             else:
-                unparsed_count += 1
                 self._last_feed_incomplete = True
+        return incidents
 
+    def _process_location_emergencies_from_incidents(
+        self,
+        all_incidents: list[EmergencyIncident],
+        latitude: float,
+        longitude: float,
+        instance_type: Literal["zone", "person"],
+    ) -> CoordinatorData:
+        """Compute containment and publish the location snapshot on the loop."""
         # CRITICAL: Check containment for ALL incidents BEFORE radius filtering
         # This is required because a polygon's centroid may be far away but the
         # polygon itself may still contain the monitored point (issue #73)
@@ -1134,7 +1276,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             location_available=True,
             current_latitude=latitude,
             current_longitude=longitude,
-            feed_incomplete=unparsed_count > 0 or self._last_feed_incomplete,
+            feed_incomplete=self._last_feed_incomplete,
             alert_unclassified=any(
                 not incident.alert_level
                 for incident in [*nearby_incidents, *containment_data["containing_incidents"]]

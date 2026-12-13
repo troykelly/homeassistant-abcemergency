@@ -62,7 +62,8 @@ def test_counts_come_from_the_running_integration(report: BenchmarkResult) -> No
     # 8 state + 10 + 10 zone cards; only zones prepare geometry.
     assert initial["incident_projections"] == 28
     assert initial["geometry_preparations"] == 20
-    assert unchanged["geometry_preparations"] == 40
+    # The prepared cache removes all repeated geometry work after the first poll.
+    assert unchanged["geometry_preparations"] == 0
     assert initial["store_saves"] == 3
     assert unchanged["store_saves"] == 6
     assert case["entities"] > 28

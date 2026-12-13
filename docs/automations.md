@@ -1236,12 +1236,13 @@ To see current warnings, check the entry's entities, such as its `inside_emergen
 ### Filter by Distance
 
 Only alert for incidents within a certain distance. A person entry's event gives
-[no distance](activity-timeline.md#location-privacy), so this example's condition passes all of them:
+[no distance](activity-timeline.md#location-privacy), so this example's condition passes all of them. It
+says `NEARBY` only when the event gives a distance:
 
 ```yaml
 automation:
   - id: abc_emergency_new_incident_close
-    alias: "ABC Emergency - New Incident Within 25km"
+    alias: "ABC Emergency - New Incident Within 25km or Distance Not Given"
     # Not every warning is certain to run: Home Assistant refuses runs above max,
     # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
@@ -1258,9 +1259,11 @@ automation:
     action:
       - service: notify.mobile_app_your_phone
         data:
-          title: "NEARBY: {{ trigger.event.data.event_type }}"
+          title: >-
+            {{ 'NEARBY' if trigger.event.data.distance_km is not none else 'INCIDENT' }}:
+            {{ trigger.event.data.event_type }}
           message: >
-            {{ trigger.event.data.headline }}
+            {{ trigger.event.data.headline.rstrip('. ') }}.
             {% if trigger.event.data.distance_km is not none %}
             Only {{ trigger.event.data.distance_km | round(1) }}km away!
             {% else %}
@@ -1320,7 +1323,8 @@ automation:
 
 #### Event Data Fields
 
-All events include the following data fields:
+New-incident events include the following data fields. Containment events carry a different set: see
+the [containment event data](containment-safety.md#event-data-fields).
 
 | Field | Type | Description |
 |-------|------|-------------|

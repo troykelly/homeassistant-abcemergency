@@ -820,12 +820,12 @@ async def test_documented_distance_automation_notifies_each_warning(
         entry.add_to_hass(hass)
     else:
         entry = _zone_entry(hass)
-    sent: list[str] = []
+    sent: list[tuple[str, str]] = []
 
     async def notify(call: ServiceCall) -> None:
         # A real notification takes time; events keep arriving meanwhile
         await asyncio.sleep(0.01)
-        sent.append(call.data["message"])
+        sent.append((call.data["title"], call.data["message"]))
 
     hass.services.async_register("notify", "mobile_app_your_phone", notify)
     await _setup(hass, entry)
@@ -837,13 +837,27 @@ async def test_documented_distance_automation_notifies_each_warning(
     assert await async_setup_component(hass, "automation", {"automation": [example]})
     await hass.async_block_till_done()
 
+    # One headline already ends with a full stop
     feed.incidents = [
-        _nearby(_incident(f"W{number:02}", ADVICE, f"Road {number:02}")) for number in range(12)
+        _nearby(_incident(f"W{n:02}", ADVICE, f"Road {n:02}" + ("." if n == 0 else "")))
+        for n in range(12)
     ]
     await _poll(hass, entry)
     await hass.async_block_till_done()
 
-    assert sorted(message.split()[1] for message in sent) == [f"{n:02}" for n in range(12)]
+    sent.sort(key=lambda item: item[1])
+    assert len(sent) == 12
+    for number, (title, message) in enumerate(sent):
+        headline = f"Road {number:02}. "
+        assert message.startswith(headline), message
+        rest = message.removeprefix(headline).strip()
+        if instance_type == INSTANCE_TYPE_PERSON:
+            # Nothing verified this warning as near, so nothing may say so
+            assert title == "INCIDENT: Bushfire"
+            assert rest == "Distance not given for a person. It can be near or far."
+        else:
+            assert title == "NEARBY: Bushfire"
+            assert re.fullmatch(r"Only \d+\.\dkm away!", rest), rest
 
 
 def test_event_blueprints_queue_simultaneous_events() -> None:

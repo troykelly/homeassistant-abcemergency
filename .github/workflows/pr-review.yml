@@ -118,7 +118,7 @@ jobs:
           classify_inline_comments: "false"
           claude_args: |
             --model claude-sonnet-5-5
-            --max-turns 10
+            --max-turns 30
             --allowedTools "Bash(gh pr:*),Bash(gh api:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
           prompt: |
             You are reviewing a Pull Request for the Home Assistant ABC Emergency integration.
@@ -200,14 +200,10 @@ jobs:
             gh pr review ${{ github.event.pull_request.number }} --request-changes --body "review comments"
             ```
 
-            **If approved:**
+            **If nothing blocks the merge** (GitHub does not let this workflow
+            approve, so post your verdict and any suggestions as a comment):
             ```
-            gh pr review ${{ github.event.pull_request.number }} --approve --body "approval message"
-            ```
-
-            **If just commenting:**
-            ```
-            gh pr review ${{ github.event.pull_request.number }} --comment --body "comments"
+            gh pr review ${{ github.event.pull_request.number }} --comment --body "verdict and comments"
             ```
 
             ## Important Notes

@@ -55,7 +55,10 @@ def test_counts_come_from_the_running_integration(report: BenchmarkResult) -> No
     # shared NSW and ACT feeds (and VIC, which is inside the 100 km radius).
     assert initial["upstream_requests_by_state"] == {"act": 2, "nsw": 3, "vic": 2}
     assert initial["upstream_requests"] == 7
-    assert unchanged["upstream_requests"] == 14
+    # Two polls. Reads that overlap are shared (#246). The zones reach NSW after
+    # ACT, when the state entry's NSW read is finished, so NSW is read twice.
+    assert unchanged["upstream_requests_by_state"] == {"act": 2, "nsw": 4, "vic": 2}
+    assert unchanged["upstream_requests"] == 8
     # 8 state + 10 + 10 zone cards; only zones prepare geometry.
     assert initial["incident_projections"] == 28
     assert initial["geometry_preparations"] == 20
@@ -105,11 +108,12 @@ def test_events_and_outputs_match_expectations(report: BenchmarkResult) -> None:
 def test_entries_refresh_the_shared_feeds_concurrently(report: BenchmarkResult) -> None:
     counts = report["cases"]["10"]["counts"]
 
-    # All three entries have a request open at once on each poll. Setup is serial.
+    # On each poll the state entry's NSW read and the zones' shared ACT read are
+    # open at once (#246). Setup is serial.
     assert {phase: value["peak_in_flight_requests"] for phase, value in counts.items()} == {
         "initial": 1,
-        "unchanged": 3,
-        "changed": 3,
+        "unchanged": 2,
+        "changed": 2,
     }
 
 

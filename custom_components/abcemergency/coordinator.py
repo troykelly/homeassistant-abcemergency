@@ -31,7 +31,7 @@ from homeassistant.helpers.update_coordinator import (
 )
 from homeassistant.util.file import WriteError
 from homeassistant.util.hass_dict import HassKey
-from homeassistant.util.json import json_loads
+from homeassistant.util.json import json_loads, load_json
 
 from .api import ABCEmergencyClient
 from .const import (
@@ -239,13 +239,46 @@ _EMPTY_FEATURE_METADATA = _FeatureMetadata(
 
 
 class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
-    """Incident history store whose save reports failure.
+    """Incident history store with safe migration and confirmed saves."""
 
-    ``Store.async_save`` logs and swallows write errors, so the data is read
-    back through the public load API of a second ``Store``. This instance
-    cannot load it: ``Store`` saves from inside its own load when it migrates
-    a file, and that load would then wait for itself.
-    """
+    def __init__(self, hass: HomeAssistant, version: int, key: str) -> None:
+        """Initialize the store and track failed migration writes."""
+        super().__init__(hass, version, key)
+        self.migration_pending = False
+        self.migration_failed = False
+        self.migrated_data: dict[str, dict[str, str] | list[str]] | None = None
+
+    async def async_load(self) -> dict[str, dict[str, str] | list[str]] | None:
+        """Load history and retain converted data when its migration save fails."""
+        try:
+            return await super().async_load()
+        except WriteError:
+            if not self.migration_failed or self.migrated_data is None:
+                raise
+            self._data = None
+            return self.migrated_data
+
+    async def _async_migrate_func(  # type: ignore[override, unused-ignore]
+        self,
+        old_major_version: int,
+        old_minor_version: int,
+        old_data: dict[str, dict[str, str] | list[str]],
+    ) -> dict[str, dict[str, str] | list[str]]:
+        """Migrate supported v1 incident history to the current store format."""
+        if old_major_version == 1:
+            seen_ids = old_data.get("seen_ids")
+            if isinstance(seen_ids, list) and all(
+                isinstance(incident_id, str) and incident_id for incident_id in seen_ids
+            ):
+                now = datetime.now(UTC).isoformat()
+                self.migration_pending = True
+                self.migrated_data = {"seen_incidents": dict.fromkeys(seen_ids, now)}
+                return self.migrated_data
+        if old_major_version == STORAGE_VERSION:
+            return old_data
+        raise HomeAssistantError(
+            f"Unsupported incident history storage version {old_major_version}.{old_minor_version}"
+        )
 
     async def async_save(self, data: dict[str, dict[str, str] | list[str]]) -> None:
         """Save data and confirm that it reached storage.
@@ -255,18 +288,65 @@ class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
         """
         # A stopping Core defers the write, so there is nothing to read yet.
         deferred = self.hass.state is CoreState.stopping
+        migration_write = self.migration_pending
+        self.migration_failed = False
         await super().async_save(data)
         if deferred:
             return
+        try:
+            stored = await self._async_read_saved_data()
+        except HomeAssistantError as err:
+            self.migration_failed = migration_write
+            raise WriteError(f"Cannot read back {self.key}") from err
+        if stored != data:
+            self.migration_failed = migration_write
+            raise WriteError(f"{self.key} was not written")
+        if migration_write:
+            self.migration_pending = False
+            self.migration_failed = False
+            self.migrated_data = None
+
+    async def _async_read_saved_data(self) -> dict[str, dict[str, str] | list[str]] | None:
+        """Read saved history without rerunning a failed file migration."""
+        try:
+            stored = await self.hass.async_add_executor_job(load_json, self.path)
+        except HomeAssistantError:
+            raise
+        if isinstance(stored, dict):
+            data = stored.get("data")
+            if isinstance(data, dict):
+                result: dict[str, dict[str, str] | list[str]] = {}
+                for key, value in data.items():
+                    if isinstance(value, dict):
+                        typed_mapping = {
+                            item_key: item
+                            for item_key, item in value.items()
+                            if isinstance(item_key, str) and isinstance(item, str)
+                        }
+                        if len(typed_mapping) != len(value):
+                            raise HomeAssistantError(
+                                f"Invalid incident history storage in {self.key}"
+                            )
+                        result[key] = typed_mapping
+                    elif isinstance(value, list):
+                        typed_list = [item for item in value if isinstance(item, str)]
+                        if len(typed_list) != len(value):
+                            raise HomeAssistantError(
+                                f"Invalid incident history storage in {self.key}"
+                            )
+                        result[key] = typed_list
+                    else:
+                        raise HomeAssistantError(f"Invalid incident history storage in {self.key}")
+                return result
+            if stored:
+                raise HomeAssistantError(f"Invalid incident history storage in {self.key}")
+        elif stored:
+            raise HomeAssistantError(f"Invalid incident history storage in {self.key}")
+
         reader: Store[dict[str, dict[str, str] | list[str]]] = Store(
             self.hass, self.version, self.key
         )
-        try:
-            stored = await reader.async_load()
-        except HomeAssistantError as err:
-            raise WriteError(f"Cannot read back {self.key}") from err
-        if stored != data:
-            raise WriteError(f"{self.key} was not written")
+        return await reader.async_load()
 
 
 class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
@@ -545,6 +625,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._seen_incidents = dict(data["seen_incidents"])
             self._persisted_seen_incidents = dict(self._seen_incidents)
             self._has_persisted_seen_incidents = True
+            if isinstance(self._store, _HistoryStore) and self._store.migration_pending:
+                self._has_persisted_seen_incidents = False
             if self._cleanup_old_incidents():
                 await self._save_seen_incidents()
             self._first_refresh = False

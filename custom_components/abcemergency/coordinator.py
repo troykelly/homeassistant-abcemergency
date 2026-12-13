@@ -502,10 +502,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
         preserve_snapshot = self.data is not None and (
             self._instance_type != INSTANCE_TYPE_PERSON
-            or (
-                self.data.current_latitude == data.current_latitude
-                and self.data.current_longitude == data.current_longitude
-            )
+            or self._person_location_matches(self.data, data)
         )
         if data.feed_incomplete and preserve_snapshot:
             data = self._preserve_incomplete_snapshot(self.data, data)
@@ -518,9 +515,34 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         await self._handle_new_incident_detection(data)
 
         # Fire containment events for zone/person modes
-        self._fire_containment_events(data)
+        if not data.feed_incomplete:
+            self._fire_containment_events(data)
 
         return data
+
+    @staticmethod
+    def _person_location_matches(
+        previous: CoordinatorData | None, current: CoordinatorData
+    ) -> bool:
+        """Treat small GPS jitter as the same monitored location."""
+        if previous is None:
+            return False
+        if (
+            previous.current_latitude is None
+            or previous.current_longitude is None
+            or current.current_latitude is None
+            or current.current_longitude is None
+        ):
+            return False
+        return (
+            calculate_distance(
+                previous.current_latitude,
+                previous.current_longitude,
+                current.current_latitude,
+                current.current_longitude,
+            )
+            <= 0.1
+        )
 
     @staticmethod
     def _preserve_incomplete_snapshot(
@@ -554,7 +576,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             highest_hazard_severity=ABCEmergencyCoordinator._higher_hazard_severity(
                 previous.highest_hazard_severity, current.highest_hazard_severity
             ),
-            incidents_by_type={**previous.incidents_by_type, **current.incidents_by_type},
+            incidents_by_type={
+                key: max(
+                    previous.incidents_by_type.get(key, 0), current.incidents_by_type.get(key, 0)
+                )
+                for key in previous.incidents_by_type.keys() | current.incidents_by_type.keys()
+            },
             alert_unclassified=previous.alert_unclassified or current.alert_unclassified,
             inside_polygon=current.inside_polygon or previous.inside_polygon,
             inside_emergency_warning=(
@@ -592,15 +619,32 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         previous: CoordinatorData, current: CoordinatorData
     ) -> CoordinatorData:
         """Keep totals and proximity winners from potentially missing states."""
-        incidents_by_type = dict(previous.incidents_by_type)
-        for incident_type, count in current.incidents_by_type.items():
-            incidents_by_type[incident_type] = max(incidents_by_type.get(incident_type, 0), count)
+        incidents_by_type = {
+            key: max(previous.incidents_by_type.get(key, 0), current.incidents_by_type.get(key, 0))
+            for key in previous.incidents_by_type.keys() | current.incidents_by_type.keys()
+        }
         return replace(
             current,
             total_count=max(previous.total_count, current.total_count),
-            nearby_count=current.nearby_count,
-            nearest_distance_km=current.nearest_distance_km,
-            nearest_incident=current.nearest_incident,
+            nearby_count=max(previous.nearby_count or 0, current.nearby_count or 0),
+            nearest_distance_km=(
+                current.nearest_distance_km
+                if current.nearest_distance_km is not None
+                and (
+                    previous.nearest_distance_km is None
+                    or current.nearest_distance_km <= previous.nearest_distance_km
+                )
+                else previous.nearest_distance_km
+            ),
+            nearest_incident=(
+                current.nearest_incident
+                if current.nearest_distance_km is not None
+                and (
+                    previous.nearest_distance_km is None
+                    or current.nearest_distance_km <= previous.nearest_distance_km
+                )
+                else previous.nearest_incident
+            ),
             highest_alert_level=max(
                 (previous.highest_alert_level, current.highest_alert_level),
                 key=lambda level: ALERT_LEVEL_PRIORITY.get(level, 0),
@@ -696,6 +740,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
                 self._last_feed_incomplete = True
+            if not done:
+                raise UpdateFailed("No state feeds completed within the refresh budget")
             results = [task.result() for task in tasks if task in done]
         except asyncio.CancelledError:
             for task in tasks:
@@ -812,9 +858,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         _LOGGER.debug("Fetching emergency data for person at %s, %s", latitude, longitude)
         filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
-        same_location = self.data is not None and (
-            self.data.current_latitude == latitude and self.data.current_longitude == longitude
-        )
         data = self._process_location_emergencies(
             filtered_emergencies,
             latitude,
@@ -823,8 +866,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             features,
         )
         data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
-        if not feed_complete and not same_location:
-            data = replace(data, alert_unclassified=True)
+        if not feed_complete:
+            data = replace(
+                data,
+                alert_unclassified=True,
+                feed_incomplete=True,
+            )
         if feed_complete and not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)
         data = replace(data, last_successful_feed_check=self._last_successful_feed_check)

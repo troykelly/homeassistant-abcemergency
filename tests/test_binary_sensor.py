@@ -576,7 +576,9 @@ class TestContainmentBinarySensorDescriptions:
         )
 
         coordinator = MagicMock()
-        coordinator.data = CoordinatorData(feed_incomplete=True, alert_unclassified=True)
+        coordinator.data = CoordinatorData(
+            feed_incomplete=True, alert_unclassified=True, highest_alert_level=AlertLevel.ADVICE
+        )
         coordinator.last_update_success = True
         mock_config_entry_zone = MockConfigEntry(
             domain=DOMAIN,
@@ -588,9 +590,17 @@ class TestContainmentBinarySensorDescriptions:
             },
             unique_id="abc_emergency_zone_home",
         )
-        desc = next(d for d in BINARY_SENSOR_DESCRIPTIONS if d.key == "emergency_warning")
-        entity = ABCEmergencyBinarySensor(coordinator, mock_config_entry_zone, desc)
-        assert entity.available is False
+        from custom_components.abcemergency.binary_sensor import (
+            CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS,
+        )
+
+        coordinator.data = CoordinatorData(
+            feed_incomplete=True, alert_unclassified=True, highest_alert_level=AlertLevel.ADVICE
+        )
+        for desc in (*BINARY_SENSOR_DESCRIPTIONS, *CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS):
+            entity = ABCEmergencyBinarySensor(coordinator, mock_config_entry_zone, desc)
+            expected = desc.key in {"advice", "inside_advice"}
+            assert entity.available is expected, desc.key
 
     def test_inside_emergency_warning_description(self) -> None:
         """Test inside_emergency_warning binary sensor description."""

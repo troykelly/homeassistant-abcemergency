@@ -2060,6 +2060,34 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         return event_type.lower().replace(" ", "_")
 
+    def _position_fields(self, incident: EmergencyIncident) -> dict[str, str | float | None]:
+        """Return the event fields that place an incident, unknown for a person.
+
+        The Recorder keeps events after entity purge and entry removal. Each
+        distance, direction or incident point narrows where a person was, and
+        several together can locate them closely. So none is published, and
+        no number stands in for an unknown one.
+        """
+        fields: dict[str, str | float | None] = {
+            "distance_km": incident.distance_km,
+            "direction": incident.direction,
+            "bearing": incident.bearing,
+            "latitude": incident.location.latitude,
+            "longitude": incident.location.longitude,
+        }
+        if self._instance_type == INSTANCE_TYPE_PERSON:
+            return dict.fromkeys(fields)
+        return fields
+
+    def _in_event_order(self, incidents: list[EmergencyIncident]) -> list[EmergencyIncident]:
+        """Return incidents in the order their events fire.
+
+        Snapshots are nearest first, which would rank them by a person's position.
+        """
+        if self._instance_type == INSTANCE_TYPE_PERSON:
+            return sorted(incidents, key=lambda incident: incident.id)
+        return incidents
+
     async def _fire_new_incident_events(
         self,
         new_incidents: list[EmergencyIncident],
@@ -2073,15 +2101,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Args:
             new_incidents: List of newly detected incidents.
         """
-        # The Recorder keeps events after an entry is removed. An exact distance
-        # and bearing to a known incident point would give a person's position,
-        # so a person gets the lower edge of a 5 km band (1 below 5 km, which
-        # stays truthy in templates). "< 5n" thresholds give the same result.
-        is_person = self._instance_type == INSTANCE_TYPE_PERSON
-        for incident in new_incidents:
-            distance = incident.distance_km
-            if is_person and distance is not None:
-                distance = max(1.0, 5.0 * (distance // 5))
+        for incident in self._in_event_order(new_incidents):
             event_data = {
                 "config_entry_id": self._entry.entry_id,
                 "instance_name": self._entry.title or "ABC Emergency",
@@ -2093,11 +2113,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 "alert_level": incident.alert_level,
                 "alert_text": incident.alert_text,
                 "hazard_severity": incident.hazard_severity,
-                "distance_km": distance,
-                "direction": incident.direction,
-                "bearing": None if is_person else incident.bearing,
-                "latitude": incident.location.latitude,
-                "longitude": incident.location.longitude,
+                **self._position_fields(incident),
                 "status": incident.status,
                 "size": incident.size,
                 "source": incident.source,
@@ -2177,7 +2193,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Detect ENTERED polygons:
         # - New incident that contains the point, OR
         # - Existing incident that wasn't containing but now is (polygon expanded)
-        for incident_id in current_containing_ids:
+        for incident_id in sorted(current_containing_ids):
             incident = current_incident_map.get(incident_id)
             if not incident:  # pragma: no cover - defensive guard for impossible state
                 continue
@@ -2196,7 +2212,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # - Incident was containing and is now gone, OR
         # - Incident was containing and still exists but no longer contains (polygon shrank)
         for incident_id, prev_state in (
-            () if data.feed_incomplete else self._previous_containment_state.items()
+            () if data.feed_incomplete else sorted(self._previous_containment_state.items())
         ):
             if not prev_state[
                 "was_containing"
@@ -2216,12 +2232,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 self._fire_exited_polygon_event(incident, data, monitored_lat, monitored_lon)
 
         # Fire inside events for all currently containing incidents
-        for incident in data.containing_incidents:
+        for incident in self._in_event_order(data.containing_incidents):
             self._fire_inside_polygon_event(incident, data, monitored_lat, monitored_lon)
 
         # Check for severity changes while inside polygon (Issue #92)
         # Fire severity_changed event when alert level changes for containing incidents
-        for incident_id in current_containing_ids:
+        for incident_id in sorted(current_containing_ids):
             incident = current_incident_map.get(incident_id)
             if not incident:  # pragma: no cover - defensive guard for impossible state
                 continue
@@ -2311,8 +2327,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             "alert_text": incident.alert_text,
             "hazard_severity": incident.hazard_severity,
             "official_warning_tier": incident.official_warning_tier,
-            "latitude": incident.location.latitude,
-            "longitude": incident.location.longitude,
             "monitored_latitude": monitored_lat,
             "monitored_longitude": monitored_lon,
             "status": incident.status,
@@ -2320,6 +2334,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             "updated": incident.updated.isoformat() if incident.updated else None,
             "warning_url": incident.warning_url,
         }
+        # Containment events have no distance, direction or bearing to publish
+        place = self._position_fields(incident)
+        event_data["latitude"] = place["latitude"]
+        event_data["longitude"] = place["longitude"]
         # Activity filters stored events on "entity_id"
         if anchor := activity_anchor_entity_id(self.hass, self._entry.entry_id):
             event_data["entity_id"] = anchor

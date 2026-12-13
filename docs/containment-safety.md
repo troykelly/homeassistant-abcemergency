@@ -113,8 +113,8 @@ All containment events include:
 | `alert_text` | string | "Emergency Warning", "Watch and Act", "Advice" |
 | `monitored_latitude` | float or none | Zone latitude. Always none for a person entry |
 | `monitored_longitude` | float or none | Zone longitude. Always none for a person entry |
-| `latitude` | float | Incident centroid latitude |
-| `longitude` | float | Incident centroid longitude |
+| `latitude` | float or none | Incident centroid latitude. None for a person entry |
+| `longitude` | float or none | Incident centroid longitude. None for a person entry |
 
 ### Severity Changed Event Additional Fields
 

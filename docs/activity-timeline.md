@@ -12,12 +12,43 @@ Polls with no change add no row. A state-wide entry has no monitored point, so i
 ## Location privacy
 
 Home Assistant's Recorder stores integration events. Removing an entry or running
-`recorder.purge_entities` does not delete them. So for a person entry:
+`recorder.purge_entities` does not delete them. So every event of a person entry, new-incident and
+containment alike, gives no position. These fields are present and none:
 
-- containment events have no `monitored_latitude` or `monitored_longitude`, and
-- new-incident events have no `bearing`. `distance_km` is the lower edge of a 5 km band (5, 10, 15
-  and so on), or 1 below 5 km. A condition such as `distance_km < 25` gives the same result as before.
-  `direction` stays, so several incidents together still show the general area.
+`monitored_latitude`, `monitored_longitude`, `latitude`, `longitude`, `distance_km`, `direction`
+and `bearing`.
+
+None means unknown. It does not mean far away or safe. For automations on a person entry:
+
+- A condition such as `distance_km is not none and distance_km < 25` never passes. To keep alerts,
+  let `instance_type == 'person'` pass the condition, as in the
+  [automation example](automations.md). A numeric comparison without the none check raises a
+  template error.
+- For live distance or direction, read the entry's sensors, for example its nearest incident sensor.
+- Events for several incidents fire in incident ID order, not nearest first.
+
+Zone entries describe a configured place, so their events keep all these fields.
+
+What person events still show: the warning's ID, headline and type, and the time. A containment event
+means that the person was inside that warning's area. A new-incident event means that the warning was
+within the alert radius. Anyone with the database and the public warning areas can infer that much.
+To store none of it, list the `abc_emergency_*` event types under
+[`recorder: exclude: event_types`](https://www.home-assistant.io/integrations/recorder/#exclude).
+That also removes the Activity rows, for all entries.
+
+**This privacy rule covers events only. State history still records where a person was.** The person
+entity records exact coordinates. A person entry's own entities also record distance and direction to
+public incident points, from which a position can be worked out:
+
+- the nearest incident and other sensors,
+- attributes of its binary sensors, such as `nearest_distance_km` and `nearest_direction`, and
+- its `geo_location` map markers, whose state is the distance.
+
+Those entities are what show live distance on a dashboard, so they are unchanged. To keep them out of
+history, add the person entity and the entry's entities to
+[`recorder: exclude`](https://www.home-assistant.io/integrations/recorder/#exclude). The
+`recorder.purge_entities` action deletes their past states. Reducing this is tracked in
+[issue #277](https://github.com/troykelly/homeassistant-abcemergency/issues/277).
 
 Events that an earlier version stored keep the exact values until the normal retention period
 removes them. To remove them sooner, run `recorder.purge` with `keep_days: 0`. This deletes all

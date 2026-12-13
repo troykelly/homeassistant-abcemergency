@@ -1170,7 +1170,8 @@ automation:
 
 ### Filter by Distance
 
-Only alert for incidents within a certain distance:
+Only alert for incidents within a certain distance. A person entry's event gives
+[no distance](activity-timeline.md#location-privacy), so this example alerts for all of them:
 
 ```yaml
 automation:
@@ -1182,15 +1183,20 @@ automation:
     condition:
       - condition: template
         value_template: >
-          {{ trigger.event.data.distance_km is not none and
-             trigger.event.data.distance_km < 25 }}
+          {{ trigger.event.data.instance_type == 'person' or
+             (trigger.event.data.distance_km is not none and
+              trigger.event.data.distance_km < 25) }}
     action:
       - service: notify.mobile_app_your_phone
         data:
           title: "NEARBY: {{ trigger.event.data.event_type }}"
           message: >
             {{ trigger.event.data.headline }}
+            {% if trigger.event.data.distance_km is not none %}
             Only {{ trigger.event.data.distance_km | round(1) }}km away!
+            {% else %}
+            Distance not given for a person. It can be near or far.
+            {% endif %}
           data:
             priority: high
 ```
@@ -1255,10 +1261,10 @@ All events include the following data fields:
 | `alert_level` | string | `"extreme"`, `"severe"`, `"moderate"`, or `"minor"` |
 | `alert_text` | string | Alert level display text |
 | `hazard_severity` | string \| null | Raw hazard severity (e.g. `"extreme"`). May be set while no AWS tier is confirmed; not an all-clear |
-| `latitude` | float | Incident latitude |
-| `longitude` | float | Incident longitude |
-| `distance_km` | float \| null | Distance from monitored location (zone/person mode only). Person entries report a [5 km band](activity-timeline.md#location-privacy) |
-| `direction` | string \| null | Compass direction (zone/person mode only) |
+| `latitude` | float \| null | Incident latitude. Null for a person entry |
+| `longitude` | float \| null | Incident longitude. Null for a person entry |
+| `distance_km` | float \| null | Distance from monitored location (zone mode only). [Null for a person entry](activity-timeline.md#location-privacy) |
+| `direction` | string \| null | Compass direction (zone mode only) |
 | `bearing` | float \| null | Bearing in degrees (zone mode only) |
 | `status` | string \| null | Incident status (e.g., "Out of control") |
 | `size` | string \| null | Incident size (e.g., "500 ha") |

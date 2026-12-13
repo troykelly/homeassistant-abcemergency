@@ -20,7 +20,7 @@ from homeassistant.components.recorder import Recorder
 from homeassistant.components.recorder.db_schema import EventData, Events, EventTypes
 from homeassistant.components.recorder.util import session_scope
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.template import Template
@@ -326,14 +326,79 @@ def _stored_events(hass: HomeAssistant) -> list[tuple[str, str]]:
         return [(event_type, data) for event_type, data in query]
 
 
-@pytest.mark.parametrize("instance_type", [INSTANCE_TYPE_PERSON, INSTANCE_TYPE_ZONE])
-async def test_recorder_never_holds_person_coordinates(
-    hass: HomeAssistant, recorder_mock: Recorder, feed: Feed, instance_type: str
+# Every event field that depends on where the monitored point is, or on a place
+# that the event's own existence ties to that point.
+POSITION_FIELDS = (
+    "monitored_latitude",
+    "monitored_longitude",
+    "latitude",
+    "longitude",
+    "distance_km",
+    "direction",
+    "bearing",
+)
+
+
+def _patch_at(incident_id: str, east: float, north: float) -> dict[str, object]:
+    """Return a warning covering both test positions, centred away from them."""
+    ring = [
+        [151.0 + east, -34.0 + north],
+        [151.4 + east, -34.0 + north],
+        [151.4 + east, -33.7 + north],
+        [151.0 + east, -33.7 + north],
+        [151.0 + east, -34.0 + north],
+    ]
+    incident = _incident(incident_id, ADVICE, f"Road {incident_id}")
+    return {**incident, "geometry": {"type": "Polygon", "coordinates": [ring]}}
+
+
+async def _run_transitions(hass: HomeAssistant, feed: Feed, entry: MockConfigEntry) -> list[Event]:
+    """Enter, raise and leave three warnings; return the events as published."""
+    live: list[Event] = []
+
+    @callback
+    def capture(event: Event) -> None:
+        """Keep the publish order; a plain function would run in a thread."""
+        live.append(event)
+
+    for name in (
+        "new_incident",
+        "new_bushfire",
+        "entered_polygon",
+        "inside_polygon",
+        "containment_severity_changed",
+        "exited_polygon",
+    ):
+        hass.bus.async_listen(f"abc_emergency_{name}", capture)
+    await _setup(hass, entry)
+    places = (("A", 0.04, 0.03), ("B", -0.05, -0.02), ("C", 0.02, -0.04))
+    warnings = [_patch_at(*place) for place in places]
+    raised = [
+        {**w, "alertLevelInfoPrepared": _incident("x", WATCH, "x")["alertLevelInfoPrepared"]}
+        for w in warnings
+    ]
+    for incidents in (warnings, raised, []):
+        feed.incidents = incidents
+        await _poll(hass, entry)
+    return live
+
+
+def _comparable(payload: dict[str, object]) -> str:
+    return json.dumps(payload, sort_keys=True, default=str)
+
+
+async def test_person_events_do_not_depend_on_the_position(
+    hass: HomeAssistant, recorder_mock: Recorder, feed: Feed
 ) -> None:
-    """A stored event outlives entity purge and entry removal, so it must be safe."""
-    # Digits that no synthetic incident shares
-    position = (-33.8712345, 151.2054321)
-    if instance_type == INSTANCE_TYPE_PERSON:
+    """Two positions with the same coverage must leave identical stored events.
+
+    The Recorder keeps events after entity purge and entry removal, so any
+    difference here is information about where a person was.
+    """
+    runs: list[list[str]] = []
+    stored_runs: list[list[str]] = []
+    # Far apart enough to reorder the warnings by distance
+    for position in ((-33.8301234, 151.1609876), (-33.9012345, 151.2498765)):
         hass.states.async_set(
             "person.alex", "not_home", {"latitude": position[0], "longitude": position[1]}
         )
@@ -341,6 +406,7 @@ async def test_recorder_never_holds_person_coordinates(
             domain=DOMAIN,
             version=3,
             title="ABC Emergency (Alex)",
+            entry_id="entry_alex",
             unique_id="abc_emergency_person_alex",
             data={
                 CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
@@ -349,53 +415,41 @@ async def test_recorder_never_holds_person_coordinates(
             },
         )
         entry.add_to_hass(hass)
-    else:
-        entry = _zone_entry(hass, position=position)
-    live: list[Event] = []
-    for name in ("entered", "inside", "exited"):
-        hass.bus.async_listen(f"abc_emergency_{name}_polygon", live.append)
-    hass.bus.async_listen("abc_emergency_containment_severity_changed", live.append)
-    new: list[Event] = []
-    hass.bus.async_listen("abc_emergency_new_incident", new.append)
-    await _setup(hass, entry)
-    for incidents in (
-        [_nearby(_incident("A", ADVICE, "Lane Cove Road"))],
-        [_nearby(_incident("A", WATCH, "Lane Cove Road"))],
-        [],
-    ):
-        feed.incidents = incidents
-        await _poll(hass, entry)
+        live = await _run_transitions(hass, feed, entry)
+        assert await hass.config_entries.async_remove(entry.entry_id)
+        await hass.services.async_call(
+            "recorder",
+            "purge_entities",
+            {"entity_globs": ["*.*"], "keep_days": 0},
+            blocking=True,
+        )
+        await async_wait_recording_done(hass)
 
-    assert await hass.config_entries.async_remove(entry.entry_id)
-    await hass.services.async_call(
-        "recorder",
-        "purge_entities",
-        {"entity_globs": ["*.*"], "keep_days": 0},
-        blocking=True,
-    )
-    await async_wait_recording_done(hass)
-    stored = await recorder_mock.async_add_executor_job(_stored_events, hass)
+        assert len({event.event_type for event in live}) == 6
+        for event in live:
+            present = {key: event.data[key] for key in POSITION_FIELDS if key in event.data}
+            assert present
+            assert set(present.values()) == {None}, (event.event_type, present)
+        runs.append([f"{event.event_type} {_comparable(dict(event.data))}" for event in live])
+        stored = await recorder_mock.async_add_executor_job(_stored_events, hass)
+        stored_runs.append([f"{name} {_comparable(json.loads(data))}" for name, data in stored])
 
-    transitions = {event.event_type for event in live}
-    assert len(transitions) == 4
-    assert transitions <= {event_type for event_type, _data in stored}
-    expected = (None, None) if instance_type == INSTANCE_TYPE_PERSON else position
+    assert runs[0] == runs[1]
+    # The second read holds both runs; its new half must repeat the first.
+    first, both = sorted(stored_runs[0]), sorted(stored_runs[1])
+    assert both == sorted(first * 2)
+    assert {row.split(" ", 1)[0] for row in first} == {event.event_type for event in live}
+
+
+async def test_zone_events_keep_their_position_fields(hass: HomeAssistant, feed: Feed) -> None:
+    """A configured zone is not a person; its events do not change."""
+    live = await _run_transitions(hass, feed, _zone_entry(hass))
+
     for event in live:
-        assert (event.data["monitored_latitude"], event.data["monitored_longitude"]) == expected
-    if instance_type == INSTANCE_TYPE_PERSON:
-        recorded = " ".join(data for _event_type, data in stored)
-        assert "8712345" not in recorded
-        assert "2054321" not in recorded
-    # Exact distance and bearing to a known incident point give the position back.
-    assert len(new) == 1
-    for event_type, data in stored:
-        if event_type.startswith("abc_emergency_new_"):
-            payload = json.loads(data)
-            exact = instance_type == INSTANCE_TYPE_ZONE
-            assert (payload["bearing"] is not None) is exact
-            # The incident is 2 to 8 km away; a person gets only its band.
-            assert (payload["distance_km"] in (1.0, 5.0)) is not exact
-            assert payload["direction"]
+        for key in POSITION_FIELDS:
+            if key in event.data:
+                assert event.data[key] is not None, (event.event_type, key)
+    assert {event.data["bearing"] for event in live if "bearing" in event.data}
 
 
 async def test_reload_and_unload_add_no_rows(hass: HomeAssistant, feed: Feed, rows: Rows) -> None:
@@ -670,3 +724,21 @@ async def test_dashboard_card_qualifies_a_retained_warning(hass: HomeAssistant, 
     # Without the state sensor, completeness cannot be confirmed
     hass.states.async_remove("sensor.abc_emergency_home_warning_state")
     assert "Feed incomplete" in render()
+
+
+@pytest.mark.parametrize(
+    ("instance_type", "distance", "expected"),
+    [("person", None, True), ("zone", 10.0, True), ("zone", 40.0, False), ("state", None, False)],
+)
+async def test_documented_distance_filter_never_drops_an_unknown_person_distance(
+    hass: HomeAssistant, instance_type: str, distance: float | None, expected: bool
+) -> None:
+    """A withheld distance must not silently silence a person's alerts."""
+    text = (Path(__file__).parents[1] / "docs" / "automations.md").read_text()
+    block = text.split("id: abc_emergency_new_incident_close", 1)[1].split("```", 1)[0]
+    condition = yaml.safe_load("  - id: x" + block)[0]["condition"][0]["value_template"]
+    data = {"instance_type": instance_type, "distance_km": distance}
+
+    rendered = Template(condition, hass).async_render({"trigger": {"event": {"data": data}}})
+
+    assert rendered is expected

@@ -17,6 +17,7 @@ For each size, the harness boots Home Assistant in a temporary directory, starts
 
 The synthetic feed covers:
 
+- Concurrency: every poll refreshes the three entries together, as entries with coinciding poll timers do. Setup adds them one at a time, because the overlap of concurrent setups does not repeat between runs, so `initial` is not a concurrency measurement. `peak_in_flight_requests` is the highest number of requests open at once.
 - Shared states: both zones fetch the same NSW and ACT feeds. VIC is inside the radius and is empty.
 - Border duplicates: one incident is returned by both the NSW and ACT queries. The NSW response also has an ACT card that the state filter must drop.
 - Polygons with holes: "Home" is inside the large warning polygon. "Cabin" is inside its hole.
@@ -24,11 +25,12 @@ The synthetic feed covers:
 
 ## Counts
 
-Each phase reports the sum over its polls.
+Each phase reports the sum over its polls, except the peak.
 
 | Field | Meaning |
 | --- | --- |
 | `upstream_requests`, `upstream_requests_by_state` | Calls to the API client |
+| `peak_in_flight_requests` | Highest number of concurrent calls in any poll |
 | `geometry_preparations` | Shapely prepared polygons built |
 | `incident_projections` | Feed cards turned into incidents |
 | `store_saves` | Incident history store saves (calls, not disk writes) |
@@ -49,14 +51,15 @@ Each phase reports the sum over its polls.
 
 - `setup_ms`: adding the three entries, including the first refresh.
 - `unchanged_refresh_ms`, `changed_refresh_ms`: one refresh of all three entries until Home Assistant is idle.
-- `unchanged_update_ms`: the part spent in the coordinator update (fetch, parse, geometry, history). `unchanged_publish_ms` is the rest (entity updates and state writes).
+- `unchanged_update_ms`: from the start of the first coordinator update (fetch, parse, geometry, history) to the end of the last.
+- `unchanged_publish_ms`: total time spent notifying coordinator listeners (entity updates and state writes). Entries overlap, so update and publish do not add up to the refresh time.
 - `*_event_loop_delay_ms`: how late a 1 ms timer fires, sampled continuously while the refresh runs.
 
 Recorder commits are outside the refresh timings. `peak_traced_memory_bytes` is the Python allocation peak from a second run of the same case under `tracemalloc`, so tracing does not slow the timed run. Asyncio debug mode is off.
 
 ## Parity
 
-`outputs` has one digest per refresh for warnings, containment, ordering, events and entity states. Clock-derived attributes and timestamp sensor values are left out. `parity` checks:
+`outputs` has one digest per refresh for warnings, containment, ordering, events and entity states. Clock-derived attributes and timestamp sensor values are left out. The events digest keeps the order in which each entry fired its events. It ignores only how concurrent entries interleave. The integration iterates a set when it fires entered and severity events, so an entry with two such events of one type can order them differently between processes. The synthetic feed never produces that. `parity` checks:
 
 - `repeat_runs`: the two fresh runs of each case gave the same digests, counts and entry outputs.
 - `unchanged_*`: unchanged polls gave the same outputs. Events are compared from the first poll, because setup fires none.

@@ -37,14 +37,12 @@ from unittest.mock import MagicMock, patch
 
 from homeassistant import loader
 from homeassistant.bootstrap import async_load_base_functionality
-from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.db_schema import (
     MAX_STATE_ATTRS_BYTES,
     StateAttributes,
     States,
     StatesMeta,
 )
-from homeassistant.components.recorder.util import session_scope
 from homeassistant.config_entries import SOURCE_USER, ConfigEntries, ConfigEntry, ConfigEntryState
 from homeassistant.const import (
     CONF_LATITUDE,
@@ -58,6 +56,7 @@ from homeassistant.core import Event, EventStateChangedData, EventStateReportedD
 from homeassistant.core import callback as ha_callback
 from homeassistant.helpers import recorder as recorder_helper
 from homeassistant.helpers.json import json_bytes
+from homeassistant.helpers.recorder import get_instance, session_scope
 from homeassistant.helpers.storage import Store
 from homeassistant.setup import async_setup_component
 from shapely.geometry import Polygon
@@ -116,6 +115,7 @@ class PhaseCounts(TypedDict):
     """Costs observed during one phase (summed over the polls of the phase)."""
 
     polls: int
+    peak_in_flight_requests: int
     upstream_requests: int
     upstream_requests_by_state: dict[str, int]
     geometry_preparations: int
@@ -308,7 +308,11 @@ class _Observer:
 
     counts: Counter[str] = field(default_factory=Counter)
     events: list[tuple[str, dict[str, object]]] = field(default_factory=list)
-    update_ms: float = 0.0
+    update_started: float | None = None
+    update_ended: float = 0.0
+    publish_ms: float = 0.0
+    in_flight: int = 0
+    peak_in_flight: int = 0
     polls_started: int = 0
     feeds: dict[str, bytes] = field(default_factory=dict)
 
@@ -449,6 +453,18 @@ def _without_clock(value: object) -> object:
     return value
 
 
+def _event_digest(events: list[tuple[str, dict[str, object]]]) -> str:
+    """Digest the events of one refresh, in the order each entry fired them.
+
+    Entries refresh concurrently, so only the interleaving between entries is
+    ignored.
+    """
+    by_entry: dict[str, list[tuple[str, dict[str, object]]]] = {}
+    for event in events:
+        by_entry.setdefault(str(event[1].get("config_entry_id")), []).append(event)
+    return _digest(by_entry)
+
+
 def _incident_key(incident: EmergencyIncident) -> list[object]:
     return [
         incident.id,
@@ -501,8 +517,7 @@ def _snapshot(
         "ordering": _digest(
             {key: [incident.id for incident in value.incidents] for key, value in data.items()}
         ),
-        # The integration iterates sets when it fires events, so compare sorted.
-        "events": _digest(sorted(json.dumps(event, sort_keys=True) for event in events)),
+        "events": _event_digest(events),
         "states": _digest(states),
     }
 
@@ -524,9 +539,10 @@ class _CaseRun(TypedDict):
     timing: Timing
 
 
-def _phase_counts(polls: int, counts: Counter[str], events: Counter[str]) -> PhaseCounts:
+def _phase_counts(polls: int, peak: int, counts: Counter[str], events: Counter[str]) -> PhaseCounts:
     return {
         "polls": polls,
+        "peak_in_flight_requests": peak,
         "upstream_requests": counts["upstream_requests"],
         "upstream_requests_by_state": {
             key.removeprefix("requests:"): value
@@ -557,6 +573,7 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
     hass.bus.async_listen(MATCH_ALL, observer.integration_event)
 
     phase_polls: Counter[str] = Counter()
+    phase_peaks: Counter[str] = Counter()
     phase_counts: dict[str, Counter[str]] = {}
     phase_events: dict[str, Counter[str]] = {}
     totals: Counter[str] = Counter()
@@ -572,13 +589,17 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
         observer.feeds = _feeds(size, escalated=phase == "changed")
         observer.counts.clear()
         observer.events.clear()
-        observer.update_ms = 0.0
+        observer.update_started = None
+        observer.publish_ms = 0.0
+        observer.peak_in_flight = 0
         stop = asyncio.Event()
         samples: list[float] = []
         sampler = asyncio.create_task(_sample_loop_delay(samples, stop))
         await asyncio.sleep(0)  # The sampler's first timer is now pending.
         started = time.perf_counter()
         if phase == "initial":
+            # One at a time: the overlap of concurrent setups depends on executor
+            # timing, so their counts would not repeat between runs.
             for name in _ENTRY_NAMES:
                 entry = _entry(name)
                 await hass.config_entries.async_add(entry)
@@ -586,8 +607,10 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
                     raise RuntimeError(f"Benchmark entry {name} failed to load: {entry.reason}")
         else:
             observer.polls_started += 1
-            for coordinator in list(hass.data[DOMAIN].values()):
-                await coordinator.async_refresh()
+            # Refresh together, as entries with coinciding poll timers do.
+            coordinators = list(hass.data[DOMAIN].values())
+            await asyncio.gather(*(coordinator.async_refresh() for coordinator in coordinators))
+            for coordinator in coordinators:
                 if not coordinator.last_update_success:
                     raise RuntimeError(f"Refresh failed: {coordinator.last_exception}")
         await hass.async_block_till_done()
@@ -598,8 +621,9 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
         refresh_ms[phase].append(elapsed)
         loop_delays[phase].extend(samples)
         if phase == "unchanged":
-            update_ms.append(observer.update_ms)
-            publish_ms.append(elapsed - observer.update_ms)
+            assert observer.update_started is not None
+            update_ms.append((observer.update_ended - observer.update_started) * 1000)
+            publish_ms.append(observer.publish_ms)
 
         await recorder.async_block_till_done()
         stored = await recorder.async_add_executor_job(_recorded, hass)
@@ -609,6 +633,7 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
         recorded = stored
         events = Counter(event_type for event_type, _ in observer.events)
         phase_polls[phase] += 1
+        phase_peaks[phase] = max(phase_peaks[phase], observer.peak_in_flight)
         phase_counts.setdefault(phase, Counter()).update(counts)
         phase_events.setdefault(phase, Counter()).update(events)
         totals.update(counts)
@@ -619,7 +644,9 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
             _is_benchmark_entity(entity_id) for entity_id in hass.states.async_entity_ids()
         ),
         "counts": {
-            phase: _phase_counts(phase_polls[phase], phase_counts[phase], phase_events[phase])
+            phase: _phase_counts(
+                phase_polls[phase], phase_peaks[phase], phase_counts[phase], phase_events[phase]
+            )
             for phase in phase_counts
         },
         "snapshots": snapshots,
@@ -671,7 +698,10 @@ def _run_case(size: int, repeats: int) -> _CaseRun:
         state = (params or {})["state"]
         observer.counts["upstream_requests"] += 1
         observer.counts[f"requests:{state}"] += 1
+        observer.in_flight += 1
+        observer.peak_in_flight = max(observer.peak_in_flight, observer.in_flight)
         await asyncio.sleep(0)
+        observer.in_flight -= 1
         body = observer.feeds.get(state, b'{"emergencies": [], "features": []}')
         response: dict[str, object] = json.loads(body)
         return response
@@ -679,6 +709,7 @@ def _run_case(size: int, repeats: int) -> _CaseRun:
     original_create = ABCEmergencyCoordinator._create_incident
     original_update = ABCEmergencyCoordinator._async_update_data
     original_save = Store.async_save
+    original_publish = ABCEmergencyCoordinator.async_update_listeners
 
     def counted_prep(polygon: Polygon) -> PreparedGeometry[Polygon]:
         observer.counts["geometry_preparations"] += 1
@@ -692,11 +723,17 @@ def _run_case(size: int, repeats: int) -> _CaseRun:
         return original_create(self, *args, **kwargs)  # type: ignore[arg-type]
 
     async def timed_update(self: ABCEmergencyCoordinator) -> CoordinatorData:
-        started = time.perf_counter()
+        if observer.update_started is None:
+            observer.update_started = time.perf_counter()
         try:
             return await original_update(self)
         finally:
-            observer.update_ms += (time.perf_counter() - started) * 1000
+            observer.update_ended = time.perf_counter()
+
+    def timed_publish(self: ABCEmergencyCoordinator) -> None:
+        started = time.perf_counter()
+        original_publish(self)
+        observer.publish_ms += (time.perf_counter() - started) * 1000
 
     async def counted_save(self: Store[dict[str, object]], data: dict[str, object]) -> None:
         if self.key.startswith(STORAGE_KEY_PREFIX):
@@ -714,6 +751,7 @@ def _run_case(size: int, repeats: int) -> _CaseRun:
         patch.object(helpers_geo, "prep", counted_prep),
         patch.object(ABCEmergencyCoordinator, "_create_incident", counted_create),
         patch.object(ABCEmergencyCoordinator, "_async_update_data", timed_update),
+        patch.object(ABCEmergencyCoordinator, "async_update_listeners", timed_publish),
         patch.object(Store, "async_save", counted_save),
         patch.object(coordinator_module, "datetime", clock),
         patch.object(warning_levels, "datetime", clock),

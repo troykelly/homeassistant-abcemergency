@@ -12,6 +12,7 @@ import pytest
 
 from scripts.refresh_benchmark import (
     BenchmarkResult,
+    _event_digest,
     _git,
     _percentile,
     run_benchmark,
@@ -99,6 +100,32 @@ def test_events_and_outputs_match_expectations(report: BenchmarkResult) -> None:
     assert case["entries"]["bench_state nsw"]["incident_count"] == 8
     assert ACT_ONLY not in case["entries"]["bench_state nsw"]["order_head"]
     assert report["parity"] == dict.fromkeys(report["parity"], True)
+
+
+def test_entries_refresh_the_shared_feeds_concurrently(report: BenchmarkResult) -> None:
+    counts = report["cases"]["10"]["counts"]
+
+    # All three entries have a request open at once on each poll. Setup is serial.
+    assert {phase: value["peak_in_flight_requests"] for phase, value in counts.items()} == {
+        "initial": 1,
+        "unchanged": 3,
+        "changed": 3,
+    }
+
+
+def test_event_digest_keeps_the_firing_order_of_each_entry() -> None:
+    def event(entry: str, incident: str) -> tuple[str, dict[str, object]]:
+        data: dict[str, object] = {"config_entry_id": entry, "incident_id": incident}
+        return ("abc_emergency_inside_polygon", data)
+
+    first, second, other = event("a", "1"), event("a", "2"), event("b", "1")
+
+    assert _event_digest([first, second]) != _event_digest([second, first])
+    assert _event_digest([("abc_emergency_new_incident", first[1]), first]) != _event_digest(
+        [first, ("abc_emergency_new_incident", first[1])]
+    )
+    # Concurrent entries may interleave differently; that is not an output change.
+    assert _event_digest([first, other, second]) == _event_digest([other, first, second])
 
 
 def test_counts_and_outputs_repeat_between_runs(report: BenchmarkResult) -> None:

@@ -434,7 +434,6 @@ LOCATION_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = 
         value_fn=lambda data: data.nearest_distance_km,
         attr_fn=_get_nearest_incident_attrs,
         location_only=True,
-        reports_own_unknown=True,
     ),
     ABCEmergencySensorEntityDescription(
         key="warning_state",

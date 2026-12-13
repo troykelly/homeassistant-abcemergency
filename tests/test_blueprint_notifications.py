@@ -31,6 +31,7 @@ from custom_components.abcemergency.const import (
     INSTANCE_TYPE_PERSON,
     INSTANCE_TYPE_ZONE,
 )
+from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
 from custom_components.abcemergency.helpers import calculate_distance
 from custom_components.abcemergency.warning_levels import official_warning_url
 
@@ -521,13 +522,43 @@ async def test_family_cleared_selected_incident_does_not_notify_unknown(
 async def test_family_outage_selected_sensor_does_not_notify_unknown(
     hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
 ) -> None:
-    """An unavailable nearest sensor cannot be mistaken for an incident."""
+    """A real feed failure makes nearest incident unavailable and sends no alert."""
     with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
-        await _start(hass, zone_entry, client_class.return_value, _response())
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
         calls = await _setup_family(hass, zone_entry, mode, official_only=False)
-        nearest = _entity(hass, zone_entry, "sensor", "nearest_incident")
-        hass.states.async_set(nearest, "unavailable")
+        await feed.poll(_response(UNTIERED_EXTREME))
+        assert len(calls) == 1
+        calls.clear()
+        client_class.return_value.async_get_emergencies_by_state = AsyncMock(
+            side_effect=ABCEmergencyConnectionError("feed unavailable")
+        )
+        await feed.hass.data[DOMAIN][zone_entry.entry_id].async_refresh()
         await hass.async_block_till_done()
+        nearest = _entity(hass, zone_entry, "sensor", "nearest_incident")
+        state = hass.states.get(nearest)
+        assert state is not None and state.state == "unavailable"
+
+    assert calls == [], _messages(calls)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_family_person_gps_loss_nearest_sensor_unavailable_and_no_alert(
+    hass: HomeAssistant, person_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """A real person location loss invalidates stale nearest sensor state."""
+    hass.states.async_set("person.dad", "home", {"latitude": HOME_LAT, "longitude": HOME_LON})
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, person_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, person_entry, mode, official_only=False)
+        await feed.poll(_response(UNTIERED_EXTREME))
+        assert len(calls) == 1
+        calls.clear()
+        hass.states.async_set("person.dad", "unknown", {})
+        await feed.hass.data[DOMAIN][person_entry.entry_id].async_refresh()
+        await hass.async_block_till_done()
+        nearest = _entity(hass, person_entry, "sensor", "nearest_incident")
+        state = hass.states.get(nearest)
+        assert state is not None and state.state == "unavailable"
 
     assert calls == [], _messages(calls)
 

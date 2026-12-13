@@ -73,8 +73,7 @@ trigger:
   - platform: state
     entity_id: !input family_member_nearest_sensor
     id: selected_incident
-  # One state trigger covers both a new selection and tier changes. The
-  # condition below compares previous and current selected records.
+  # A new selection or tier change triggers from the nearest-incident entity.
 
 variables:
   member_name: !input family_member_name

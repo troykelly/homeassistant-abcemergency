@@ -222,6 +222,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._geometry_work_generation = 0
         self._geometry_cache_valid = True
         self._geometry_generation_lock = threading.Lock()
+        self._refresh_lock = asyncio.Lock()
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
@@ -506,7 +507,20 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         await store.async_remove()
 
     async def _async_update_data(self) -> CoordinatorData:
-        """Fetch and process emergency data.
+        """Serialize each fetch and processing transaction for HA refreshes."""
+        async with self._refresh_lock:
+            if not self._is_current_entry():
+                return CoordinatorData(
+                    incidents=[],
+                    instance_type=self._instance_type,
+                    location_available=False,
+                    current_latitude=self._latitude,
+                    current_longitude=self._longitude,
+                )
+            return await self._async_update_data_serialized()
+
+    async def _async_update_data_serialized(self) -> CoordinatorData:
+        """Fetch and process data while holding the refresh lock.
 
         Returns:
             Processed coordinator data with all emergency information.
@@ -860,22 +874,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             await asyncio.sleep(0)
         with self._geometry_generation_lock:
             entry_is_valid = self._geometry_cache_valid
-            work_is_current = generation == self._geometry_work_generation and entry_is_valid
+        if not entry_is_valid:
+            self._prepared_geometry_by_id.clear()
+            return CoordinatorData(
+                incidents=[],
+                instance_type=instance_type,
+                location_available=False,
+                current_latitude=latitude,
+                current_longitude=longitude,
+            )
         result = self._process_location_emergencies_from_incidents(
             incidents, latitude, longitude, instance_type
         )
         result.geometry_generation = generation
-        if not work_is_current:
-            if not entry_is_valid:
-                self._prepared_geometry_by_id.clear()
-                return CoordinatorData(
-                    incidents=[],
-                    instance_type=instance_type,
-                    location_available=False,
-                    current_latitude=latitude,
-                    current_longitude=longitude,
-                )
-            return result
         for incident in incidents:
             if incident.has_polygon and incident.polygons:
                 geometry_snapshot = incident._prepared_polygon_source

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -3237,6 +3239,75 @@ class TestContainmentEvents:
         assert event_data["instance_type"] == "zone"
         assert event_data["warning_url"].endswith("/emergency/warning/incident-inside")
 
+    async def test_concurrent_person_refresh_preserves_unknown_location_availability(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        empty_api_response: dict,
+    ) -> None:
+        """A queued person poll sees lost GPS rather than stale available data."""
+        hass.states.async_set("person.john", "home", {"latitude": -33.8688, "longitude": 151.2093})
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_person.entry_id] = coordinator
+        await coordinator.async_refresh()
+        started = hass.loop.create_future()
+        release = hass.loop.create_future()
+        original_fetch = coordinator._update_person_mode
+
+        async def delayed_person_update() -> CoordinatorData:
+            if not started.done():
+                started.set_result(None)
+                await release
+            return await original_fetch()
+
+        with patch.object(coordinator, "_update_person_mode", side_effect=delayed_person_update):
+            old_poll = hass.async_create_task(coordinator.async_refresh())
+            await started
+            hass.states.async_set("person.john", "unknown", {})
+            next_poll = hass.async_create_task(coordinator.async_refresh())
+            release.set_result(None)
+            await asyncio.gather(old_poll, next_poll)
+        await hass.async_block_till_done()
+        assert coordinator.data is not None
+        assert coordinator.data.location_available is False
+        assert coordinator.data.feed_complete is False
+        assert coordinator.data.notification_incident is None
+
+    async def test_refresh_after_unload_returns_unavailable(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A refresh queued before unload rechecks validity after locking."""
+        from custom_components.abcemergency import async_unload_entry
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        await coordinator._refresh_lock.acquire()
+        with patch.object(hass.config_entries, "async_unload_platforms", return_value=True):
+            pending = hass.async_create_task(coordinator._async_update_data())
+            await asyncio.sleep(0)
+            assert await async_unload_entry(hass, mock_config_entry_zone)
+            coordinator._refresh_lock.release()
+            result = await pending
+        assert result.location_available is False
+
     async def test_unload_during_store_save_suppresses_containment_events(
         self,
         hass: HomeAssistant,
@@ -3280,6 +3351,46 @@ class TestContainmentEvents:
         assert result.containing_incidents
         assert not entered_events
         assert not coordinator._previous_containment_state
+
+    async def test_concurrent_async_refresh_serializes_incomplete_feed_state(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A delayed incomplete poll cannot overwrite newer complete data."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        empty_response = TestIssue122OverlappingStateBoxes._response("vic", [], [])
+        started = hass.loop.create_future()
+        release = hass.loop.create_future()
+
+        async def delayed_failure(state: str) -> dict:
+            if not started.done():
+                started.set_result(None)
+                await release
+                raise ABCEmergencyConnectionError("old poll failure")
+            return empty_response
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=delayed_failure)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=lat,
+            longitude=lon,
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        older = hass.async_create_task(coordinator.async_refresh())
+        await started
+        newer = hass.async_create_task(coordinator.async_refresh())
+        release.set_result(None)
+        await asyncio.gather(older, newer)
+        await hass.async_block_till_done()
+        assert coordinator.data is not None
+        assert coordinator.data.feed_complete is True
+        assert coordinator.data.nearby_count == 0
+        assert coordinator._last_feed_incomplete is False
 
     async def test_superseded_refresh_does_not_emit_false_exit(
         self,
@@ -3355,20 +3466,28 @@ class TestContainmentEvents:
             "custom_components.abcemergency.coordinator._prepare_geometry_batch",
             side_effect=blocking_prepare,
         ):
-            pending = hass.async_create_task(coordinator._async_update_data())
+            pending = hass.async_create_task(coordinator.async_refresh())
             await hass.async_add_executor_job(started.wait, 5)
-            second = hass.async_create_task(coordinator._async_update_data())
-            newer_result = await second
-            cache_after_newer = coordinator._prepared_geometry_by_id.copy()
-            assert cache_after_newer
+            second = hass.async_create_task(coordinator.async_refresh())
             release.set()
-            older_result = await pending
+            await asyncio.gather(pending, second)
         await hass.async_block_till_done()
-        assert older_result.total_count == 1
-        assert older_result.location_available
-        assert newer_result.containing_incidents
-        assert coordinator._prepared_geometry_by_id == cache_after_newer
-        assert not exited_events
+        assert coordinator.data is not None
+        assert coordinator.data.containing_incidents
+        assert coordinator._previous_containment_state
+        assert coordinator._prepared_geometry_by_id
+        assert len(exited_events) == 1
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        stale_data = replace(coordinator.data, geometry_generation=-1)
+        with (
+            patch.object(coordinator, "_update_zone_mode", new=AsyncMock(return_value=stale_data)),
+            patch.object(coordinator, "_handle_new_incident_detection", new=AsyncMock()),
+        ):
+            stale_generation_result = await coordinator._async_update_data_serialized()
+        assert stale_generation_result.containing_incidents
 
     async def test_entered_event_warning_url_none_without_warning_path(
         self,

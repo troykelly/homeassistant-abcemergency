@@ -17,6 +17,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Incident history is written only when it changes** - Polls with unchanged history no longer rewrite the store, and a person with no GPS fix no longer renews the last-seen time of old incidents (#252)
+  - A failed write is retried by the next poll
+  - An empty first poll is recorded, so a restart announces the next new incident
+  - A refresh that finishes after an entry is unloaded or removed no longer writes history or fires new-incident events
+
 - **Incomplete incident feeds never publish a false clear warning state** - Partial state-fetch failures, emergency cards without IDs, cards without matching features, and cards that fail parsing mark warning data incomplete (#226)
   - Keep known severe and extreme warnings visible as conservative lower bounds while incomplete feed data remains flagged
   - Publish `unknown`, not `none`, when incomplete data contains only a lower tier or no known warning

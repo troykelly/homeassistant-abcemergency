@@ -2857,6 +2857,254 @@ class TestContainmentDetection:
         assert data.inside_emergency_warning is True
         assert len(data.containing_incidents) == 1
 
+    async def test_removed_storage_is_not_resurrected_by_later_poll(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """A delayed coordinator update cannot recreate removed history."""
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._seen_incidents["old"] = datetime.now(UTC).isoformat()
+        coordinator._persisted_seen_incidents["old"] = coordinator._seen_incidents["old"]
+        coordinator._store.async_remove = AsyncMock()
+        coordinator._store.async_save = AsyncMock()
+
+        await coordinator.async_remove_storage()
+        coordinator._seen_incidents["new"] = datetime.now(UTC).isoformat()
+        await coordinator._save_seen_incidents()
+
+        coordinator._store.async_remove.assert_awaited_once()
+        coordinator._store.async_save.assert_not_awaited()
+        assert coordinator._history_removed is True
+
+    async def test_history_load_without_data_keeps_empty_snapshot(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Empty storage load does not mark removed history or save data."""
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._store.async_load = AsyncMock(return_value=None)
+        coordinator._store.async_save = AsyncMock()
+
+        await coordinator.async_load_seen_incidents()
+        await coordinator._save_seen_incidents()
+
+        assert coordinator._persisted_seen_incidents == {}
+        assert coordinator._history_removed is False
+        coordinator._store.async_save.assert_not_awaited()
+
+    async def test_store_write_error_is_retried_on_unchanged_poll(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Retry snapshots when Home Assistant Store swallows a write failure."""
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._seen_incidents["incident"] = datetime.now(UTC).isoformat()
+        coordinator._store.async_save = AsyncMock(side_effect=OSError("write failed"))
+
+        with pytest.raises(OSError):
+            await coordinator._save_seen_incidents()
+        assert coordinator._has_persisted_seen_incidents is False
+        coordinator._store.async_save.side_effect = None
+        await coordinator._save_seen_incidents()
+        assert coordinator._store.async_save.await_count == 2
+
+    async def test_save_failure_keeps_snapshot_dirty_for_retry(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Do not mark a history snapshot as persisted after a failed save."""
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._seen_incidents["incident"] = datetime.now(UTC).isoformat()
+        coordinator._store.async_save = AsyncMock(side_effect=[OSError("disk"), None])
+
+        with pytest.raises(OSError):
+            await coordinator._save_seen_incidents()
+
+        assert coordinator._persisted_seen_incidents == {}
+        await coordinator._save_seen_incidents()
+        assert coordinator._store.async_save.await_count == 2
+        assert coordinator._persisted_seen_incidents == coordinator._seen_incidents
+
+    async def test_person_gps_loss_does_not_refresh_seen_incident(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        api_response_with_containing_polygon: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """GPS loss must not extend the retention timestamp of a stale sighting."""
+        hass.states.async_set(
+            "person.john",
+            "home",
+            {"latitude": -33.8688, "longitude": 151.2093},
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+        coordinator._store.async_save = AsyncMock()
+        await coordinator._async_update_data()
+        incident_id = api_response_with_containing_polygon["emergencies"][0]["id"]
+        assert coordinator._store.async_save.await_count == 1
+        coordinator._store.async_save.reset_mock()
+        original_seen = coordinator._seen_incidents[incident_id]
+        freezer.tick(delta=timedelta(days=20))
+        hass.states.async_set("person.john", "unknown", {})
+
+        await coordinator._async_update_data()
+
+        assert coordinator._seen_incidents[incident_id] == original_seen
+        assert coordinator._store.async_save.await_count == 0
+        assert coordinator._first_refresh is False
+
+    async def test_history_prunes_once_and_saves_expiry(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """Persist expired history once and avoid repeat writes."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={"emergencies": [], "features": []}
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._seen_incidents["old"] = (datetime.now(UTC) - timedelta(days=31)).isoformat()
+        coordinator._persisted_seen_incidents = dict(coordinator._seen_incidents)
+        coordinator._store.async_save = AsyncMock()
+
+        await coordinator._async_update_data()
+        await coordinator._async_update_data()
+
+        assert "old" not in coordinator._seen_incidents
+        assert coordinator._store.async_save.await_count == 1
+
+    async def test_initial_empty_refresh_persists_for_restart_suppression(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Persist the empty initial snapshot so restart does not announce old IDs."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={"emergencies": [], "features": []}
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._store.async_save = AsyncMock()
+
+        await coordinator._async_update_data()
+
+        coordinator._store.async_save.assert_awaited_once_with({"seen_incidents": {}})
+
+    async def test_empty_unchanged_history_is_not_saved(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Do not write identical empty incident history after each poll."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={"emergencies": [], "features": []}
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._store.async_save = AsyncMock()
+
+        await coordinator._async_update_data()
+        await coordinator._async_update_data()
+
+        assert coordinator._store.async_save.await_count == 1
+        assert coordinator._first_refresh is False
+
+    async def test_person_gps_loss_expires_history_without_extending_timestamp(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        api_response_with_containing_polygon: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """A GPS outage can prune expired history but cannot renew it."""
+        hass.states.async_set("person.john", "home", {"latitude": -33.8688, "longitude": 151.2093})
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+        coordinator._store.async_save = AsyncMock()
+        await coordinator._async_update_data()
+        incident_id = api_response_with_containing_polygon["emergencies"][0]["id"]
+        freezer.tick(delta=timedelta(days=31))
+        coordinator._store.async_save.reset_mock()
+        hass.states.async_set("person.john", "unknown", {})
+
+        await coordinator._async_update_data()
+
+        assert incident_id not in coordinator._seen_incidents
+        assert coordinator._store.async_save.await_count == 1
+        assert coordinator._store.async_save.await_args.args[0] == {"seen_incidents": {}}
+
     async def test_person_gps_loss_does_not_publish_exit_event(
         self,
         hass: HomeAssistant,

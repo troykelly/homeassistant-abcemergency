@@ -12,17 +12,20 @@ The coordinator supports three instance types:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
 )
+from homeassistant.util.file import WriteError
 
 from .api import ABCEmergencyClient
 from .const import (
@@ -147,6 +150,37 @@ _EMPTY_FEATURE_METADATA = _FeatureMetadata(
 )
 
 
+class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
+    """Incident history store whose save reports failure.
+
+    ``Store.async_save`` logs and swallows write errors, so the data is read
+    back through the public load API of a second ``Store``. This instance
+    cannot load it: ``Store`` saves from inside its own load when it migrates
+    a file, and that load would then wait for itself.
+    """
+
+    async def async_save(self, data: dict[str, dict[str, str] | list[str]]) -> None:
+        """Save data and confirm that it reached storage.
+
+        Raises:
+            WriteError: If the data cannot be read back.
+        """
+        # A stopping Core defers the write, so there is nothing to read yet.
+        deferred = self.hass.state is CoreState.stopping
+        await super().async_save(data)
+        if deferred:
+            return
+        reader: Store[dict[str, dict[str, str] | list[str]]] = Store(
+            self.hass, self.version, self.key
+        )
+        try:
+            stored = await reader.async_load()
+        except HomeAssistantError as err:
+            raise WriteError(f"Cannot read back {self.key}") from err
+        if stored != data:
+            raise WriteError(f"{self.key} was not written")
+
+
 class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     """Coordinator for ABC Emergency data.
 
@@ -203,6 +237,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
         self._seen_incidents: dict[str, str] = {}
+        self._persisted_seen_incidents: dict[str, str] = {}
+        self._has_persisted_seen_incidents: bool = False
+        self._history_removed: bool = False
         self._first_refresh: bool = True
 
         # Last time an ABC response was fetched and processed successfully (UTC).
@@ -221,11 +258,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._first_containment_check: bool = True
 
         # Storage for persisting seen incident IDs with timestamps
-        self._store: Store[dict[str, dict[str, str] | list[str]]] = Store(
+        self._store = _HistoryStore(
             hass,
             STORAGE_VERSION,
             f"{STORAGE_KEY_PREFIX}_{entry.entry_id}",
         )
+        # Serializes writes with retirement, so no write outlives removal
+        self._history_lock = asyncio.Lock()
 
     @property
     def instance_type(self) -> Literal["state", "zone", "person"]:
@@ -395,7 +434,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Handle v2 format: dict with timestamps
         if "seen_incidents" in data and isinstance(data["seen_incidents"], dict):
             self._seen_incidents = dict(data["seen_incidents"])
-            self._cleanup_old_incidents()
+            self._persisted_seen_incidents = dict(self._seen_incidents)
+            self._has_persisted_seen_incidents = True
+            if self._cleanup_old_incidents():
+                await self._save_seen_incidents()
             self._first_refresh = False
             _LOGGER.debug(
                 "Loaded %d previously seen incident IDs from storage (v2 format)",
@@ -415,7 +457,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             # Save in v2 format to complete migration
             await self._save_seen_incidents()
 
-    def _cleanup_old_incidents(self) -> None:
+    def _cleanup_old_incidents(self) -> bool:
         """Remove incidents not seen in the retention period.
 
         Cleans up the _seen_incidents dict by removing entries with
@@ -446,13 +488,40 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         if to_remove:
             _LOGGER.debug("Cleaned up %d old incident IDs", len(to_remove))
+        return bool(to_remove)
 
     async def _save_seen_incidents(self) -> None:
-        """Save seen incident IDs to storage in v2 format."""
-        await self._store.async_save({"seen_incidents": self._seen_incidents})
+        """Save seen incident IDs to storage in v2 format when they change.
+
+        A snapshot counts as persisted only after a successful save, so a
+        failed write is retried by the next poll. An empty history is written
+        once, so that a restart does not treat the next poll as the first.
+        """
+        async with self._history_lock:
+            if self._history_removed:
+                return
+            if self._seen_incidents == self._persisted_seen_incidents and (
+                self._has_persisted_seen_incidents or self._first_refresh
+            ):
+                return
+            snapshot = dict(self._seen_incidents)
+            try:
+                await self._store.async_save({"seen_incidents": snapshot})
+            except WriteError as err:
+                _LOGGER.warning("Incident history not saved, will retry: %s", err)
+                return
+            self._persisted_seen_incidents = snapshot
+            self._has_persisted_seen_incidents = True
+
+    async def async_retire_history(self) -> None:
+        """Stop history writes and events, and wait for a write in progress."""
+        self._history_removed = True
+        async with self._history_lock:
+            pass
 
     async def async_remove_storage(self) -> None:
         """Remove storage file when config entry is removed."""
+        await self.async_retire_history()
         await self._store.async_remove()
 
     @staticmethod
@@ -463,6 +532,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             hass: Home Assistant instance.
             entry_id: Config entry id whose history store is removed.
         """
+        # A successful unload retires and drops the coordinator. One that is
+        # still registered belongs to a failed unload and can still write.
+        coordinator = hass.data.get(DOMAIN, {}).get(entry_id)
+        if isinstance(coordinator, ABCEmergencyCoordinator):
+            await coordinator.async_remove_storage()
+            return
         store: Store[dict[str, dict[str, str] | list[str]]] = Store(
             hass,
             STORAGE_VERSION,
@@ -492,6 +567,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             last_successful_feed_check=self._last_successful_feed_check,
         )
 
+        # Ignore a refresh that completes after the entry was unloaded or removed.
+        if self._history_removed:
+            return data
+
         # Detect new incidents and fire events
         await self._handle_new_incident_detection(data)
 
@@ -506,6 +585,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Args:
             data: The processed coordinator data.
         """
+        # GPS loss carries a stale snapshot for display, but is not a fresh sighting.
+        if self._instance_type == INSTANCE_TYPE_PERSON and not data.location_available:
+            self._cleanup_old_incidents()
+            await self._save_seen_incidents()
+            return
+
         # Get current incident IDs
         current_ids = {incident.id for incident in data.incidents}
 
@@ -522,8 +607,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._seen_incidents.update(dict.fromkeys(current_ids, now))
         self._cleanup_old_incidents()
         self._first_refresh = False
-
-        # Persist to storage
         await self._save_seen_incidents()
 
     async def _update_state_mode(self) -> CoordinatorData:

@@ -418,6 +418,30 @@ async def test_family_escalation_and_containing_red(
 
 
 @pytest.mark.parametrize("mode", MODES)
+async def test_family_waits_until_selected_record_exists(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """A fast alert-state update cannot render a blank selected incident."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_family(hass, zone_entry, mode, official_only=False)
+        alert_sensor = _entity(hass, zone_entry, "binary_sensor", "active_alert")
+        nearest_sensor = _entity(hass, zone_entry, "sensor", "nearest_incident")
+        nearest = hass.states.get(nearest_sensor)
+        assert nearest is not None
+
+        # Simulate HA updating the aggregate alert entity before nearest-incident attrs.
+        hass.states.async_set(alert_sensor, "on")
+        await hass.async_block_till_done()
+        assert calls == []
+
+        await feed.poll(_response(UNTIERED_EXTREME))
+
+    assert len(calls) == 1, _messages(calls)
+    assert "Storm hazard Hornsby" in _messages(calls)[0][1]
+
+
+@pytest.mark.parametrize("mode", MODES)
 async def test_family_untiered_extreme_is_a_hazard_not_a_warning(
     hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
 ) -> None:

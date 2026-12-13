@@ -67,9 +67,13 @@ trigger_variables:
   nearest_sensor: !input family_member_nearest_sensor
 
 trigger:
-  - platform: state
-    entity_id: !input family_member_alert_sensor
-    to: "on"
+  # Watch the selected incident itself rather than the aggregate alert sensor:
+  # coordinator entity updates are asynchronous, so the alert sensor can turn on
+  # before the nearest-incident sensor has published its selected record.
+  - platform: template
+    value_template: >-
+      {{ (state_attr(nearest_sensor, 'notification_incident') or {}).get('id') is not none
+         and not (state_attr(nearest_sensor, 'notification_incident') or {}).get('official_warning_tier') }}
     id: any_incident
   # Fires once when the selected record reaches each official tier, including
   # an escalation while an alert is already active.

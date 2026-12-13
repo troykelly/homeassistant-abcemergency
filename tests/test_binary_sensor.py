@@ -305,6 +305,284 @@ class TestGetLocationEmergencyAttrs:
                     )
             assert actual == expected_values
 
+    def test_complete_mode_outputs_include_all_binary_descriptions_and_mutation_isolation(
+        self,
+    ) -> None:
+        """Literal outputs cover every binary description, duplicate levels, ties, zero, and containment."""
+
+        emergency = EmergencyIncident(
+            id="emergency-zero",
+            headline="Emergency zero",
+            alert_level=AlertLevel.EMERGENCY,
+            alert_text="Emergency Warning",
+            event_type="Bushfire",
+            event_icon="fire",
+            status="Active",
+            size=None,
+            source="Agency E",
+            location=Coordinate(-33.0, 151.0),
+            updated=datetime(2026, 1, 1, tzinfo=UTC),
+            distance_km=0.0,
+            direction="N",
+            official_warning_tier="Emergency Warning",
+            instructions="Leave now",
+            warning_url="https://www.abc.net.au/emergency/warning/emergency-zero",
+        )
+        tie_emergency = dataclasses.replace(
+            emergency,
+            id="emergency-tie",
+            headline="Emergency tie",
+            distance_km=0.0,
+            direction="S",
+            instructions="Prepare now",
+        )
+        watch = dataclasses.replace(
+            emergency,
+            id="watch",
+            headline="Watch",
+            alert_level=AlertLevel.WATCH_AND_ACT,
+            alert_text="Watch and Act",
+            event_type="Flood",
+            distance_km=3.0,
+            official_warning_tier="Watch and Act",
+            instructions="Act now",
+        )
+        advice = dataclasses.replace(
+            emergency,
+            id="advice",
+            headline="Advice",
+            alert_level=AlertLevel.ADVICE,
+            alert_text="Advice",
+            event_type="Storm",
+            distance_km=8.0,
+            official_warning_tier="Advice",
+            instructions="Stay informed",
+        )
+        containment_only = dataclasses.replace(
+            emergency,
+            id="only-contained",
+            headline="Containment only",
+            distance_km=None,
+            alert_level=AlertLevel.ADVICE,
+        )
+        nearby = [emergency, tie_emergency, watch, advice]
+        containing = [emergency, watch, advice, containment_only]
+        expected_location = {
+            "active_alert": (True, None),
+            "emergency_warning": (
+                True,
+                {
+                    "count": 2,
+                    "nearest_headline": "Emergency zero",
+                    "nearest_distance_km": 0.0,
+                    "nearest_direction": "N",
+                },
+            ),
+            "watch_and_act": (
+                True,
+                {
+                    "count": 3,
+                    "nearest_headline": "Emergency zero",
+                    "nearest_distance_km": 0.0,
+                    "nearest_direction": "N",
+                },
+            ),
+            "advice": (
+                True,
+                {
+                    "count": 5,
+                    "nearest_headline": "Emergency zero",
+                    "nearest_distance_km": 0.0,
+                    "nearest_direction": "N",
+                },
+            ),
+        }
+        expected_containing = {
+            "inside_polygon": (
+                True,
+                {
+                    "containing_count": 4,
+                    "highest_alert_level": AlertLevel.EMERGENCY,
+                    "highest_official_warning_tier": "",
+                    "incidents": [
+                        {
+                            "id": "emergency-zero",
+                            "headline": "Emergency zero",
+                            "alert_level": "extreme",
+                            "alert_text": "Emergency Warning",
+                            "hazard_severity": "",
+                            "official_warning_tier": "Emergency Warning",
+                            "event_type": "Bushfire",
+                            "source": "Agency E",
+                            "warning_freshness": "current",
+                            "warning_age_text": None,
+                            "warning_status": "current",
+                            "instructions": "Leave now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                        {
+                            "id": "watch",
+                            "headline": "Watch",
+                            "alert_level": "severe",
+                            "alert_text": "Watch and Act",
+                            "hazard_severity": "",
+                            "official_warning_tier": "Watch and Act",
+                            "event_type": "Flood",
+                            "source": "Agency E",
+                            "warning_freshness": "current",
+                            "warning_age_text": None,
+                            "warning_status": "current",
+                            "instructions": "Act now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                        {
+                            "id": "advice",
+                            "headline": "Advice",
+                            "alert_level": "moderate",
+                            "alert_text": "Advice",
+                            "hazard_severity": "",
+                            "official_warning_tier": "Advice",
+                            "event_type": "Storm",
+                            "source": "Agency E",
+                            "warning_freshness": "current",
+                            "warning_age_text": None,
+                            "warning_status": "current",
+                            "instructions": "Stay informed",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                        {
+                            "id": "only-contained",
+                            "headline": "Containment only",
+                            "alert_level": "moderate",
+                            "alert_text": "Emergency Warning",
+                            "hazard_severity": "",
+                            "official_warning_tier": "Emergency Warning",
+                            "event_type": "Bushfire",
+                            "source": "Agency E",
+                            "warning_freshness": "current",
+                            "warning_age_text": None,
+                            "warning_status": "current",
+                            "instructions": "Leave now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                    ],
+                },
+            ),
+            "inside_emergency_warning": (
+                True,
+                {
+                    "count": 1,
+                    "incidents": [
+                        {
+                            "id": "emergency-zero",
+                            "headline": "Emergency zero",
+                            "event_type": "Bushfire",
+                            "instructions": "Leave now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        }
+                    ],
+                },
+            ),
+            "inside_watch_and_act": (
+                True,
+                {
+                    "count": 2,
+                    "incidents": [
+                        {
+                            "id": "emergency-zero",
+                            "headline": "Emergency zero",
+                            "event_type": "Bushfire",
+                            "instructions": "Leave now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                        {
+                            "id": "watch",
+                            "headline": "Watch",
+                            "event_type": "Flood",
+                            "instructions": "Act now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                    ],
+                },
+            ),
+            "inside_advice": (
+                True,
+                {
+                    "count": 4,
+                    "incidents": [
+                        {
+                            "id": "emergency-zero",
+                            "headline": "Emergency zero",
+                            "event_type": "Bushfire",
+                            "instructions": "Leave now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                        {
+                            "id": "watch",
+                            "headline": "Watch",
+                            "event_type": "Flood",
+                            "instructions": "Act now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                        {
+                            "id": "advice",
+                            "headline": "Advice",
+                            "event_type": "Storm",
+                            "instructions": "Stay informed",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                        {
+                            "id": "only-contained",
+                            "headline": "Containment only",
+                            "event_type": "Bushfire",
+                            "instructions": "Leave now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                    ],
+                },
+            ),
+        }
+        for mode in (INSTANCE_TYPE_STATE, INSTANCE_TYPE_ZONE, INSTANCE_TYPE_PERSON):
+            expected_mode = expected_location.copy()
+            if mode == INSTANCE_TYPE_STATE:
+                expected_mode.update(
+                    {
+                        "emergency_warning": (True, {"count": 2, "headline": "Emergency zero"}),
+                        "watch_and_act": (True, {"count": 3, "headline": "Emergency zero"}),
+                        "advice": (True, {"count": 4, "headline": "Emergency zero"}),
+                    }
+                )
+            data = CoordinatorData(
+                instance_type=mode,
+                incidents=nearby,
+                containing_incidents=containing,
+                total_count=len(nearby),
+                nearby_count=len(nearby),
+                inside_polygon=True,
+                inside_emergency_warning=True,
+                inside_watch_and_act=True,
+                inside_advice=True,
+                highest_alert_level=AlertLevel.EMERGENCY,
+                highest_containing_alert_level=AlertLevel.EMERGENCY,
+            )
+            for description in BINARY_SENSOR_DESCRIPTIONS:
+                state, attrs = expected_mode[description.key]
+                assert description.is_on_fn(data) is state
+                if attrs is not None:
+                    assert description.attr_fn(data) == attrs
+            if mode != INSTANCE_TYPE_STATE:
+                for description in CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS:
+                    state, attrs = expected_containing[description.key]
+                    assert description.is_on_fn(data) is state
+                    returned = description.attr_fn(data)
+                    if description.key == "inside_polygon":
+                        assert returned == attrs, (mode, description.key)
+                    else:
+                        assert returned == attrs, (mode, description.key)
+                    for item in returned["incidents"]:
+                        item.clear()
+                    assert description.attr_fn(data) == attrs
+
     def test_binary_attribute_mutation_is_isolated(self) -> None:
         """Caller mutation cannot change serialized containment attributes."""
         incident = MagicMock(

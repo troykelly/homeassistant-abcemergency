@@ -385,15 +385,55 @@ class TestPerSnapshotIncidentProjection:
         """All sensor attributes equal fixed legacy outputs for each mode."""
         from dataclasses import replace
 
+        def literal_record(
+            incident: EmergencyIncident, contains_point: bool | None
+        ) -> dict[str, object]:
+            """Independent expected sensor record mapping."""
+            return {
+                "id": incident.id,
+                "headline": incident.headline,
+                "alert_level": incident.alert_level,
+                "official_warning_tier": incident.official_warning_tier,
+                "hazard_severity": incident.hazard_severity,
+                "warning_freshness": incident.warning_freshness,
+                "warning_age_seconds": incident.warning_age_seconds,
+                "warning_age_text": None,
+                "warning_status": "current",
+                "source": incident.source,
+                "warning_url": incident.warning_url,
+                "event_type": incident.event_type,
+                "distance_km": incident.distance_km,
+                "direction": incident.direction,
+                "contains_point": incident.contains_point,
+                "has_polygon": incident.has_polygon,
+            }
+
         incidents = [
-            replace(mock_incident_bushfire, contains_point=True),
+            replace(
+                mock_incident_bushfire,
+                contains_point=True,
+                official_warning_tier="Emergency Warning",
+            ),
             mock_incident_flood,
             mock_incident_storm,
         ]
+        output_records = [
+            literal_record(incidents[0], True),
+            literal_record(incidents[1], False),
+            literal_record(incidents[2], None),
+        ]
         expected = {
             INSTANCE_TYPE_STATE: {
+                "warning_state": {
+                    "location_available": True,
+                    "feed_complete": True,
+                    "inside_count": 1,
+                    "inside_official_warning_tier": "Emergency Warning",
+                    "nearby_count": None,
+                    "nearby_official_warning_tier": "Emergency Warning",
+                },
                 "incidents_total": {
-                    "incidents": [_incident_to_dict(item) for item in incidents],
+                    "incidents": output_records,
                     "containing_count": None,
                     "inside_polygon": None,
                     "highest_containing_level": None,
@@ -401,25 +441,41 @@ class TestPerSnapshotIncidentProjection:
                     "highest_hazard_severity": None,
                 },
                 "bushfires": {
-                    "incidents": [_incident_to_dict(incidents[0])],
+                    "incidents": [output_records[0]],
                     "containing_count": None,
                 },
                 "floods": {
-                    "incidents": [_incident_to_dict(incidents[1])],
+                    "incidents": [output_records[1]],
                     "containing_count": None,
                 },
                 "storms": {
-                    "incidents": [_incident_to_dict(incidents[2])],
+                    "incidents": [output_records[2]],
                     "containing_count": None,
                 },
                 "emergency_warnings": {
-                    "incidents": [_incident_to_dict(incidents[0])],
+                    "incidents": [output_records[0]],
                     "containing_count": None,
                 },
             },
             INSTANCE_TYPE_ZONE: {
+                "warning_state": {
+                    "location_available": True,
+                    "feed_complete": True,
+                    "inside_count": 1,
+                    "inside_official_warning_tier": "Emergency Warning",
+                    "nearby_count": None,
+                    "nearby_official_warning_tier": "Emergency Warning",
+                },
                 "incidents_total": {
-                    "incidents": [_incident_to_dict(item) for item in incidents],
+                    "incidents": output_records,
+                    "containing_count": 1,
+                    "inside_polygon": True,
+                    "highest_containing_level": AlertLevel.EMERGENCY,
+                    "highest_containing_official_warning_tier": None,
+                    "highest_hazard_severity": None,
+                },
+                "incidents_nearby": {
+                    "incidents": output_records,
                     "containing_count": 1,
                     "inside_polygon": True,
                     "highest_containing_level": AlertLevel.EMERGENCY,
@@ -427,19 +483,35 @@ class TestPerSnapshotIncidentProjection:
                     "highest_hazard_severity": None,
                 },
                 "bushfires": {
-                    "incidents": [_incident_to_dict(incidents[0])],
+                    "incidents": [output_records[0]],
                     "containing_count": 1,
                 },
-                "floods": {"incidents": [_incident_to_dict(incidents[1])], "containing_count": 0},
-                "storms": {"incidents": [_incident_to_dict(incidents[2])], "containing_count": 0},
+                "floods": {"incidents": [output_records[1]], "containing_count": 0},
+                "storms": {"incidents": [output_records[2]], "containing_count": 0},
                 "emergency_warnings": {
-                    "incidents": [_incident_to_dict(incidents[0])],
+                    "incidents": [output_records[0]],
                     "containing_count": 1,
                 },
             },
             INSTANCE_TYPE_PERSON: {
+                "warning_state": {
+                    "location_available": True,
+                    "feed_complete": True,
+                    "inside_count": 1,
+                    "inside_official_warning_tier": "Emergency Warning",
+                    "nearby_count": None,
+                    "nearby_official_warning_tier": "Emergency Warning",
+                },
                 "incidents_total": {
-                    "incidents": [_incident_to_dict(item) for item in incidents],
+                    "incidents": output_records,
+                    "containing_count": 1,
+                    "inside_polygon": True,
+                    "highest_containing_level": AlertLevel.EMERGENCY,
+                    "highest_containing_official_warning_tier": None,
+                    "highest_hazard_severity": None,
+                },
+                "incidents_nearby": {
+                    "incidents": output_records,
                     "containing_count": 1,
                     "inside_polygon": True,
                     "highest_containing_level": AlertLevel.EMERGENCY,
@@ -447,13 +519,13 @@ class TestPerSnapshotIncidentProjection:
                     "highest_hazard_severity": None,
                 },
                 "bushfires": {
-                    "incidents": [_incident_to_dict(incidents[0])],
+                    "incidents": [output_records[0]],
                     "containing_count": 1,
                 },
-                "floods": {"incidents": [_incident_to_dict(incidents[1])], "containing_count": 0},
-                "storms": {"incidents": [_incident_to_dict(incidents[2])], "containing_count": 0},
+                "floods": {"incidents": [output_records[1]], "containing_count": 0},
+                "storms": {"incidents": [output_records[2]], "containing_count": 0},
                 "emergency_warnings": {
-                    "incidents": [_incident_to_dict(incidents[0])],
+                    "incidents": [output_records[0]],
                     "containing_count": 1,
                 },
             },
@@ -469,8 +541,10 @@ class TestPerSnapshotIncidentProjection:
             descriptions = {
                 d.key: d for d in (*COMMON_SENSOR_DESCRIPTIONS, *LOCATION_SENSOR_DESCRIPTIONS)
             }
-            assert descriptions["incidents_total"].attr_fn(data) == goldens["incidents_total"]
-            for key in ("bushfires", "floods", "storms", "emergency_warnings"):
+            keys = ["incidents_total", "bushfires", "floods", "storms", "emergency_warnings"]
+            if mode != INSTANCE_TYPE_STATE:
+                keys.extend(("incidents_nearby", "warning_state"))
+            for key in keys:
                 assert descriptions[key].attr_fn(data) == goldens[key], (mode, key)
 
     def test_two_entry_snapshots_keep_independent_projection_caches(

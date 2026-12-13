@@ -16,6 +16,7 @@ from homeassistant.core import Event
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.abcemergency import coordinator as coordinator_module
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
@@ -3236,7 +3237,51 @@ class TestContainmentEvents:
         assert event_data["instance_type"] == "zone"
         assert event_data["warning_url"].endswith("/emergency/warning/incident-inside")
 
-    async def test_exited_polygon_event_fired_when_exiting(
+    async def test_unload_during_store_save_suppresses_containment_events(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        api_response_with_containing_polygon: dict,
+    ) -> None:
+        """Containment events are suppressed if unload occurs during seen save."""
+        from custom_components.abcemergency import async_unload_entry
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        coordinator._first_refresh = False
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        entered_events: list[Event] = []
+        hass.bus.async_listen("abc_emergency_entered_polygon", entered_events.append)
+        save_started = hass.loop.create_future()
+        save_release = hass.loop.create_future()
+
+        async def blocked_save(data: object) -> None:
+            save_started.set_result(None)
+            await save_release
+
+        coordinator._store.async_save = blocked_save
+        with patch.object(hass.config_entries, "async_unload_platforms", return_value=True):
+            pending = hass.async_create_task(coordinator._async_update_data())
+            await save_started
+            assert await async_unload_entry(hass, mock_config_entry_zone)
+            save_release.set_result(None)
+            result = await pending
+        await hass.async_block_till_done()
+        assert result.containing_incidents
+        assert not entered_events
+        assert not coordinator._previous_containment_state
+
+    async def test_superseded_refresh_does_not_emit_false_exit(
         self,
         hass: HomeAssistant,
         mock_client: MagicMock,
@@ -3244,13 +3289,10 @@ class TestContainmentEvents:
         api_response_with_containing_polygon: dict,
         api_response_with_non_containing_polygon: dict,
     ) -> None:
-        """Test abc_emergency_exited_polygon event fires when exiting polygon."""
+        """Older superseded poll returns data without changing state or cache."""
         # Set up to start inside, then move outside
         mock_client.async_get_emergencies_by_state = AsyncMock(
-            side_effect=[
-                api_response_with_containing_polygon,  # First refresh - inside
-                api_response_with_non_containing_polygon,  # Second refresh - outside
-            ]
+            return_value=api_response_with_non_containing_polygon
         )
 
         coordinator = ABCEmergencyCoordinator(
@@ -3270,21 +3312,63 @@ class TestContainmentEvents:
 
         hass.bus.async_listen("abc_emergency_exited_polygon", capture_exited_event)
 
-        # First refresh - inside polygon
+        # First refresh - establish real containing baseline.
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
-        assert len(exited_events) == 0  # No exit event on first refresh
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_non_containing_polygon
+        )
+        assert coordinator._previous_containment_state
+        assert len(exited_events) == 0
 
-        # Second refresh - now outside polygon
-        await coordinator.async_refresh()
+        # Older fetch is outside; the newer fetch still contains the incident.
+        responses = iter(
+            [api_response_with_non_containing_polygon, api_response_with_containing_polygon]
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=lambda *args: next(responses)
+        )
+        started = threading.Event()
+        release = threading.Event()
+        loop = hass.loop
+        coordinator.hass.async_add_executor_job = lambda target, *args: loop.run_in_executor(
+            None, target, *args
+        )
+        original_prepare = coordinator_module._prepare_geometry_batch
+        prepare_calls = 0
+
+        def blocking_prepare(batch: list[EmergencyIncident]) -> None:
+            nonlocal prepare_calls
+            prepare_calls += 1
+            if prepare_calls == 1:
+                started.set()
+                assert release.wait(timeout=5)
+            original_prepare(batch)
+
+        # Launch the older outside snapshot, then a newer containing snapshot.
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        with patch(
+            "custom_components.abcemergency.coordinator._prepare_geometry_batch",
+            side_effect=blocking_prepare,
+        ):
+            pending = hass.async_create_task(coordinator._async_update_data())
+            await hass.async_add_executor_job(started.wait, 5)
+            second = hass.async_create_task(coordinator._async_update_data())
+            newer_result = await second
+            cache_after_newer = coordinator._prepared_geometry_by_id.copy()
+            assert cache_after_newer
+            release.set()
+            older_result = await pending
         await hass.async_block_till_done()
-        assert len(exited_events) == 1
-
-        # Verify event data
-        event_data = exited_events[0].data
-        assert event_data["incident_id"] == "incident-inside"
-        assert event_data["headline"] == "Bushfire Inside Zone"
-        assert event_data["warning_url"].endswith("/emergency/warning/incident-inside")
+        assert older_result.total_count == 1
+        assert older_result.location_available
+        assert newer_result.containing_incidents
+        assert coordinator._prepared_geometry_by_id == cache_after_newer
+        assert not exited_events
 
     async def test_entered_event_warning_url_none_without_warning_path(
         self,
@@ -3859,11 +3943,13 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen("abc_emergency_entered_polygon", lambda e: entered_events.append(e))
 
         # First refresh - incident exists but doesn't contain point
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
         assert len(entered_events) == 0
 
         # Second refresh - same incident now contains point (polygon expanded)
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
@@ -3911,11 +3997,13 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen("abc_emergency_exited_polygon", lambda e: exited_events.append(e))
 
         # First refresh - inside polygon (baseline)
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
         assert len(exited_events) == 0
 
         # Second refresh - same incident but polygon no longer contains
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
@@ -4036,6 +4124,7 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen(
             "abc_emergency_containment_severity_changed", lambda e: severity_events.append(e)
         )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -4128,6 +4217,7 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen(
             "abc_emergency_containment_severity_changed", lambda e: severity_events.append(e)
         )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -4286,6 +4376,7 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen(
             "abc_emergency_containment_severity_changed", lambda e: severity_events.append(e)
         )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -4366,6 +4457,7 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen(
             "abc_emergency_containment_severity_changed", lambda e: severity_events.append(e)
         )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -4416,6 +4508,7 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen(
             "abc_emergency_containment_severity_changed", lambda e: severity_events.append(e)
         )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -5689,15 +5782,25 @@ async def test_zone_update_yields_to_event_loop_before_geometry_processing(
     hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
     stale_events: list[str] = []
+    containment_events: list[str] = []
 
     def record_stale_event(event: object) -> None:
         stale_events.append("entered")
 
     unsub = hass.bus.async_listen("abc_emergency_entered_polygon", record_stale_event)
+    unsub_exit = hass.bus.async_listen(
+        "abc_emergency_exited_polygon", lambda event: containment_events.append("exit")
+    )
     coordinator._instance_type = "zone"
     stale_hass = hass
     coordinator.hass.data = stale_hass.data
     with patch.object(coordinator_module, "_prepare_geometry_batch", side_effect=blocked_prepare):
+        baseline = coordinator._process_location_emergencies(
+            [emergency], -33.5, 151.0, INSTANCE_TYPE_ZONE
+        )
+        coordinator._previous_containment_state = {
+            incident.id: incident for incident in baseline.containing_incidents
+        }
         pending = hass.async_create_task(coordinator._async_update_data())
         await hass.async_add_executor_job(started.wait, 5)
         generation_before_unload = coordinator._geometry_work_generation
@@ -5709,16 +5812,21 @@ async def test_zone_update_yields_to_event_loop_before_geometry_processing(
         release.set()
         stale_result = await pending
     unsub()
+    unsub_exit()
     await hass.async_block_till_done()
     assert stale_result.inside_polygon is False
     assert not coordinator._prepared_geometry_by_id
-    assert not coordinator._previous_containment_state
+    assert coordinator._previous_containment_state
+    assert not containment_events
+    coordinator._previous_containment_state.clear()
+    # An invalidated coordinator can still calculate, but can't publish it.
     after_unload = await coordinator._async_process_location_emergencies(
         [emergency], -33.5, 151.0, INSTANCE_TYPE_ZONE
     )
     assert after_unload.inside_polygon is True
     await coordinator._handle_new_incident_detection(stale_result)
     assert not coordinator._previous_containment_state
+    assert not containment_events
     assert not stale_events
 
 

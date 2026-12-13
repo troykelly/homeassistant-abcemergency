@@ -200,6 +200,7 @@ class CoordinatorData:
     last_successful_feed_check: datetime | None = None
     alert_unclassified: bool = False
     feed_incomplete: bool = False
+    geometry_generation: int | None = None
 
     @property
     def feed_complete(self) -> bool:

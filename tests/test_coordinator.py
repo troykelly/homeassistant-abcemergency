@@ -6791,6 +6791,69 @@ class TestIssue247BoundedStateFetch:
         assert coordinator._last_feed_incomplete
         mock_client.async_get_emergencies_by_state.assert_not_awaited()
 
+    async def test_partial_outside_then_complete_outside_fires_single_exit(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Partial outside observations must not consume a later confirmed exit."""
+        from dataclasses import replace
+
+        from custom_components.abcemergency.const import ContainmentState
+
+        incident = EmergencyIncident(
+            id="outside-partial",
+            headline="Alert",
+            alert_level=AlertLevel.EMERGENCY,
+            alert_text="Emergency Warning",
+            event_type="Bushfire",
+            event_icon="fire",
+            status="Active",
+            size=None,
+            source="ABC",
+            location=Coordinate(-37.1, 144.1),
+            updated=datetime.now(UTC),
+            distance_km=3,
+            hazard_severity="extreme",
+            official_warning_tier="Emergency Warning",
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        coordinator._first_containment_check = False
+        coordinator._previous_containment_state = {
+            incident.id: ContainmentState(
+                was_containing=True,
+                alert_level=incident.alert_level,
+                alert_text=incident.alert_text,
+            )
+        }
+        coordinator._previously_containing_incidents = {incident.id: incident}
+        partial = CoordinatorData(
+            incidents=[incident],
+            containing_incidents=[],
+            feed_incomplete=True,
+            instance_type=INSTANCE_TYPE_ZONE,
+            location_available=True,
+            current_latitude=-37.1,
+            current_longitude=144.1,
+        )
+        with patch.object(coordinator, "_fire_exited_polygon_event") as exited:
+            coordinator._fire_containment_events(partial)
+            exited.assert_not_called()
+        assert coordinator._previous_containment_state[incident.id]["was_containing"]
+        complete = replace(partial, feed_incomplete=False)
+        with patch.object(coordinator, "_fire_exited_polygon_event") as exited:
+            coordinator._fire_containment_events(complete)
+            exited.assert_called_once()
+        assert coordinator._previous_containment_state[incident.id]["was_containing"] is False
+
     async def test_partial_feed_preserves_previous_containment_snapshot(
         self,
         hass: HomeAssistant,
@@ -6858,6 +6921,7 @@ class TestIssue247BoundedStateFetch:
             coordinator.data = first
             second = await coordinator._async_update_data()
             assert second.feed_incomplete
+            assert coordinator._previous_containment_state[incident.id]["was_containing"] is True
             assert {i.id for i in second.incidents} >= {i.id for i in first.incidents}
             assert second.highest_alert_level == first.highest_alert_level
             assert second.highest_official_warning_tier == first.highest_official_warning_tier

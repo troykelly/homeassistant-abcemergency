@@ -1670,6 +1670,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         new_containment_state: dict[str, ContainmentState] = {}
         for incident in current_incident_map.values():
             is_containing = incident.id in current_containing_ids
+            if data.feed_incomplete and not is_containing:
+                previous_state = self._previous_containment_state.get(incident.id)
+                if previous_state is not None:
+                    is_containing = previous_state["was_containing"]
             new_containment_state[incident.id] = ContainmentState(
                 was_containing=is_containing,
                 alert_level=incident.alert_level,

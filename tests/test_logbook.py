@@ -850,7 +850,7 @@ async def test_documented_distance_automation_notifies_each_warning(
     for number, (title, message) in enumerate(sent):
         headline = f"Road {number:02}. "
         assert message.startswith(headline), message
-        rest = message.removeprefix(headline).strip()
+        rest = message.removeprefix(headline)
         if instance_type == INSTANCE_TYPE_PERSON:
             # Nothing verified this warning as near, so nothing may say so
             assert title == "INCIDENT: Bushfire"

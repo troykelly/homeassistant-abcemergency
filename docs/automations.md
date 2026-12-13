@@ -1264,7 +1264,7 @@ automation:
             {{ trigger.event.data.event_type }}
           message: >
             {{ trigger.event.data.headline.rstrip('. ') }}.
-            {% if trigger.event.data.distance_km is not none %}
+            {%- if trigger.event.data.distance_km is not none %}
             Only {{ trigger.event.data.distance_km | round(1) }}km away!
             {% else %}
             Distance not given for a person. It can be near or far.

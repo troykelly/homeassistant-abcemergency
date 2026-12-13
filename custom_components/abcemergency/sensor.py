@@ -418,7 +418,7 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
         translation_key="emergency_warnings",
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: len(
-            [i for i in data.incidents if i.alert_level == AlertLevel.EMERGENCY]
+            _projection_incidents(data).by_level.get(AlertLevel.EMERGENCY, ())
         ),
         attr_fn=lambda data: _get_incidents_list_by_alert_level_attrs(data, AlertLevel.EMERGENCY),
     ),
@@ -427,7 +427,7 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
         translation_key="watch_and_acts",
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: len(
-            [i for i in data.incidents if i.alert_level == AlertLevel.WATCH_AND_ACT]
+            _projection_incidents(data).by_level.get(AlertLevel.WATCH_AND_ACT, ())
         ),
         attr_fn=lambda data: _get_incidents_list_by_alert_level_attrs(
             data, AlertLevel.WATCH_AND_ACT
@@ -443,9 +443,7 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
         key="advices",
         translation_key="advices",
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: len(
-            [i for i in data.incidents if i.alert_level == AlertLevel.ADVICE]
-        ),
+        value_fn=lambda data: len(_projection_incidents(data).by_level.get(AlertLevel.ADVICE, ())),
         attr_fn=lambda data: _get_incidents_list_by_alert_level_attrs(data, AlertLevel.ADVICE),
     ),
 )

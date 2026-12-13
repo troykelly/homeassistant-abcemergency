@@ -56,6 +56,7 @@ class _BinaryIncidentGroups:
     combined_ordered: tuple[EmergencyIncident, ...]
     containing_ordered: tuple[EmergencyIncident, ...]
     nearby_ordered: tuple[EmergencyIncident, ...]
+    nearby_rank: dict[str, int]
     combined_rank: dict[str, int]
     containing_attrs_by_incident: tuple[tuple[str, dict[str, Any]], ...]
     inside_polygon_attrs: tuple[dict[str, Any], ...]
@@ -115,16 +116,17 @@ def _binary_incident_groups(data: CoordinatorData) -> _BinaryIncidentGroups:
             }
         )
     groups = _BinaryIncidentGroups(
-        {key: tuple(items) for key, items in by_level.items()},
-        {key: tuple(items) for key, items in nearby_by_level.items()},
-        {key: tuple(items) for key, items in combined_by_level.items()},
-        {key: tuple(items) for key, items in containing_by_level.items()},
-        tuple(unique.values()),
-        tuple(data.containing_incidents),
-        tuple(data.incidents),
-        {incident.id: index for index, incident in enumerate(unique.values())},
-        tuple(containing_attrs_by_incident),
-        tuple(inside_polygon_attrs),
+        by_level={key: tuple(items) for key, items in by_level.items()},
+        nearby_by_level={key: tuple(items) for key, items in nearby_by_level.items()},
+        combined_by_level={key: tuple(items) for key, items in combined_by_level.items()},
+        containing_by_level={key: tuple(items) for key, items in containing_by_level.items()},
+        combined_ordered=tuple(unique.values()),
+        containing_ordered=tuple(data.containing_incidents),
+        nearby_ordered=tuple(data.incidents),
+        nearby_rank={incident.id: index for index, incident in enumerate(data.incidents)},
+        combined_rank={incident.id: index for index, incident in enumerate(unique.values())},
+        containing_attrs_by_incident=tuple(containing_attrs_by_incident),
+        inside_polygon_attrs=tuple(inside_polygon_attrs),
     )
     data._binary_projection = groups
     return groups
@@ -177,7 +179,10 @@ def _get_emergency_attrs(
 
     # For location-based instances, filter by distance
     groups = _binary_incident_groups(data)
-    matching = [incident for level in levels for incident in groups.nearby_by_level.get(level, ())]
+    matching = sorted(
+        (incident for level in levels for incident in groups.nearby_by_level.get(level, ())),
+        key=lambda incident: groups.nearby_rank[incident.id],
+    )
     if data.instance_type != INSTANCE_TYPE_STATE:
         matching = [incident for incident in matching if incident.distance_km is not None]
 

@@ -19,6 +19,7 @@ from custom_components.abcemergency.binary_sensor import (
     _binary_incident_groups,
     _get_containment_attributes_for_level,
     _get_emergency_attrs,
+    _get_inside_polygon_attributes,
     _get_location_emergency_attrs,
     async_setup_entry,
 )
@@ -184,6 +185,47 @@ class TestGetLocationEmergencyAttrs:
         replacement = CoordinatorData(incidents=[incident])
         assert _binary_incident_groups(replacement) is not first
 
+    def test_binary_attribute_mutation_is_isolated(self) -> None:
+        """Caller mutation cannot change serialized containment attributes."""
+        incident = MagicMock(
+            id="one",
+            alert_level=AlertLevel.EMERGENCY,
+            headline="Original",
+            event_type="Bushfire",
+            instructions="Leave",
+            warning_url=None,
+            alert_text="Emergency",
+            hazard_severity="extreme",
+            official_warning_tier="Emergency Warning",
+            source="Agency",
+            warning_freshness="current",
+            warning_age_seconds=30,
+        )
+        data = CoordinatorData(containing_incidents=[incident])
+        first = _get_inside_polygon_attributes(data)
+        first["incidents"][0]["headline"] = "Mutated"
+        attrs = _get_inside_polygon_attributes(data)
+        assert attrs["incidents"][0]["headline"] == "Original"
+
+    def test_binary_attribute_reads_reuse_one_index(self) -> None:
+        """Repeated counter and containment reads retain one cached index."""
+        from unittest.mock import patch
+
+        incidents = [
+            MagicMock(id=str(i), alert_level=AlertLevel.EMERGENCY, distance_km=float(i))
+            for i in range(20)
+        ]
+        data = CoordinatorData(incidents=incidents, containing_incidents=incidents)
+        with patch(
+            "custom_components.abcemergency.binary_sensor._binary_incident_groups",
+            wraps=_binary_incident_groups,
+        ) as build:
+            for _ in range(5):
+                _get_emergency_attrs(data, (AlertLevel.ADVICE, AlertLevel.EMERGENCY))
+                _get_location_emergency_attrs(data, (AlertLevel.ADVICE, AlertLevel.EMERGENCY))
+                _get_containment_attributes_for_level(data, (AlertLevel.EMERGENCY,))
+        assert build.call_count == 15
+
 
 class TestGetEmergencyAttrs:
     """Test the _get_emergency_attrs helper function."""
@@ -217,7 +259,7 @@ class TestGetEmergencyAttrs:
             (AlertLevel.EMERGENCY, AlertLevel.WATCH_AND_ACT),
         )
         assert result["count"] == 2
-        # Should return nearest (bushfire at 10.5 km)
+        # Location output preserves the combined feed order for nearest ties.
         assert result["nearest_headline"] == "Bushfire at Test Location"
         assert result["nearest_distance_km"] == 10.5
 

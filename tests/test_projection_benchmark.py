@@ -6,9 +6,16 @@ from datetime import UTC, datetime
 from time import perf_counter
 from unittest.mock import patch
 
+from custom_components.abcemergency.binary_sensor import (
+    BINARY_SENSOR_DESCRIPTIONS,
+    _binary_incident_groups,
+    _get_containment_attributes_for_level,
+    _get_emergency_attrs,
+)
 from custom_components.abcemergency.const import AlertLevel
 from custom_components.abcemergency.models import Coordinate, CoordinatorData, EmergencyIncident
 from custom_components.abcemergency.sensor import (
+    COMMON_SENSOR_DESCRIPTIONS,
     _get_incidents_list_attrs,
     _get_incidents_list_by_type_attrs,
     _incident_to_dict,
@@ -34,7 +41,7 @@ def test_projection_conversion_count_and_runtime_benchmark() -> None:
         )
         for index in range(500)
     ]
-    data = CoordinatorData(incidents=incidents)
+    data = CoordinatorData(incidents=incidents, containing_incidents=incidents[:50])
     started = perf_counter()
     with patch(
         "custom_components.abcemergency.sensor._incident_to_dict", wraps=_incident_to_dict
@@ -43,10 +50,18 @@ def test_projection_conversion_count_and_runtime_benchmark() -> None:
             _get_incidents_list_attrs(data)
             _get_incidents_list_by_type_attrs(data, "Bushfire")
             _get_incidents_list_by_type_attrs(data, "Flood")
+            _get_emergency_attrs(data, (AlertLevel.ADVICE, AlertLevel.EMERGENCY))
+            _get_containment_attributes_for_level(data, (AlertLevel.EMERGENCY,))
+            _ = _binary_incident_groups(data)
+            for description in BINARY_SENSOR_DESCRIPTIONS:
+                if description.attr_fn is not None:
+                    description.attr_fn(data)
+            for description in COMMON_SENSOR_DESCRIPTIONS:
+                description.value_fn(data)
         conversions = conversion.call_count
     elapsed = perf_counter() - started
     print(
-        "synthetic workload: 500 incidents x 60 projections; "
+        "synthetic workload: 500 incidents, binary+containment and 120 reads; "
         f"conversions={conversions}; elapsed={elapsed:.6f}s"
     )
     assert conversions == len(incidents)

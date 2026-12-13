@@ -375,6 +375,27 @@ class TestPerSnapshotIncidentProjection:
         assert second[0]["headline"] != "caller mutation"
         assert convert.call_count == len(copied.incidents)
 
+    def test_alert_level_values_use_projection_without_rescanning(
+        self, mock_coordinator_data: CoordinatorData
+    ) -> None:
+        """Alert counters share the projection cache across repeated reads."""
+        from unittest.mock import patch
+
+        from custom_components.abcemergency.sensor import COMMON_SENSOR_DESCRIPTIONS
+
+        descriptions = {
+            description.key: description
+            for description in COMMON_SENSOR_DESCRIPTIONS
+            if description.key in {"emergency_warnings", "watch_and_acts", "advices"}
+        }
+        with patch(
+            "custom_components.abcemergency.sensor._incident_to_dict", wraps=_incident_to_dict
+        ) as convert:
+            for _ in range(4):
+                for description in descriptions.values():
+                    description.value_fn(mock_coordinator_data)
+        assert convert.call_count == len(mock_coordinator_data.incidents)
+
     def test_same_snapshot_mutation_does_not_change_group_output(
         self, mock_coordinator_data: CoordinatorData
     ) -> None:

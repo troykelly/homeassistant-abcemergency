@@ -33,8 +33,10 @@ from homeassistant.util.file import WriteError
 from homeassistant.util.hass_dict import HassKey
 from homeassistant.util.json import json_loads, load_json
 
+from .activity_anchor import activity_anchor_entity_id
 from .api import ABCEmergencyClient
 from .const import (
+    CONF_PERSON_NAME,
     CONF_RADIUS_BUSHFIRE,
     CONF_RADIUS_EARTHQUAKE,
     CONF_RADIUS_FIRE,
@@ -42,6 +44,7 @@ from .const import (
     CONF_RADIUS_HEAT,
     CONF_RADIUS_OTHER,
     CONF_RADIUS_STORM,
+    CONF_ZONE_NAME,
     DEFAULT_RADIUS_BUSHFIRE,
     DEFAULT_RADIUS_EARTHQUAKE,
     DEFAULT_RADIUS_FIRE,
@@ -2281,9 +2284,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Returns:
             Dictionary of event data.
         """
-        return {
+        event_data: dict[str, str | float | None] = {
             "config_entry_id": self._entry.entry_id,
             "instance_name": self._entry.title or "ABC Emergency",
+            "location_name": self._entry.data.get(CONF_ZONE_NAME)
+            or self._entry.data.get(CONF_PERSON_NAME)
+            or self._entry.title,
             "instance_type": self._instance_type,
             "incident_id": incident.id,
             "headline": incident.headline,
@@ -2302,6 +2308,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             "updated": incident.updated.isoformat() if incident.updated else None,
             "warning_url": incident.warning_url,
         }
+        # Activity filters stored events on "entity_id"
+        if anchor := activity_anchor_entity_id(self.hass, self._entry.entry_id):
+            event_data["entity_id"] = anchor
+        return event_data
 
     def _fire_entered_polygon_event(
         self,

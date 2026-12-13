@@ -741,6 +741,8 @@ Fired when your monitored location **enters** an emergency polygon.
 | `alert_text` | string | "Emergency Warning", "Watch and Act", "Advice" |
 | `monitored_latitude` | float | Your monitored location latitude |
 | `monitored_longitude` | float | Your monitored location longitude |
+| `location_name` | string | Zone or person name |
+| `entity_id` | string | The entry's [Activity anchor](activity-timeline.md), when enabled |
 | `latitude` | float | Incident centroid latitude |
 | `longitude` | float | Incident centroid longitude |
 

@@ -205,6 +205,7 @@ automation:
 | [Entities Reference](docs/entities.md) | Complete list of sensors and their attributes |
 | [Automations](docs/automations.md) | Ready-to-use automation examples |
 | [**Containment Safety Guide**](docs/containment-safety.md) | **Critical:** Alerts when inside emergency zones |
+| [**Activity Timeline**](docs/activity-timeline.md) | Warning entry, level changes and exit in Home Assistant Activity |
 | [Dashboard Walkthrough](docs/dashboard-walkthrough.md) | No-custom-card warning-state dashboard view |
 | [Events](docs/automations.md#event-based-automations) | Event-based per-incident alerting |
 | [Notifications](docs/notifications.md) | Mobile alerts, critical notifications, TTS |

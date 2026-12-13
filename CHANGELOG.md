@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Map references name the real markers** - `entity_ids` and `containing_entity_ids` now use the entity ID that Home Assistant assigned to each marker, also after a collision suffix or a rename. An incident with no live marker (disabled or deleted) stays in `incidents` but has no entry in these lists (#255)
+
 - **Entities no longer keep an old all-clear after overlapping refreshes** - Refreshes of one entry now run one at a time on every supported Core. On Home Assistant 2024.12, a failure that followed an overlapping success could leave entities available, and an older response could replace a newer warning (#260)
   - A cancelled refresh that marks the feed as failed now updates the entities
 

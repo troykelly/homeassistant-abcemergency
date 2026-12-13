@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
-from homeassistant.core import CoreState, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.json import json_bytes
 from homeassistant.helpers.storage import Store
@@ -55,6 +55,7 @@ from .const import (
     INSTANCE_TYPE_PERSON,
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
+    MARKER_MANAGER_CONTEXT,
     AffectedAbcRegion,
     AlertLevel,
     AlertLevelInfo,
@@ -71,6 +72,7 @@ from .const import (
     TopLevelPointGeometry,
     TopLevelPolygonGeometry,
 )
+from .entity_ids import MarkerEntityIds
 from .exceptions import ABCEmergencyAPIError, ABCEmergencyConnectionError
 from .helpers import (
     bearing_to_direction,
@@ -392,6 +394,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         self._client = client
         self._entry = entry
+        # Live map marker entity IDs that sensors reference (#255)
+        self.marker_ids = MarkerEntityIds(hass)
         self._instance_type = instance_type
         self._state = state
         self._latitude = latitude
@@ -738,20 +742,25 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     @callback
     def async_update_listeners(self) -> None:
-        """Notify binary sensors after every other listener.
+        """Notify the marker manager first and binary sensors last.
 
-        Automations trigger on a binary sensor and then read the sensor
+        New markers must exist before entities publish references to them
+        (#255). Automations trigger on a binary sensor and then read the sensor
         entities, for example ``notification_incident`` (#245). Platforms set up
-        concurrently, so registration order does not guarantee that.
+        concurrently, so registration order does not guarantee either.
         """
-        self._listeners = dict(
-            sorted(
-                self._listeners.items(),
-                key=lambda item: isinstance(
-                    getattr(item[1][0], "__self__", None), BinarySensorEntity
-                ),
+
+        def order(item: tuple[int, tuple[CALLBACK_TYPE, object]]) -> int:
+            update_callback, context = item[1]
+            if context == MARKER_MANAGER_CONTEXT:
+                return 0
+            return (
+                2
+                if isinstance(getattr(update_callback, "__self__", None), BinarySensorEntity)
+                else 1
             )
-        )
+
+        self._listeners = dict(sorted(self._listeners.items(), key=order))
         super().async_update_listeners()
 
     async def _async_refresh(

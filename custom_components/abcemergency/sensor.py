@@ -24,7 +24,6 @@ from homeassistant.components.sensor import (
 from homeassistant.const import UnitOfLength
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.util import slugify
 
 from .const import (
     CONF_INSTANCE_TYPE,
@@ -473,21 +472,6 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         self._attr_unique_id = f"{config_entry.entry_id}_{description.key}"
         self._instance_source = entity_source_for_entry(config_entry)
 
-    def _get_geo_location_entity_id(self, incident_id: str) -> str:
-        """Generate geo_location entity ID for a given incident.
-
-        This must match the unique_id format used in geo_location.py to ensure
-        map cards can correctly reference geo_location entities.
-
-        Args:
-            incident_id: The incident ID (e.g., "AUREMER-12345").
-
-        Returns:
-            The full entity ID (e.g., "geo_location.abc_emergency_home_auremer_12345").
-        """
-        unique_id = f"{self._instance_source}_{incident_id}"
-        return f"geo_location.{slugify(unique_id)}"
-
     @property
     def available(self) -> bool:
         """Return whether this entity is available.
@@ -546,9 +530,7 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
             attrs = self.entity_description.attr_fn(self.data)
             # Add entity_ids for any sensor that has an incidents list
             if "incidents" in attrs:
-                attrs["entity_ids"] = [
-                    self._get_geo_location_entity_id(inc["id"]) for inc in attrs["incidents"]
-                ]
+                attrs["entity_ids"] = self._marker_entity_ids(attrs["incidents"])
             return attrs
         return None
 

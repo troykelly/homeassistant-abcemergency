@@ -8,11 +8,13 @@ title and message templates.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import entity_registry as er
@@ -153,7 +155,15 @@ class _Feed:
         self.entry = entry
         self.client = client
 
-    async def poll(self, response: dict[str, Any]) -> None:
+    async def poll(
+        self,
+        response: dict[str, Any],
+        *,
+        advance: timedelta = timedelta(0),
+        freezer: FrozenDateTimeFactory | None = None,
+    ) -> None:
+        if freezer and advance:
+            freezer.tick(advance)
         self.client.async_get_emergencies_by_state = AsyncMock(return_value=response)
         await self.hass.data[DOMAIN][self.entry.entry_id].async_refresh()
         await self.hass.async_block_till_done()
@@ -471,7 +481,10 @@ async def test_family_untiered_hazard_after_tiered_alert_is_not_duplicated(
 
 @pytest.mark.parametrize("mode", MODES)
 async def test_family_state_trigger_ignores_attribute_only_updates(
-    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+    hass: HomeAssistant,
+    zone_entry: MockConfigEntry,
+    mode: str | None,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     """Age and distance attribute changes do not retrigger selected-incident notices."""
     with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
@@ -480,7 +493,7 @@ async def test_family_state_trigger_ignores_attribute_only_updates(
         await feed.poll(_response(UNTIERED_EXTREME))
         assert len(calls) == 1
         calls.clear()
-        await feed.poll(_response(UNTIERED_EXTREME))
+        await feed.poll(_response(UNTIERED_EXTREME), advance=timedelta(seconds=61), freezer=freezer)
 
     assert calls == [], _messages(calls)
 

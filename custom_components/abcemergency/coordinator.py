@@ -924,10 +924,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         previous: CoordinatorData, current: CoordinatorData
     ) -> CoordinatorData:
         """Retain prior alerts and containment when coverage is incomplete."""
+        observed_nearby_by_id = {incident.id: incident for incident in current.incidents}
+        observed_containing_by_id = {
+            incident.id: incident for incident in current.containing_incidents
+        }
+        observed_by_id = {**observed_nearby_by_id, **observed_containing_by_id}
         current_ids = {incident.id for incident in current.incidents}
         incidents = [*current.incidents]
         incidents.extend(
-            incident for incident in previous.incidents if incident.id not in current_ids
+            incident
+            for incident in previous.incidents
+            if incident.id not in current_ids and incident.id not in observed_by_id
         )
         current_contained = {incident.id for incident in current.containing_incidents}
         containing = [*current.containing_incidents]
@@ -935,6 +942,58 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             incident
             for incident in previous.containing_incidents
             if incident.id not in current_contained
+        )
+        current_by_id = {incident.id: incident for incident in incidents}
+        current_containing_by_id = {incident.id: incident for incident in containing}
+        for previous_incident in previous.containing_incidents:
+            current_incident = observed_by_id.get(previous_incident.id)
+            if current_incident is None:
+                continue
+            previous_priority = ALERT_LEVEL_PRIORITY.get(previous_incident.alert_level, 0)
+            current_priority = ALERT_LEVEL_PRIORITY.get(current_incident.alert_level, 0)
+            if current_priority == previous_priority:
+                continue
+            retained = (
+                current_incident if current_priority > previous_priority else previous_incident
+            )
+            current_containing_by_id[previous_incident.id] = retained
+            containing = [
+                retained if incident.id == previous_incident.id else incident
+                for incident in containing
+            ]
+        incidents = list(current_by_id.values())
+        retained_containing_levels = [incident.alert_level for incident in containing]
+        if current.feed_incomplete:
+            current = replace(
+                current,
+                inside_polygon=bool(containing),
+                inside_emergency_warning=any(
+                    incident.alert_level == AlertLevel.EMERGENCY for incident in containing
+                ),
+                inside_watch_and_act=any(
+                    incident.alert_level in (AlertLevel.EMERGENCY, AlertLevel.WATCH_AND_ACT)
+                    for incident in containing
+                ),
+                inside_advice=any(
+                    incident.alert_level
+                    in (AlertLevel.EMERGENCY, AlertLevel.WATCH_AND_ACT, AlertLevel.ADVICE)
+                    for incident in containing
+                ),
+            )
+        retained_containing_official_tiers = [
+            incident.official_warning_tier
+            for incident in containing
+            if incident.official_warning_tier is not None
+        ]
+        retained_containing_highest = max(
+            retained_containing_levels,
+            key=lambda level: ALERT_LEVEL_PRIORITY.get(level, 0),
+            default="",
+        )
+        retained_official_highest = max(
+            retained_containing_official_tiers,
+            key=lambda tier: {"Advice": 1, "Watch and Act": 2, "Emergency Warning": 3}.get(tier, 0),
+            default="",
         )
         return replace(
             current,
@@ -968,12 +1027,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 (
                     previous.highest_containing_alert_level,
                     current.highest_containing_alert_level,
+                    retained_containing_highest,
                 ),
                 key=lambda level: ALERT_LEVEL_PRIORITY.get(level, 0),
             ),
             highest_containing_official_warning_tier=ABCEmergencyCoordinator._higher_official_tier(
-                previous.highest_containing_official_warning_tier,
-                current.highest_containing_official_warning_tier,
+                ABCEmergencyCoordinator._higher_official_tier(
+                    previous.highest_containing_official_warning_tier,
+                    current.highest_containing_official_warning_tier,
+                ),
+                retained_official_highest or "",
             ),
         )
 
@@ -2070,7 +2133,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # data.incidents (nearby) is left untouched so counts keep their meaning.
         current_incident_map = {inc.id: inc for inc in data.incidents}
         for inc in data.containing_incidents:
-            current_incident_map.setdefault(inc.id, inc)
+            current_incident_map[inc.id] = inc
 
         # Build set of currently containing incident IDs
         current_containing_ids = {inc.id for inc in data.containing_incidents}

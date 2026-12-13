@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -30,7 +31,7 @@ from homeassistant.helpers.update_coordinator import (
 )
 from homeassistant.util.file import WriteError
 from homeassistant.util.hass_dict import HassKey
-from homeassistant.util.json import json_loads
+from homeassistant.util.json import json_loads, load_json
 
 from .api import ABCEmergencyClient
 from .const import (
@@ -79,7 +80,7 @@ from .helpers import (
     sanitize_plain_text,
     sanitize_web_url,
 )
-from .helpers_geo import point_in_incident
+from .helpers_geo import point_in_incident, prepare_incident_geometry
 from .models import Coordinate, CoordinatorData, EmergencyIncident
 from .notification import select_notification_incident
 from .warning_levels import (
@@ -208,6 +209,23 @@ class _FeatureMetadata(NamedTuple):
 
 
 # Shared default when a card's id has no matching feature; every field is None.
+def _prepare_geometry_batch(incidents: list[EmergencyIncident]) -> None:
+    """Prepare one bounded set of polygon geometries in the executor."""
+    for incident in incidents:
+        prepare_incident_geometry(incident)
+        incident._prepared_polygon_source = [
+            {
+                "outer_ring": [list(point) for point in polygon["outer_ring"]],
+                "inner_rings": (
+                    None
+                    if polygon.get("inner_rings") is None
+                    else [[list(point) for point in ring] for ring in polygon["inner_rings"] or []]
+                ),
+            }
+            for polygon in (incident.polygons or [])
+        ]
+
+
 _EMPTY_FEATURE_METADATA = _FeatureMetadata(
     alert_level=None,
     alert_type=None,
@@ -221,13 +239,46 @@ _EMPTY_FEATURE_METADATA = _FeatureMetadata(
 
 
 class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
-    """Incident history store whose save reports failure.
+    """Incident history store with safe migration and confirmed saves."""
 
-    ``Store.async_save`` logs and swallows write errors, so the data is read
-    back through the public load API of a second ``Store``. This instance
-    cannot load it: ``Store`` saves from inside its own load when it migrates
-    a file, and that load would then wait for itself.
-    """
+    def __init__(self, hass: HomeAssistant, version: int, key: str) -> None:
+        """Initialize the store and track failed migration writes."""
+        super().__init__(hass, version, key)
+        self.migration_pending = False
+        self.migration_failed = False
+        self.migrated_data: dict[str, dict[str, str] | list[str]] | None = None
+
+    async def async_load(self) -> dict[str, dict[str, str] | list[str]] | None:
+        """Load history and retain converted data when its migration save fails."""
+        try:
+            return await super().async_load()
+        except WriteError:
+            if not self.migration_failed or self.migrated_data is None:
+                raise
+            self._data = None
+            return self.migrated_data
+
+    async def _async_migrate_func(  # type: ignore[override, unused-ignore]
+        self,
+        old_major_version: int,
+        old_minor_version: int,
+        old_data: dict[str, dict[str, str] | list[str]],
+    ) -> dict[str, dict[str, str] | list[str]]:
+        """Migrate supported v1 incident history to the current store format."""
+        if old_major_version == 1:
+            seen_ids = old_data.get("seen_ids")
+            if isinstance(seen_ids, list) and all(
+                isinstance(incident_id, str) and incident_id for incident_id in seen_ids
+            ):
+                now = datetime.now(UTC).isoformat()
+                self.migration_pending = True
+                self.migrated_data = {"seen_incidents": dict.fromkeys(seen_ids, now)}
+                return self.migrated_data
+        if old_major_version == STORAGE_VERSION:
+            return old_data
+        raise HomeAssistantError(
+            f"Unsupported incident history storage version {old_major_version}.{old_minor_version}"
+        )
 
     async def async_save(self, data: dict[str, dict[str, str] | list[str]]) -> None:
         """Save data and confirm that it reached storage.
@@ -237,18 +288,65 @@ class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
         """
         # A stopping Core defers the write, so there is nothing to read yet.
         deferred = self.hass.state is CoreState.stopping
+        migration_write = self.migration_pending
+        self.migration_failed = False
         await super().async_save(data)
         if deferred:
             return
+        try:
+            stored = await self._async_read_saved_data()
+        except HomeAssistantError as err:
+            self.migration_failed = migration_write
+            raise WriteError(f"Cannot read back {self.key}") from err
+        if stored != data:
+            self.migration_failed = migration_write
+            raise WriteError(f"{self.key} was not written")
+        if migration_write:
+            self.migration_pending = False
+            self.migration_failed = False
+            self.migrated_data = None
+
+    async def _async_read_saved_data(self) -> dict[str, dict[str, str] | list[str]] | None:
+        """Read saved history without rerunning a failed file migration."""
+        try:
+            stored = await self.hass.async_add_executor_job(load_json, self.path)
+        except HomeAssistantError:
+            raise
+        if isinstance(stored, dict):
+            data = stored.get("data")
+            if isinstance(data, dict):
+                result: dict[str, dict[str, str] | list[str]] = {}
+                for key, value in data.items():
+                    if isinstance(value, dict):
+                        typed_mapping = {
+                            item_key: item
+                            for item_key, item in value.items()
+                            if isinstance(item_key, str) and isinstance(item, str)
+                        }
+                        if len(typed_mapping) != len(value):
+                            raise HomeAssistantError(
+                                f"Invalid incident history storage in {self.key}"
+                            )
+                        result[key] = typed_mapping
+                    elif isinstance(value, list):
+                        typed_list = [item for item in value if isinstance(item, str)]
+                        if len(typed_list) != len(value):
+                            raise HomeAssistantError(
+                                f"Invalid incident history storage in {self.key}"
+                            )
+                        result[key] = typed_list
+                    else:
+                        raise HomeAssistantError(f"Invalid incident history storage in {self.key}")
+                return result
+            if stored:
+                raise HomeAssistantError(f"Invalid incident history storage in {self.key}")
+        elif stored:
+            raise HomeAssistantError(f"Invalid incident history storage in {self.key}")
+
         reader: Store[dict[str, dict[str, str] | list[str]]] = Store(
             self.hass, self.version, self.key
         )
-        try:
-            stored = await reader.async_load()
-        except HomeAssistantError as err:
-            raise WriteError(f"Cannot read back {self.key}") from err
-        if stored != data:
-            raise WriteError(f"{self.key} was not written")
+        return await reader.async_load()
 
 
 class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
@@ -303,8 +401,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
+        self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
+        self._geometry_work_generation = 0
+        self._geometry_cache_valid = True
+        self._geometry_generation_lock = threading.Lock()
+        self._refresh_lock = asyncio.Lock()
         self._logged_failure_signature: tuple[tuple[str, int | None], ...] = ()
         self._single_mode_error_key: tuple[str, int | None] | None = None
+        # Core 2024.12 lets refreshes overlap: see _async_refresh (#260).
+        # Held around the whole refresh, outside _refresh_lock.
+        self._publish_lock = asyncio.Lock()
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
@@ -337,6 +443,18 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
         # Serializes writes with retirement, so no write outlives removal
         self._history_lock = asyncio.Lock()
+
+    def async_invalidate_geometry_cache(self) -> None:
+        """Invalidate geometry after config-entry unload or replacement."""
+        with self._geometry_generation_lock:
+            self._geometry_work_generation += 1
+            self._geometry_cache_valid = False
+        self._prepared_geometry_by_id.clear()
+
+    def _is_current_entry(self) -> bool:
+        """Return whether this coordinator still belongs to the loaded entry."""
+        with self._geometry_generation_lock:
+            return self._geometry_cache_valid
 
     @property
     def instance_type(self) -> Literal["state", "zone", "person"]:
@@ -507,6 +625,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._seen_incidents = dict(data["seen_incidents"])
             self._persisted_seen_incidents = dict(self._seen_incidents)
             self._has_persisted_seen_incidents = True
+            if isinstance(self._store, _HistoryStore) and self._store.migration_pending:
+                self._has_persisted_seen_incidents = False
             if self._cleanup_old_incidents():
                 await self._save_seen_incidents()
             self._first_refresh = False
@@ -634,8 +754,56 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
         super().async_update_listeners()
 
+    async def _async_refresh(
+        self,
+        log_failures: bool = True,
+        raise_on_auth_failed: bool = False,
+        scheduled: bool = False,
+        raise_on_entry_error: bool = False,
+    ) -> None:
+        """Run one refresh at a time on every supported Core (#260).
+
+        Core 2024.12 compares each result with the state it saw when that
+        refresh started. Overlapping refreshes could then leave a failure
+        unannounced, or let an older response replace a newer warning. Every
+        refresh path, scheduled or requested, goes through this method.
+        """
+        async with self._publish_lock:
+            was_successful = self.last_update_success
+            try:
+                await super()._async_refresh(
+                    log_failures=log_failures,
+                    raise_on_auth_failed=raise_on_auth_failed,
+                    scheduled=scheduled,
+                    raise_on_entry_error=raise_on_entry_error,
+                )
+            except asyncio.CancelledError:
+                # Newer Core marks a cancelled read as failed without telling
+                # listeners, and later failures then stay silent too.
+                if (
+                    was_successful
+                    and not self.last_update_success
+                    and not self._shutdown_requested
+                    and not self.hass.is_stopping
+                ):
+                    self.async_update_listeners()
+                raise
+
     async def _async_update_data(self) -> CoordinatorData:
-        """Fetch and process emergency data.
+        """Serialize each fetch and processing transaction for HA refreshes."""
+        async with self._refresh_lock:
+            if not self._is_current_entry():
+                return CoordinatorData(
+                    incidents=[],
+                    instance_type=self._instance_type,
+                    location_available=False,
+                    current_latitude=self._latitude,
+                    current_longitude=self._longitude,
+                )
+            return await self._async_update_data_serialized()
+
+    async def _async_update_data_serialized(self) -> CoordinatorData:
+        """Fetch and process data while holding the refresh lock.
 
         Returns:
             Processed coordinator data with all emergency information.
@@ -654,14 +822,31 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         data = replace(
             data,
             last_successful_feed_check=self._last_successful_feed_check,
+            geometry_generation=(
+                data.geometry_generation
+                if data.geometry_generation is not None
+                else self._geometry_work_generation
+            ),
         )
 
         # Ignore a refresh that completes after the entry was unloaded or removed.
-        if self._history_removed:
+        if not self._is_current_entry() or self._history_removed:
             return data
 
         # Detect new incidents and fire events
         await self._handle_new_incident_detection(data)
+
+        # Unload or a newer location poll can supersede this result while the
+        # seen-incident store is saving. Never publish stale containment state.
+        if not self._is_current_entry():
+            return data
+        with self._geometry_generation_lock:
+            result_is_current = (
+                self._geometry_cache_valid
+                and data.geometry_generation == self._geometry_work_generation
+            )
+        if not result_is_current:
+            return data
 
         # Fire containment events for zone/person modes
         self._fire_containment_events(data)
@@ -843,7 +1028,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         _LOGGER.debug("Fetching emergency data for configured zone")
         filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
-        data = self._process_location_emergencies(
+        data = await self._async_process_location_emergencies(
             filtered_emergencies,
             self._latitude,
             self._longitude,
@@ -906,7 +1091,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         _LOGGER.debug("Fetching emergency data for configured person")
         filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
-        data = self._process_location_emergencies(
+        data = await self._async_process_location_emergencies(
             filtered_emergencies,
             latitude,
             longitude,
@@ -982,6 +1167,75 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             feed_incomplete=self._last_feed_incomplete,
         )
 
+    async def _async_process_location_emergencies(
+        self,
+        emergencies: list[Emergency],
+        latitude: float,
+        longitude: float,
+        instance_type: Literal["zone", "person"],
+        features: list[Feature] | None = None,
+    ) -> CoordinatorData:
+        """Prepare polygon geometry in bounded worker batches before loop work."""
+        with self._geometry_generation_lock:
+            self._geometry_work_generation += 1
+            generation = self._geometry_work_generation
+            geometry_cache_valid = self._geometry_cache_valid
+        if not geometry_cache_valid:
+            incidents = self._create_location_incidents(emergencies, latitude, longitude, features)
+            return self._process_location_emergencies_from_incidents(
+                incidents, latitude, longitude, instance_type
+            )
+        incidents = self._create_location_incidents(emergencies, latitude, longitude, features)
+        active_polygons = {
+            incident.id: incident.polygons
+            for incident in incidents
+            if incident.has_polygon and incident.polygons
+        }
+        self._prepared_geometry_by_id = {
+            incident_id: value
+            for incident_id, value in self._prepared_geometry_by_id.items()
+            if incident_id in active_polygons and value[0] == active_polygons[incident_id]
+        }
+        work: list[EmergencyIncident] = []
+        for incident in incidents:
+            if not incident.has_polygon or not incident.polygons:
+                continue
+            cached = self._prepared_geometry_by_id.get(incident.id)
+            if cached is not None and cached[0] == incident.polygons:
+                incident._prepared_polygons = cached[1]
+                incident._prepared_polygon_source = cached[0]
+            else:
+                work.append(incident)
+        for offset in range(0, len(work), 8):
+            batch = work[offset : offset + 8]
+            await self.hass.async_add_executor_job(_prepare_geometry_batch, batch)
+            await asyncio.sleep(0)
+        with self._geometry_generation_lock:
+            entry_is_valid = self._geometry_cache_valid
+        if not entry_is_valid:
+            self._prepared_geometry_by_id.clear()
+            return CoordinatorData(
+                incidents=[],
+                instance_type=instance_type,
+                location_available=False,
+                current_latitude=latitude,
+                current_longitude=longitude,
+            )
+        result = self._process_location_emergencies_from_incidents(
+            incidents, latitude, longitude, instance_type
+        )
+        result.geometry_generation = generation
+        for incident in incidents:
+            if incident.has_polygon and incident.polygons:
+                geometry_snapshot = incident._prepared_polygon_source
+                prepared = incident._prepared_polygons
+                if geometry_snapshot is not None and prepared is not None:
+                    self._prepared_geometry_by_id[incident.id] = (
+                        geometry_snapshot,
+                        cast(list[object], prepared),
+                    )
+        return result
+
     def _process_location_emergencies(
         self,
         emergencies: list[Emergency],
@@ -990,25 +1244,24 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         instance_type: Literal["zone", "person"],
         features: list[Feature] | None = None,
     ) -> CoordinatorData:
-        """Process emergencies for zone/person mode (with distance filtering).
+        """Keep synchronous compatibility for existing integrations and tests."""
+        return self._process_location_emergencies_from_incidents(
+            self._create_location_incidents(emergencies, latitude, longitude, features),
+            latitude,
+            longitude,
+            instance_type,
+        )
 
-        CRITICAL: Containment is checked for ALL incidents BEFORE radius filtering.
-        This ensures that large polygons whose centroid is far away but which still
-        contain the monitored point are properly detected.
-
-        Args:
-            emergencies: List of emergency objects from the API.
-            latitude: Reference latitude.
-            longitude: Reference longitude.
-            instance_type: Type of instance (zone or person).
-
-        Returns:
-            Processed coordinator data.
-        """
-        all_incidents: list[EmergencyIncident] = []
+    def _create_location_incidents(
+        self,
+        emergencies: list[Emergency],
+        latitude: float,
+        longitude: float,
+        features: list[Feature] | None,
+    ) -> list[EmergencyIncident]:
+        """Create parsed incidents and preserve incomplete-feed tracking."""
+        incidents: list[EmergencyIncident] = []
         feature_metadata = self._feature_alert_metadata(features or [])
-        unparsed_count = 0
-
         for emergency in emergencies:
             matched = feature_metadata.get(emergency.get("id", ""), _EMPTY_FEATURE_METADATA)
             incident = self._create_incident(
@@ -1024,12 +1277,20 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 feature_source_url=matched.source_url,
                 feature_affected_abc_region=matched.affected_abc_region,
             )
-            if incident:
-                all_incidents.append(incident)
+            if incident is not None:
+                incidents.append(incident)
             else:
-                unparsed_count += 1
                 self._last_feed_incomplete = True
+        return incidents
 
+    def _process_location_emergencies_from_incidents(
+        self,
+        all_incidents: list[EmergencyIncident],
+        latitude: float,
+        longitude: float,
+        instance_type: Literal["zone", "person"],
+    ) -> CoordinatorData:
+        """Compute containment and publish the location snapshot on the loop."""
         # CRITICAL: Check containment for ALL incidents BEFORE radius filtering
         # This is required because a polygon's centroid may be far away but the
         # polygon itself may still contain the monitored point (issue #73)
@@ -1097,7 +1358,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             location_available=True,
             current_latitude=latitude,
             current_longitude=longitude,
-            feed_incomplete=unparsed_count > 0 or self._last_feed_incomplete,
+            feed_incomplete=self._last_feed_incomplete,
             alert_unclassified=any(
                 not incident.alert_level
                 for incident in [*nearby_incidents, *containment_data["containing_incidents"]]

@@ -95,7 +95,8 @@ jobs:
           mkdir -p "$ROOT/custom_components/abcemergency" "$ROOT/tests"
           unzip -q "$RUNNER_TEMP/abcemergency.zip" -d "$ROOT/custom_components/abcemergency"
           touch "$ROOT/custom_components/__init__.py"
-          cp tests/__init__.py tests/conftest.py tests/test_min_core_acceptance.py "$ROOT/tests/"
+          cp tests/__init__.py tests/conftest.py tests/test_min_core_acceptance.py \
+            tests/test_availability_refresh_race.py "$ROOT/tests/"
           cp pyproject.toml "$ROOT/"
 
       - name: Check installed Core against hacs.json minimum
@@ -108,4 +109,4 @@ jobs:
 
       - name: Import flow, create entry, first refresh, unload
         working-directory: ${{ runner.temp }}/artefact
-        run: pytest tests/test_min_core_acceptance.py -p no:cacheprovider
+        run: pytest tests/test_min_core_acceptance.py tests/test_availability_refresh_race.py -p no:cacheprovider

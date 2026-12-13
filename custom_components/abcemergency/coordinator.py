@@ -18,7 +18,8 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
-from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.components.binary_sensor import BinarySensorEntity
+from homeassistant.core import CoreState, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
@@ -545,6 +546,24 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             f"{STORAGE_KEY_PREFIX}_{entry_id}",
         )
         await store.async_remove()
+
+    @callback
+    def async_update_listeners(self) -> None:
+        """Notify binary sensors after every other listener.
+
+        Automations trigger on a binary sensor and then read the sensor
+        entities, for example ``notification_incident`` (#245). Platforms set up
+        concurrently, so registration order does not guarantee that.
+        """
+        self._listeners = dict(
+            sorted(
+                self._listeners.items(),
+                key=lambda item: isinstance(
+                    getattr(item[1][0], "__self__", None), BinarySensorEntity
+                ),
+            )
+        )
+        super().async_update_listeners()
 
     async def _async_update_data(self) -> CoordinatorData:
         """Fetch and process emergency data.

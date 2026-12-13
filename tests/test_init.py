@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
-from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
+from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -110,7 +110,11 @@ class TestAsyncSetupEntry:
             call_kwargs = mock_coordinator_class.call_args.kwargs
             assert call_kwargs["instance_type"] == INSTANCE_TYPE_STATE
             assert call_kwargs["state"] == "nsw"
-            mock_forward.assert_called_once_with(entry, PLATFORMS)
+            # Markers first, so referencing entities can name them (#255)
+            assert mock_forward.call_args_list == [
+                call(entry, [Platform.GEO_LOCATION]),
+                call(entry, [Platform.SENSOR, Platform.BINARY_SENSOR]),
+            ]
 
     async def test_setup_creates_coordinator_zone_mode(
         self,
@@ -236,7 +240,8 @@ class TestAsyncUnloadEntry:
         entry.add_to_hass(hass)
 
         # Set up the data structure
-        hass.data[DOMAIN] = {entry.entry_id: MagicMock()}
+        coordinator = MagicMock()
+        hass.data[DOMAIN] = {entry.entry_id: coordinator}
 
         with patch.object(
             hass.config_entries,
@@ -247,6 +252,7 @@ class TestAsyncUnloadEntry:
             result = await async_unload_entry(hass, entry)
 
             assert result is True
+            coordinator.async_invalidate_geometry_cache.assert_called_once_with()
             mock_unload.assert_called_once_with(entry, PLATFORMS)
             assert entry.entry_id not in hass.data[DOMAIN]
 

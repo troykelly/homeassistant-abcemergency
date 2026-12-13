@@ -24,7 +24,6 @@ from homeassistant.components.binary_sensor import (  # type: ignore[attr-define
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.util import slugify
 
 from .const import DOMAIN, INSTANCE_TYPE_PERSON, INSTANCE_TYPE_STATE, INSTANCE_TYPE_ZONE, AlertLevel
 from .coordinator import ABCEmergencyCoordinator
@@ -400,6 +399,8 @@ CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS: tuple[ABCEmergencyBinarySensorEntityDesc
 class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
     """Binary sensor entity for ABC Emergency."""
 
+    _unrecorded_attributes = frozenset({"incidents"})
+
     entity_description: ABCEmergencyBinarySensorEntityDescription
 
     def __init__(
@@ -420,20 +421,18 @@ class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
         self._attr_unique_id = f"{config_entry.entry_id}_{description.key}"
         self._instance_source = entity_source_for_entry(config_entry)
 
-    def _get_geo_location_entity_id(self, incident_id: str) -> str:
-        """Generate geo_location entity ID for a given incident.
-
-        This must match the unique_id format used in geo_location.py to ensure
-        map cards can correctly reference geo_location entities.
-
-        Args:
-            incident_id: The incident ID (e.g., "AUREMER-12345").
-
-        Returns:
-            The full entity ID (e.g., "geo_location.abc_emergency_home_auremer_12345").
-        """
-        unique_id = f"{self._instance_source}_{incident_id}"
-        return f"geo_location.{slugify(unique_id)}"
+    @property
+    def available(self) -> bool:
+        """Unknown incomplete coverage is unavailable, never a false safe state."""
+        if not super().available:
+            return False
+        if self.data.feed_incomplete:
+            # A positive individual binary remains useful; otherwise do not
+            # infer off because missing Advice/unclassified coverage can hide a
+            # higher tier. Only that same binary's positive result is decisive.
+            positive = self.entity_description.is_on_fn(self.data)
+            return bool(positive)
+        return True
 
     @property
     def is_on(self) -> bool:
@@ -451,9 +450,7 @@ class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
             attrs = self.entity_description.attr_fn(self.data)
             # Add containing_entity_ids for any sensor with an incidents list
             if "incidents" in attrs:
-                attrs["containing_entity_ids"] = [
-                    self._get_geo_location_entity_id(inc["id"]) for inc in attrs["incidents"]
-                ]
+                attrs["containing_entity_ids"] = self._marker_entity_ids(attrs["incidents"])
             return attrs
         return None
 

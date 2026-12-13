@@ -15,6 +15,7 @@ from custom_components.abcemergency.const import API_BASE_URL, USER_AGENT
 from custom_components.abcemergency.exceptions import (
     ABCEmergencyAPIError,
     ABCEmergencyConnectionError,
+    ABCEmergencyRateLimitError,
 )
 
 if TYPE_CHECKING:
@@ -30,6 +31,9 @@ def mock_session() -> MagicMock:
 @pytest.fixture
 def api_client(mock_session: MagicMock) -> ABCEmergencyClient:
     """Create an API client with a mock session."""
+    import custom_components.abcemergency.api as api_module
+
+    api_module._RATE_LIMIT_UNTIL = None
     return ABCEmergencyClient(mock_session)
 
 
@@ -239,6 +243,129 @@ class TestGetEmergenciesByState:
 
         with pytest.raises(ABCEmergencyAPIError):
             await api_client.async_get_emergencies_by_state("nsw")
+
+
+class TestIssue247RateLimit:
+    """Rate-limit headers retain and share a bounded cooldown."""
+
+    @pytest.mark.parametrize(
+        ("header", "delay"),
+        [("12", 12), ("Sun, 06 Nov 2094 08:49:37 GMT", 86_400), (None, 300), ("bad", 300)],
+    )
+    def test_retry_after_parsing(self, header: str | None, delay: int) -> None:
+        """Seconds parse directly; invalid values use a five-minute fallback."""
+        from datetime import UTC, datetime
+
+        now = datetime(2026, 12, 13, tzinfo=UTC)
+        actual = ABCEmergencyClient._retry_after_delay(header, now)
+        assert actual == delay
+
+    def test_http_date_without_timezone_uses_utc(self) -> None:
+        """Treat an HTTP date without timezone metadata as UTC."""
+        from datetime import UTC, datetime
+
+        now = datetime(2026, 12, 13, tzinfo=UTC)
+        assert ABCEmergencyClient._retry_after_delay("Sun, 13 Dec 2026 00:00:30", now) == 30
+
+    async def test_expired_global_cooldown_allows_new_request(
+        self, api_client: ABCEmergencyClient, mock_session: MagicMock
+    ) -> None:
+        """Clear an expired shared cooldown before the next request."""
+        from datetime import UTC, datetime, timedelta
+
+        api_client._cooldown_until = datetime.now(UTC) - timedelta(seconds=1)
+        import custom_components.abcemergency.api as api_module
+
+        api_module._RATE_LIMIT_UNTIL = datetime.now(UTC) - timedelta(seconds=1)
+        response = AsyncMock()
+        response.raise_for_status = MagicMock()
+        response.json = AsyncMock(return_value={})
+        mock_session.get = MagicMock(return_value=AsyncContextManager(response))
+        assert await api_client._async_request("probe") == {}
+        assert api_client._cooldown_until < datetime.now(UTC)
+
+    async def test_429_cooldown_uses_fake_clock_and_expires_globally(
+        self,
+        api_client: ABCEmergencyClient,
+        mock_session: MagicMock,
+        freezer,
+    ) -> None:
+        """A shared 429 deadline rejects peers then expires at the fake time."""
+        import custom_components.abcemergency.api as api_module
+
+        freezer.move_to("2026-12-13T00:00:00+00:00")
+        response = AsyncMock()
+        response.raise_for_status = MagicMock(
+            side_effect=ClientResponseError(
+                request_info=MagicMock(),
+                history=(),
+                status=429,
+                message="Too Many Requests",
+                headers={"Retry-After": "30"},
+            )
+        )
+        mock_session.get = MagicMock(return_value=AsyncContextManager(response))
+        with pytest.raises(ABCEmergencyRateLimitError):
+            await api_client.async_get_emergencies_by_state("nsw")
+        other_session = MagicMock(spec=aiohttp.ClientSession)
+        other = ABCEmergencyClient(other_session)
+        with pytest.raises(ABCEmergencyRateLimitError):
+            await other.async_get_emergencies_by_state("vic")
+        other_session.get.assert_not_called()
+        freezer.move_to("2026-12-13T00:00:31+00:00")
+        successful = AsyncMock()
+        successful.raise_for_status = MagicMock()
+        successful.json = AsyncMock(return_value={})
+        other_session.get = MagicMock(return_value=AsyncContextManager(successful))
+        assert await other._async_request("probe") == {}
+        assert api_module._RATE_LIMIT_UNTIL is None
+
+    async def test_429_cooldown_is_shared_between_client_instances(
+        self, api_client: ABCEmergencyClient, mock_session: MagicMock
+    ) -> None:
+        """A client receiving 429 blocks another client without network traffic."""
+        import custom_components.abcemergency.api as api_module
+
+        response = AsyncMock()
+        response.raise_for_status = MagicMock(
+            side_effect=ClientResponseError(
+                request_info=MagicMock(),
+                history=(),
+                status=429,
+                message="Too Many Requests",
+                headers={"Retry-After": "30"},
+            )
+        )
+        mock_session.get = MagicMock(return_value=AsyncContextManager(response))
+        with pytest.raises(ABCEmergencyRateLimitError):
+            await api_client.async_get_emergencies_by_state("nsw")
+        other = ABCEmergencyClient(MagicMock(spec=aiohttp.ClientSession))
+        with pytest.raises(ABCEmergencyRateLimitError):
+            await other.async_get_emergencies_by_state("vic")
+        assert api_module._RATE_LIMIT_UNTIL is not None
+
+    async def test_429_preserves_header_and_blocks_followup_requests(
+        self, api_client: ABCEmergencyClient, mock_session: MagicMock
+    ) -> None:
+        """A 429 sets cooldown and blocks the next request without network I/O."""
+        mock_response = AsyncMock()
+        mock_response.raise_for_status = MagicMock(
+            side_effect=ClientResponseError(
+                request_info=MagicMock(),
+                history=(),
+                status=429,
+                message="Too Many Requests",
+                headers={"Retry-After": "30"},
+            )
+        )
+        mock_session.get = MagicMock(return_value=AsyncContextManager(mock_response))
+        with pytest.raises(ABCEmergencyRateLimitError) as caught:
+            await api_client.async_get_emergencies_by_state("nsw")
+        assert caught.value.retry_after == "30"
+        mock_session.get.reset_mock()
+        with pytest.raises(ABCEmergencyRateLimitError):
+            await api_client.async_get_emergencies_by_state("vic")
+        mock_session.get.assert_not_called()
 
 
 class TestGetEmergenciesByGeohash:

@@ -24,7 +24,6 @@ from homeassistant.components.sensor import (
 from homeassistant.const import UnitOfLength
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.util import slugify
 
 from .const import (
     CONF_INSTANCE_TYPE,
@@ -334,7 +333,8 @@ def _highest_alert_level_value(data: CoordinatorData) -> str:
         AlertLevel.WATCH_AND_ACT: 2,
         AlertLevel.EMERGENCY: 3,
     }
-    # A person without a location cannot prove any cached tier is still current.
+    # Incomplete coverage cannot establish a current warning state, even when
+    # retaining the last known positive tier to prevent a false clearance.
     if not data.location_available:
         return "unknown"
     known_levels = [
@@ -344,16 +344,16 @@ def _highest_alert_level_value(data: CoordinatorData) -> str:
     ]
     if known_levels:
         highest = max(known_levels, key=priorities.__getitem__)
-        if data.alert_unclassified and highest in (AlertLevel.INFORMATION, AlertLevel.ADVICE):
-            return "unknown"
         if data.feed_incomplete and highest in (AlertLevel.INFORMATION, AlertLevel.ADVICE):
+            return "unknown"
+        if data.alert_unclassified and highest in (AlertLevel.INFORMATION, AlertLevel.ADVICE):
             return "unknown"
         return _highest_alert_level_state(highest)
     if data.alert_unclassified or (
         data.inside_polygon and data.highest_containing_alert_level not in _KNOWN_ALERT_STATES
     ):
         return "unknown"
-    if data.feed_incomplete or not data.location_available:
+    if data.feed_incomplete:
         return "unknown"
     return _highest_alert_level_state(data.highest_alert_level)
 
@@ -490,6 +490,10 @@ LOCATION_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = 
 class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
     """Sensor entity for ABC Emergency."""
 
+    _unrecorded_attributes = frozenset(
+        {"incidents", "notification_incident", "warning_age_seconds", "warning_age_text"}
+    )
+
     entity_description: ABCEmergencySensorEntityDescription
 
     def __init__(
@@ -509,21 +513,6 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         self.entity_description = description
         self._attr_unique_id = f"{config_entry.entry_id}_{description.key}"
         self._instance_source = entity_source_for_entry(config_entry)
-
-    def _get_geo_location_entity_id(self, incident_id: str) -> str:
-        """Generate geo_location entity ID for a given incident.
-
-        This must match the unique_id format used in geo_location.py to ensure
-        map cards can correctly reference geo_location entities.
-
-        Args:
-            incident_id: The incident ID (e.g., "AUREMER-12345").
-
-        Returns:
-            The full entity ID (e.g., "geo_location.abc_emergency_home_auremer_12345").
-        """
-        unique_id = f"{self._instance_source}_{incident_id}"
-        return f"geo_location.{slugify(unique_id)}"
 
     @property
     def available(self) -> bool:
@@ -564,7 +553,11 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         data = self.data
         reports_own_unknown = self.entity_description.reports_own_unknown
         if reports_own_unknown and not self.coordinator.last_update_success:
-            return replace(data, location_available=False, nearby_count=None)
+            return replace(
+                data,
+                location_available=False,
+                nearby_count=None,
+            )
         return data
 
     @property
@@ -583,9 +576,7 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
             attrs = self.entity_description.attr_fn(self.data)
             # Add entity_ids for any sensor that has an incidents list
             if "incidents" in attrs:
-                attrs["entity_ids"] = [
-                    self._get_geo_location_entity_id(inc["id"]) for inc in attrs["incidents"]
-                ]
+                attrs["entity_ids"] = self._marker_entity_ids(attrs["incidents"])
             return attrs
         return None
 

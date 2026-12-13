@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
@@ -15,6 +18,7 @@ from homeassistant.core import Event
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.abcemergency import coordinator as coordinator_module
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
@@ -52,8 +56,8 @@ from custom_components.abcemergency.exceptions import (
     ABCEmergencyAPIError,
     ABCEmergencyConnectionError,
 )
-from custom_components.abcemergency.helpers_geo import point_in_incident
-from custom_components.abcemergency.models import CoordinatorData, EmergencyIncident
+from custom_components.abcemergency.helpers_geo import _build_prepared_polygons, point_in_incident
+from custom_components.abcemergency.models import Coordinate, CoordinatorData, EmergencyIncident
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -390,6 +394,7 @@ class TestCoordinatorUpdateStateMode:
         data = await coordinator._async_update_data()
 
         assert isinstance(data, CoordinatorData)
+        assert data.feed_incomplete is False
         assert data.total_count == 3
         assert data.instance_type == INSTANCE_TYPE_STATE
         assert data.nearby_count is None  # Not applicable for state mode
@@ -718,6 +723,21 @@ class TestCoordinatorUpdatePersonMode:
         assert data.total_count == 0
         assert data.location_available is False
         assert data.inside_emergency_warning is False
+        coordinator._fire_containment_events(data)
+        coordinator.data = CoordinatorData()
+        assert coordinator._person_location_matches(None, CoordinatorData()) is False
+        assert (
+            coordinator._person_location_matches(
+                CoordinatorData(current_latitude=1, current_longitude=None), CoordinatorData()
+            )
+            is False
+        )
+        assert (
+            coordinator._person_location_matches(
+                CoordinatorData(current_latitude=1, current_longitude=1), CoordinatorData()
+            )
+            is False
+        )
 
     async def test_person_entity_not_found_raises_error(
         self,
@@ -1350,6 +1370,122 @@ class TestCoordinatorEdgeCases:
         assert data.location_available is True
         assert data.current_latitude == 51.5074
         assert data.current_longitude == -0.1278
+
+    async def test_moving_person_partial_feed_does_not_reuse_old_location_snapshot(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+    ) -> None:
+        """Partial feed at a new coordinate cannot retain prior-place incidents."""
+        old_lat, old_lon = -33.8688, 151.2093
+        hass.states.async_set("person.john", "home", {"latitude": old_lat, "longitude": old_lon})
+        old = TestIssue122OverlappingStateBoxes._emergency("sydney-alert", old_lon, old_lat)
+
+        async def partial(state: str) -> dict:
+            if state == "nsw":
+                return TestIssue122OverlappingStateBoxes._response("nsw", [old], [])
+            raise ABCEmergencyConnectionError("state feed down")
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=partial)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+        coordinator.data = CoordinatorData(
+            incidents=[
+                EmergencyIncident(
+                    id="sydney-alert",
+                    headline="Sydney",
+                    alert_level="extreme",
+                    alert_text="Emergency Warning",
+                    event_type="Bushfire",
+                    event_icon="fire",
+                    status="Active",
+                    size=None,
+                    source="ABC",
+                    location=Coordinate(old_lat, old_lon),
+                    updated=datetime.now(UTC),
+                    distance_km=2,
+                    hazard_severity="extreme",
+                    official_warning_tier="Emergency Warning",
+                )
+            ],
+            total_count=1,
+            nearby_count=1,
+            nearest_distance_km=2,
+            highest_alert_level="extreme",
+            highest_official_warning_tier="Emergency Warning",
+            highest_hazard_severity="extreme",
+            instance_type=INSTANCE_TYPE_PERSON,
+            current_latitude=old_lat,
+            current_longitude=old_lon,
+        )
+        hass.states.async_set("person.john", "away", {"latitude": 51.5074, "longitude": -0.1278})
+        data = await coordinator._async_update_data()
+        assert data.current_latitude == 51.5074
+        assert data.current_longitude == -0.1278
+        assert data.incidents == []
+        assert data.nearby_count == 0
+        assert data.nearest_distance_km is None
+        assert data.highest_alert_level == ""
+        assert data.feed_incomplete
+        assert data.alert_unclassified
+
+    async def test_person_partial_with_one_meter_jitter_retains_warning_and_suppresses_exit(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+    ) -> None:
+        """GPS jitter in same tracked area cannot false-exit retained containment."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        hass.states.async_set("person.john", "home", {"latitude": lat, "longitude": lon})
+        event = TestIssue122OverlappingStateBoxes._emergency("jitter-alert", lon, lat)
+
+        async def fake_fetch(state: str) -> dict:
+            if state == "nsw":
+                return TestIssue122OverlappingStateBoxes._response("nsw", [event], [])
+            raise ABCEmergencyConnectionError("vic unavailable")
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+        first = await coordinator._async_update_data()
+        first = replace(
+            first,
+            containing_incidents=first.incidents,
+            inside_polygon=True,
+            highest_alert_level=AlertLevel.EMERGENCY,
+            highest_containing_alert_level=AlertLevel.EMERGENCY,
+            inside_emergency_warning=True,
+        )
+        coordinator.data = first
+        coordinator._first_containment_check = False
+        from custom_components.abcemergency.const import ContainmentState
+
+        coordinator._previous_containment_state = {
+            event_id: ContainmentState(
+                was_containing=True, alert_level="extreme", alert_text="Emergency Warning"
+            )
+            for event_id in {incident.id for incident in first.incidents}
+        }
+        hass.states.async_set("person.john", "away", {"latitude": lat + 0.00001, "longitude": lon})
+        with patch.object(coordinator, "_fire_exited_polygon_event") as exited:
+            second = await coordinator._async_update_data()
+        assert second.feed_incomplete
+        assert second.inside_polygon
+        assert second.highest_alert_level in (AlertLevel.EMERGENCY, AlertLevel.WATCH_AND_ACT)
+        assert second.last_successful_feed_check == first.last_successful_feed_check
+        exited.assert_not_called()
 
     async def test_person_mode_connection_error(
         self,
@@ -3494,7 +3630,160 @@ class TestContainmentEvents:
         assert event_data["instance_type"] == "zone"
         assert event_data["warning_url"].endswith("/emergency/warning/incident-inside")
 
-    async def test_exited_polygon_event_fired_when_exiting(
+    async def test_concurrent_person_refresh_preserves_unknown_location_availability(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        empty_api_response: dict,
+    ) -> None:
+        """A queued person poll sees lost GPS rather than stale available data."""
+        hass.states.async_set("person.john", "home", {"latitude": -33.8688, "longitude": 151.2093})
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_person.entry_id] = coordinator
+        await coordinator.async_refresh()
+        started = hass.loop.create_future()
+        release = hass.loop.create_future()
+        original_fetch = coordinator._update_person_mode
+
+        async def delayed_person_update() -> CoordinatorData:
+            if not started.done():
+                started.set_result(None)
+                await release
+            return await original_fetch()
+
+        with patch.object(coordinator, "_update_person_mode", side_effect=delayed_person_update):
+            old_poll = hass.async_create_task(coordinator.async_refresh())
+            await started
+            hass.states.async_set("person.john", "unknown", {})
+            next_poll = hass.async_create_task(coordinator.async_refresh())
+            release.set_result(None)
+            await asyncio.gather(old_poll, next_poll)
+        await hass.async_block_till_done()
+        assert coordinator.data is not None
+        assert coordinator.data.location_available is False
+        assert coordinator.data.feed_complete is False
+        assert coordinator.data.notification_incident is None
+
+    async def test_refresh_after_unload_returns_unavailable(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A refresh queued before unload rechecks validity after locking."""
+        from custom_components.abcemergency import async_unload_entry
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        await coordinator._refresh_lock.acquire()
+        with patch.object(hass.config_entries, "async_unload_platforms", return_value=True):
+            pending = hass.async_create_task(coordinator._async_update_data())
+            await asyncio.sleep(0)
+            assert await async_unload_entry(hass, mock_config_entry_zone)
+            coordinator._refresh_lock.release()
+            result = await pending
+        assert result.location_available is False
+
+    async def test_unload_during_store_save_suppresses_containment_events(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        api_response_with_containing_polygon: dict,
+    ) -> None:
+        """Containment events are suppressed if unload occurs during seen save."""
+        from custom_components.abcemergency import async_unload_entry
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        coordinator._first_refresh = False
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        entered_events: list[Event] = []
+        hass.bus.async_listen("abc_emergency_entered_polygon", entered_events.append)
+        save_started = hass.loop.create_future()
+        save_release = hass.loop.create_future()
+
+        async def blocked_save(data: object) -> None:
+            save_started.set_result(None)
+            await save_release
+
+        coordinator._store.async_save = blocked_save
+        with patch.object(hass.config_entries, "async_unload_platforms", return_value=True):
+            pending = hass.async_create_task(coordinator._async_update_data())
+            await save_started
+            assert await async_unload_entry(hass, mock_config_entry_zone)
+            save_release.set_result(None)
+            result = await pending
+        await hass.async_block_till_done()
+        assert result.containing_incidents
+        assert not entered_events
+        assert not coordinator._previous_containment_state
+
+    async def test_concurrent_async_refresh_serializes_incomplete_feed_state(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A delayed incomplete poll cannot overwrite newer complete data."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        empty_response = TestIssue122OverlappingStateBoxes._response("vic", [], [])
+        started = hass.loop.create_future()
+        release = hass.loop.create_future()
+
+        async def delayed_failure(state: str) -> dict:
+            if not started.done():
+                started.set_result(None)
+                await release
+                raise ABCEmergencyConnectionError("old poll failure")
+            return empty_response
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=delayed_failure)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=lat,
+            longitude=lon,
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        older = hass.async_create_task(coordinator.async_refresh())
+        await started
+        newer = hass.async_create_task(coordinator.async_refresh())
+        release.set_result(None)
+        await asyncio.gather(older, newer)
+        await hass.async_block_till_done()
+        assert coordinator.data is not None
+        assert coordinator.data.feed_complete is True
+        assert coordinator.data.nearby_count == 0
+        assert coordinator._last_feed_incomplete is False
+
+    async def test_superseded_refresh_does_not_emit_false_exit(
         self,
         hass: HomeAssistant,
         mock_client: MagicMock,
@@ -3502,13 +3791,10 @@ class TestContainmentEvents:
         api_response_with_containing_polygon: dict,
         api_response_with_non_containing_polygon: dict,
     ) -> None:
-        """Test abc_emergency_exited_polygon event fires when exiting polygon."""
+        """Older superseded poll returns data without changing state or cache."""
         # Set up to start inside, then move outside
         mock_client.async_get_emergencies_by_state = AsyncMock(
-            side_effect=[
-                api_response_with_containing_polygon,  # First refresh - inside
-                api_response_with_non_containing_polygon,  # Second refresh - outside
-            ]
+            return_value=api_response_with_non_containing_polygon
         )
 
         coordinator = ABCEmergencyCoordinator(
@@ -3528,21 +3814,71 @@ class TestContainmentEvents:
 
         hass.bus.async_listen("abc_emergency_exited_polygon", capture_exited_event)
 
-        # First refresh - inside polygon
+        # First refresh - establish real containing baseline.
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
-        assert len(exited_events) == 0  # No exit event on first refresh
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_non_containing_polygon
+        )
+        assert coordinator._previous_containment_state
+        assert len(exited_events) == 0
 
-        # Second refresh - now outside polygon
-        await coordinator.async_refresh()
+        # Older fetch is outside; the newer fetch still contains the incident.
+        responses = iter(
+            [api_response_with_non_containing_polygon, api_response_with_containing_polygon]
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=lambda *args: next(responses)
+        )
+        started = threading.Event()
+        release = threading.Event()
+        loop = hass.loop
+        coordinator.hass.async_add_executor_job = lambda target, *args: loop.run_in_executor(
+            None, target, *args
+        )
+        original_prepare = coordinator_module._prepare_geometry_batch
+        prepare_calls = 0
+
+        def blocking_prepare(batch: list[EmergencyIncident]) -> None:
+            nonlocal prepare_calls
+            prepare_calls += 1
+            if prepare_calls == 1:
+                started.set()
+                assert release.wait(timeout=5)
+            original_prepare(batch)
+
+        # Launch the older outside snapshot, then a newer containing snapshot.
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        with patch(
+            "custom_components.abcemergency.coordinator._prepare_geometry_batch",
+            side_effect=blocking_prepare,
+        ):
+            pending = hass.async_create_task(coordinator.async_refresh())
+            await hass.async_add_executor_job(started.wait, 5)
+            second = hass.async_create_task(coordinator.async_refresh())
+            release.set()
+            await asyncio.gather(pending, second)
         await hass.async_block_till_done()
+        assert coordinator.data is not None
+        assert coordinator.data.containing_incidents
+        assert coordinator._previous_containment_state
+        assert coordinator._prepared_geometry_by_id
         assert len(exited_events) == 1
 
-        # Verify event data
-        event_data = exited_events[0].data
-        assert event_data["incident_id"] == "incident-inside"
-        assert event_data["headline"] == "Bushfire Inside Zone"
-        assert event_data["warning_url"].endswith("/emergency/warning/incident-inside")
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        stale_data = replace(coordinator.data, geometry_generation=-1)
+        with (
+            patch.object(coordinator, "_update_zone_mode", new=AsyncMock(return_value=stale_data)),
+            patch.object(coordinator, "_handle_new_incident_detection", new=AsyncMock()),
+        ):
+            stale_generation_result = await coordinator._async_update_data_serialized()
+        assert stale_generation_result.containing_incidents
 
     async def test_entered_event_warning_url_none_without_warning_path(
         self,
@@ -4117,11 +4453,13 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen("abc_emergency_entered_polygon", lambda e: entered_events.append(e))
 
         # First refresh - incident exists but doesn't contain point
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
         assert len(entered_events) == 0
 
         # Second refresh - same incident now contains point (polygon expanded)
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
@@ -4169,11 +4507,13 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen("abc_emergency_exited_polygon", lambda e: exited_events.append(e))
 
         # First refresh - inside polygon (baseline)
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
         assert len(exited_events) == 0
 
         # Second refresh - same incident but polygon no longer contains
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
@@ -4229,11 +4569,13 @@ class TestContainmentEventEdgeCases:
         )
 
         # First refresh - inside at Advice level
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
         assert len(severity_events) == 0
 
         # Second refresh - escalated to Emergency Warning
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
@@ -4292,6 +4634,7 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen(
             "abc_emergency_containment_severity_changed", lambda e: severity_events.append(e)
         )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -4384,6 +4727,7 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen(
             "abc_emergency_containment_severity_changed", lambda e: severity_events.append(e)
         )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -4542,6 +4886,7 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen(
             "abc_emergency_containment_severity_changed", lambda e: severity_events.append(e)
         )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -4622,6 +4967,7 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen(
             "abc_emergency_containment_severity_changed", lambda e: severity_events.append(e)
         )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -4672,6 +5018,7 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen(
             "abc_emergency_containment_severity_changed", lambda e: severity_events.append(e)
         )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -5833,6 +6180,167 @@ async def test_geometry_collection_extracts_all_polygons_independent_of_order(
 
 
 @pytest.mark.asyncio
+async def test_zone_update_yields_to_event_loop_before_geometry_processing(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_zone: MockConfigEntry,
+) -> None:
+    """Prepare polygon data in a worker so a slow build does not block the loop."""
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        mock_client,
+        mock_config_entry_zone,
+        instance_type=INSTANCE_TYPE_ZONE,
+        latitude=-33.5,
+        longitude=151.0,
+    )
+    hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+    emergency: Emergency = {
+        "id": "polygon",
+        "headline": "Area",
+        "to": "/emergency/warning/polygon",
+        "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate", "style": "moderate"},
+        "emergencyTimestampPrepared": {"updatedTime": "2025-12-06T05:53:02+00:00"},
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {"type": "Bushfire", "size": None, "status": "Active", "source": "RFS"},
+        "geometry": {
+            "type": "Polygon",
+            "coordinates": [
+                [[150.0, -34.0], [152.0, -34.0], [152.0, -33.0], [150.0, -33.0], [150.0, -34.0]]
+            ],
+        },
+    }
+    mock_client.async_get_emergencies_by_state = AsyncMock(
+        return_value={"emergencies": [emergency], "features": []}
+    )
+    await hass.async_block_till_done()
+    from custom_components.abcemergency import coordinator as coordinator_module
+
+    assert (
+        coordinator._process_location_emergencies([], -33.5, 151.0, INSTANCE_TYPE_ZONE).total_count
+        == 0
+    )
+
+    thread_ids: list[int] = []
+    loop = hass.loop
+    coordinator.hass.async_add_executor_job = lambda target, *args: loop.run_in_executor(
+        None, target, *args
+    )
+
+    original_prepare = coordinator_module._prepare_geometry_batch
+
+    def observe_worker(incident_batch: list[EmergencyIncident]) -> None:
+        thread_ids.append(threading.get_ident())
+        original_prepare(incident_batch)
+
+    with (
+        patch.object(
+            coordinator_module,
+            "_prepare_geometry_batch",
+            side_effect=lambda batch: observe_worker(batch),
+        ),
+        patch.object(
+            coordinator_module.asyncio, "sleep", wraps=coordinator_module.asyncio.sleep
+        ) as sleep,
+    ):
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        result = await coordinator._update_zone_mode()
+
+    assert thread_ids and thread_ids[0] != threading.get_ident()
+    sleep.assert_awaited_once_with(0)
+    assert result.inside_polygon is True
+    hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+    assert coordinator._prepared_geometry_by_id["polygon"]
+    cached_polygons, cached_prepared = coordinator._prepared_geometry_by_id["polygon"]
+    assert cached_polygons == result.incidents[0].polygons
+    assert len(cached_prepared) == 1
+    assert coordinator._prepared_geometry_by_id
+    with (
+        patch.object(
+            coordinator_module, "_prepare_geometry_batch", wraps=original_prepare
+        ) as prepare,
+        patch(
+            "custom_components.abcemergency.helpers_geo._build_prepared_polygons",
+            wraps=_build_prepared_polygons,
+        ) as build,
+    ):
+        repeated = await coordinator._async_process_location_emergencies(
+            [emergency], -33.5, 151.0, INSTANCE_TYPE_ZONE
+        )
+    assert repeated.inside_polygon is True
+    prepare.assert_not_called()
+    build.assert_not_called()
+    coordinator._prepared_geometry_by_id.clear()
+    from custom_components.abcemergency import async_unload_entry
+
+    started = threading.Event()
+    release = threading.Event()
+    loop = hass.loop
+    coordinator.hass.async_add_executor_job = lambda target, *args: loop.run_in_executor(
+        None, target, *args
+    )
+    original_prepare = coordinator_module._prepare_geometry_batch
+
+    def blocked_prepare(batch: list[EmergencyIncident]) -> None:
+        started.set()
+        assert release.wait(timeout=5)
+        original_prepare(batch)
+
+    mock_client.async_get_emergencies_by_state = AsyncMock(
+        return_value={"emergencies": [emergency], "features": []}
+    )
+    hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+
+    stale_events: list[str] = []
+    containment_events: list[str] = []
+
+    def record_stale_event(event: object) -> None:
+        stale_events.append("entered")
+
+    unsub = hass.bus.async_listen("abc_emergency_entered_polygon", record_stale_event)
+    unsub_exit = hass.bus.async_listen(
+        "abc_emergency_exited_polygon", lambda event: containment_events.append("exit")
+    )
+    coordinator._instance_type = "zone"
+    stale_hass = hass
+    coordinator.hass.data = stale_hass.data
+    with patch.object(coordinator_module, "_prepare_geometry_batch", side_effect=blocked_prepare):
+        baseline = coordinator._process_location_emergencies(
+            [emergency], -33.5, 151.0, INSTANCE_TYPE_ZONE
+        )
+        coordinator._previous_containment_state = {
+            incident.id: incident for incident in baseline.containing_incidents
+        }
+        pending = hass.async_create_task(coordinator._async_update_data())
+        await hass.async_add_executor_job(started.wait, 5)
+        generation_before_unload = coordinator._geometry_work_generation
+        assert await async_unload_entry(hass, mock_config_entry_zone)
+        assert coordinator._geometry_cache_valid is False
+        assert coordinator._geometry_work_generation == generation_before_unload + 1
+        assert not coordinator._is_current_entry()
+        assert mock_config_entry_zone.entry_id not in hass.data[DOMAIN]
+        release.set()
+        stale_result = await pending
+    unsub()
+    unsub_exit()
+    await hass.async_block_till_done()
+    assert stale_result.inside_polygon is False
+    assert not coordinator._prepared_geometry_by_id
+    assert coordinator._previous_containment_state
+    assert not containment_events
+    coordinator._previous_containment_state.clear()
+    # An invalidated coordinator can still calculate, but can't publish it.
+    after_unload = await coordinator._async_process_location_emergencies(
+        [emergency], -33.5, 151.0, INSTANCE_TYPE_ZONE
+    )
+    assert after_unload.inside_polygon is True
+    await coordinator._handle_new_incident_detection(stale_result)
+    assert not coordinator._previous_containment_state
+    assert not containment_events
+    assert not stale_events
+
+
+@pytest.mark.asyncio
 async def test_geometry_collection_point_only_has_no_polygons(
     hass: HomeAssistant,
     mock_config_entry_state: MockConfigEntry,
@@ -6081,6 +6589,71 @@ class TestLastSuccessfulFeedCheck:
         data = await coordinator._async_update_data()
 
         assert data.last_successful_feed_check == datetime(2026, 12, 4, 1, 5, tzinfo=UTC)
+
+    async def test_partial_feed_keeps_last_successful_timestamp(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """A partial refresh is not represented as a successful full-feed check."""
+        freezer.move_to("2026-12-04T01:00:00+00:00")
+
+        async def fake_fetch(state: str) -> dict:
+            if state == "nsw":
+                return TestIssue122OverlappingStateBoxes._response("nsw", [], [])
+            raise ABCEmergencyConnectionError("down")
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        prior = datetime(2026, 12, 4, 0, 55, tzinfo=UTC)
+        coordinator._last_successful_feed_check = prior
+        freezer.move_to("2026-12-04T01:05:00+00:00")
+        data = await coordinator._async_update_data()
+        assert data.feed_incomplete
+        assert data.last_successful_feed_check == prior
+        assert coordinator._last_successful_feed_check == prior
+
+    async def test_incomplete_state_poll_does_not_advance_timestamp(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """Malformed state response cannot claim a complete feed check."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={
+                "emergencies": [
+                    {"id": "unparseable", "geometry": {"type": "LineString", "coordinates": []}}
+                ],
+                "features": [],
+            }
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        prior = datetime(2026, 12, 4, 0, 55, tzinfo=UTC)
+        coordinator._last_successful_feed_check = prior
+        freezer.move_to("2026-12-04T01:05:00+00:00")
+
+        data = await coordinator._async_update_data()
+
+        assert data.feed_incomplete
+        assert data.last_successful_feed_check == prior
+        assert coordinator._last_successful_feed_check == prior
 
     async def test_connection_error_keeps_last_success(
         self,
@@ -6376,6 +6949,780 @@ class TestIssue122OverlappingStateBoxes:
         assert fetched == {"nsw", "vic"}
         ids = sorted(i.id for i in data.incidents)
         assert ids == ["AUREMER-nsw-122p", "AUREMER-vic-122p"]
+
+
+class TestIssue247BoundedStateFetch:
+    """State requests overlap, retain request order, and have a finite budget."""
+
+    async def test_fetches_states_concurrently_and_merges_in_state_order(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A slow earlier state does not serialize later requests or reorder results."""
+        import asyncio
+
+        lat, lon = -37.10359805304484, 144.11629199981692
+        first_started = asyncio.Event()
+        second_started = asyncio.Event()
+        release_first = asyncio.Event()
+        responses = {
+            "nsw": TestIssue122OverlappingStateBoxes._response(
+                "nsw",
+                [TestIssue122OverlappingStateBoxes._emergency("ordered-nsw", 144.12, -37.10)],
+                [_make_feature("ordered-nsw", "nsw")],
+            ),
+            "vic": TestIssue122OverlappingStateBoxes._response(
+                "vic",
+                [TestIssue122OverlappingStateBoxes._emergency("ordered-vic", 144.13, -37.11)],
+                [_make_feature("ordered-vic", "vic")],
+            ),
+        }
+
+        async def fake_fetch(state: str) -> dict:
+            if state == "nsw":
+                first_started.set()
+                await release_first.wait()
+            else:
+                await first_started.wait()
+                second_started.set()
+            return responses[state]
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=lat,
+            longitude=lon,
+        )
+        task = asyncio.create_task(coordinator._fetch_states_filtered(["nsw", "vic"]))
+        await asyncio.wait_for(second_started.wait(), timeout=1)
+        release_first.set()
+        emergencies, _, complete = await task
+        assert [item["id"] for item in emergencies] == ["ordered-nsw", "ordered-vic"]
+        assert complete
+
+    def test_incomplete_snapshot_takes_maximum_severity_and_retains_containment(self) -> None:
+        """Advice data cannot downgrade a prior Emergency Warning snapshot."""
+        previous = CoordinatorData(
+            incidents=[
+                EmergencyIncident(
+                    id="old",
+                    headline="old",
+                    alert_level="extreme",
+                    alert_text="Emergency Warning",
+                    event_type="Bushfire",
+                    event_icon="fire",
+                    status="Active",
+                    size=None,
+                    source="ABC",
+                    location=Coordinate(-37.1, 144.1),
+                    updated=datetime.now(UTC),
+                    hazard_severity="extreme",
+                    official_warning_tier="Emergency Warning",
+                )
+            ],
+            total_count=1,
+            highest_alert_level="extreme",
+            highest_official_warning_tier="Emergency Warning",
+            highest_hazard_severity="extreme",
+            containing_incidents=[],
+            inside_polygon=True,
+            inside_emergency_warning=True,
+            highest_containing_alert_level="extreme",
+            highest_containing_official_warning_tier="Emergency Warning",
+        )
+        current = CoordinatorData(
+            highest_alert_level="moderate",
+            highest_official_warning_tier="Advice",
+            highest_hazard_severity="moderate",
+            inside_polygon=False,
+        )
+        merged = ABCEmergencyCoordinator._preserve_incomplete_snapshot(previous, current)
+        assert merged.highest_alert_level == "extreme"
+        assert merged.highest_official_warning_tier == "Emergency Warning"
+        assert merged.highest_hazard_severity == "extreme"
+        assert merged.highest_containing_alert_level == "extreme"
+        assert merged.highest_containing_official_warning_tier == "Emergency Warning"
+        assert merged.inside_polygon
+        assert merged.inside_emergency_warning
+        from custom_components.abcemergency.binary_sensor import BINARY_SENSOR_DESCRIPTIONS
+
+        emergency_binary = next(
+            d for d in BINARY_SENSOR_DESCRIPTIONS if d.key == "emergency_warning"
+        )
+        assert emergency_binary.is_on_fn(merged)
+
+    async def test_incomplete_initial_snapshot_is_explicitly_uncertain(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """No prior snapshot means partial coverage cannot imply no alert."""
+
+        async def fake_fetch(state: str) -> dict:
+            if state == "nsw":
+                return TestIssue122OverlappingStateBoxes._response("nsw", [], [])
+            raise ABCEmergencyConnectionError("state feed down")
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        data = await coordinator._async_update_data()
+        assert data.feed_incomplete
+        assert data.alert_unclassified
+        assert data.highest_alert_level == ""
+        assert data.nearby_count == 0
+        assert data.last_successful_feed_check is None
+
+    async def test_eight_state_entries_share_global_fetch_cap(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """State-mode entries also share the upstream request cap."""
+        import asyncio
+
+        active = 0
+        peak = 0
+        release = asyncio.Event()
+        four_started = asyncio.Event()
+
+        async def blocked(state: str) -> dict:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            if peak >= 4:
+                four_started.set()
+            await release.wait()
+            active -= 1
+            return TestIssue122OverlappingStateBoxes._response(state, [], [])
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=blocked)
+        coordinators = [
+            ABCEmergencyCoordinator(
+                hass,
+                mock_client,
+                mock_config_entry_state,
+                instance_type=INSTANCE_TYPE_STATE,
+                state=f"state-{index}",
+            )
+            for index in range(8)
+        ]
+        tasks = [asyncio.create_task(c._update_state_mode()) for c in coordinators]
+        await asyncio.wait_for(four_started.wait(), timeout=1)
+        await asyncio.sleep(0)
+        assert peak == 4
+        assert mock_client.async_get_emergencies_by_state.await_count == 4
+        release.set()
+        await asyncio.gather(*tasks)
+        assert peak == 4
+        assert mock_client.async_get_emergencies_by_state.await_count == 8
+
+    async def test_actual_global_cap_is_four(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """The production shared semaphore limits global concurrency to four."""
+        import asyncio
+
+        active = 0
+        peak = 0
+        release = asyncio.Event()
+        entered = asyncio.Event()
+
+        async def fake_fetch(state: str) -> dict:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            if peak >= 4:
+                entered.set()
+            await release.wait()
+            active -= 1
+            return TestIssue122OverlappingStateBoxes._response(state, [], [])
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        coordinators = [
+            ABCEmergencyCoordinator(
+                hass,
+                mock_client,
+                mock_config_entry_zone,
+                instance_type=INSTANCE_TYPE_ZONE,
+                latitude=-37.1,
+                longitude=144.1,
+            )
+            for _ in range(2)
+        ]
+        tasks = [
+            asyncio.create_task(c._fetch_states_filtered(states))
+            for c, states in zip(
+                coordinators, (["nsw", "vic", "qld"], ["sa", "wa", "tas"]), strict=True
+            )
+        ]
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        await asyncio.sleep(0)
+        assert peak == 4
+        release.set()
+        await asyncio.gather(*tasks)
+        assert peak <= 4
+
+    async def test_cancellation_propagates_and_releases_shared_capacity(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Cancellation stops the request and does not hold the shared slot."""
+        import asyncio
+
+        import custom_components.abcemergency.coordinator as coordinator_module
+
+        semaphore = asyncio.Semaphore(1)
+        monkeypatch.setattr(coordinator_module, "_STATE_FETCH_LIMIT", semaphore)
+        started = asyncio.Event()
+
+        async def blocked(state: str) -> dict:
+            started.set()
+            await asyncio.Event().wait()
+            return TestIssue122OverlappingStateBoxes._response(state, [], [])
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=blocked)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        task = asyncio.create_task(coordinator._fetch_states_filtered(["nsw"]))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert semaphore._value == 1
+
+    async def test_global_semaphore_bounds_two_coordinators(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The shared semaphore caps requests across independent coordinators."""
+        import asyncio
+
+        import custom_components.abcemergency.coordinator as coordinator_module
+
+        gate = asyncio.Semaphore(1)
+        monkeypatch.setattr(coordinator_module, "_STATE_FETCH_LIMIT", gate)
+        monkeypatch.setattr(
+            coordinator_module, "_STATE_FETCH_LIMIT_LOOP", asyncio.get_running_loop()
+        )
+        active = 0
+        peak = 0
+        release = asyncio.Event()
+        entered = asyncio.Event()
+
+        async def fake_fetch(state: str) -> dict:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            entered.set()
+            await release.wait()
+            active -= 1
+            return TestIssue122OverlappingStateBoxes._response(state, [], [])
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        first = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        second = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        one = asyncio.create_task(first._fetch_states_filtered(["nsw"]))
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        two = asyncio.create_task(second._fetch_states_filtered(["vic"]))
+        await asyncio.sleep(0)
+        assert peak == 1
+        release.set()
+        await asyncio.gather(one, two)
+        assert peak == 1
+
+    async def test_state_mode_uses_the_same_shared_fetch_cap(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        empty_api_response: dict,
+    ) -> None:
+        """State-mode refreshes also use the shared request path."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        data = await coordinator._async_update_data()
+        assert data.feed_incomplete is False
+        mock_client.async_get_emergencies_by_state.assert_awaited_once_with("nsw")
+
+    def test_partial_aggregate_retention_preserves_nearby_winner(self) -> None:
+        """Missing-feed state must retain existing nearby count and winner."""
+        incident = EmergencyIncident(
+            id="near",
+            headline="Nearby",
+            alert_level=AlertLevel.EMERGENCY,
+            alert_text="Emergency Warning",
+            event_type="Bushfire",
+            event_icon="fire",
+            status="Going",
+            size=None,
+            source="test",
+            location=Coordinate(-37.1, 144.1),
+            updated=datetime.now(UTC),
+            distance_km=3.2,
+        )
+        previous = CoordinatorData(
+            incidents=[incident],
+            total_count=1,
+            nearby_count=1,
+            nearest_distance_km=3.2,
+            nearest_incident=incident,
+            highest_alert_level=AlertLevel.EMERGENCY,
+            instance_type=INSTANCE_TYPE_ZONE,
+        )
+        partial = CoordinatorData(
+            incidents=[],
+            total_count=0,
+            nearby_count=0,
+            highest_alert_level="",
+            feed_incomplete=True,
+            instance_type=INSTANCE_TYPE_ZONE,
+        )
+        merged = ABCEmergencyCoordinator._preserve_previous_aggregates(previous, partial)
+        assert merged.nearby_count == 1
+        assert merged.nearest_distance_km == 3.2
+        assert merged.nearest_incident is incident
+        from custom_components.abcemergency.binary_sensor import _is_active_alert
+
+        assert _is_active_alert(merged)
+
+    async def test_partial_binary_positive_condition_only_is_available(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Each partial safety binary is available only on its own positive."""
+        from unittest.mock import MagicMock
+
+        from custom_components.abcemergency.binary_sensor import (
+            BINARY_SENSOR_DESCRIPTIONS,
+            ABCEmergencyBinarySensor,
+        )
+        from custom_components.abcemergency.models import CoordinatorData
+
+        coordinator = MagicMock()
+        coordinator.last_update_success = True
+        coordinator.data = CoordinatorData(feed_incomplete=True, alert_unclassified=True)
+        entities = {
+            desc.key: ABCEmergencyBinarySensor(coordinator, mock_config_entry_zone, desc)
+            for desc in BINARY_SENSOR_DESCRIPTIONS
+        }
+        assert all(not entity.available for entity in entities.values())
+        coordinator.data = replace(coordinator.data, highest_alert_level=AlertLevel.ADVICE)
+        assert entities["advice"].available
+        assert not entities["emergency_warning"].available
+        assert not entities["watch_and_act"].available
+
+    async def test_successful_empty_state_response_is_not_a_timeout(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A completed empty feed is distinct from no response."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=TestIssue122OverlappingStateBoxes._response("nsw", [], [])
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        emergencies, _, complete = await coordinator._fetch_states_filtered(["nsw"])
+        assert emergencies == []
+        assert complete
+
+    async def test_mixed_connection_failure_and_state_timeout_fails_refresh(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Connection failure plus a timeout leaves no trustworthy feed."""
+        import asyncio
+
+        import custom_components.abcemergency.coordinator as coordinator_module
+
+        monkeypatch.setattr(coordinator_module, "_STATE_FETCH_TIMEOUT", 0.01)
+
+        async def mixed(state: str) -> dict:
+            if state == "nsw":
+                raise ABCEmergencyConnectionError("unavailable")
+            await asyncio.Event().wait()
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=mixed)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        with pytest.raises(UpdateFailed, match="No state feeds returned data"):
+            await coordinator._fetch_states_filtered(["nsw", "vic"])
+
+    async def test_all_hung_state_requests_timeout_as_update_failed(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """No completed state result at the overall deadline is a failed refresh."""
+        import asyncio
+
+        import custom_components.abcemergency.coordinator as coordinator_module
+
+        monkeypatch.setattr(coordinator_module, "_STATE_FETCH_TIMEOUT", 0.01)
+
+        async def hang(state: str) -> dict:
+            await asyncio.Event().wait()
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=hang)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+    async def test_successful_state_results_are_kept_when_slow_state_times_out(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Timeout retains completed state results and marks coverage incomplete."""
+        import asyncio
+
+        import custom_components.abcemergency.coordinator as coordinator_module
+
+        monkeypatch.setattr(coordinator_module, "_STATE_FETCH_TIMEOUT", 0.02)
+        slow_started = asyncio.Event()
+
+        async def fake_fetch(state: str) -> dict:
+            if state == "nsw":
+                slow_started.set()
+                await asyncio.Event().wait()
+            else:
+                await slow_started.wait()
+                return TestIssue122OverlappingStateBoxes._response(
+                    "vic",
+                    [TestIssue122OverlappingStateBoxes._emergency("quick-vic", 144.1, -37.1)],
+                    [],
+                )
+            raise AssertionError("cancelled request resumed")
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        emergencies, _, complete = await coordinator._fetch_states_filtered(["nsw", "vic"])
+        assert [item["id"] for item in emergencies] == ["quick-vic"]
+        assert complete is False
+        assert coordinator._last_feed_incomplete
+
+    async def test_request_budget_includes_time_waiting_for_shared_capacity(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Queue time counts against the whole refresh budget."""
+        import asyncio
+
+        import custom_components.abcemergency.coordinator as coordinator_module
+
+        monkeypatch.setattr(coordinator_module, "_STATE_FETCH_TIMEOUT", 0.02)
+        gate = asyncio.Semaphore(1)
+        await gate.acquire()
+        monkeypatch.setattr(coordinator_module, "_STATE_FETCH_LIMIT", gate)
+        monkeypatch.setattr(
+            coordinator_module, "_STATE_FETCH_LIMIT_LOOP", asyncio.get_running_loop()
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=TestIssue122OverlappingStateBoxes._response("nsw", [], [])
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        with pytest.raises(UpdateFailed, match="No state feeds completed"):
+            await coordinator._fetch_states_filtered(["nsw"])
+        assert coordinator._last_feed_incomplete
+        mock_client.async_get_emergencies_by_state.assert_not_awaited()
+
+    async def test_partial_outside_escalation_preserves_previous_tier_until_return(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Partial outside escalation must be reported after positive return."""
+        from custom_components.abcemergency.const import ContainmentState
+
+        incident = EmergencyIncident(
+            id="return-escalation",
+            headline="Alert",
+            alert_level=AlertLevel.EMERGENCY,
+            alert_text="Emergency Warning",
+            event_type="Bushfire",
+            event_icon="fire",
+            status="Active",
+            size=None,
+            source="ABC",
+            location=Coordinate(-37.1, 144.1),
+            updated=datetime.now(UTC),
+            distance_km=3,
+            hazard_severity="extreme",
+            official_warning_tier="Emergency Warning",
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        coordinator._first_containment_check = False
+        coordinator._previous_containment_state = {
+            incident.id: ContainmentState(
+                was_containing=True, alert_level=AlertLevel.ADVICE, alert_text="Advice"
+            )
+        }
+        coordinator._previously_containing_incidents = {incident.id: incident}
+        outside_partial = CoordinatorData(
+            incidents=[incident],
+            feed_incomplete=True,
+            instance_type=INSTANCE_TYPE_ZONE,
+            location_available=True,
+            current_latitude=-37.1,
+            current_longitude=144.1,
+        )
+        coordinator._fire_containment_events(outside_partial)
+        assert (
+            coordinator._previous_containment_state[incident.id]["alert_level"] == AlertLevel.ADVICE
+        )
+        returned = replace(
+            outside_partial,
+            containing_incidents=[incident],
+            inside_polygon=True,
+            feed_incomplete=False,
+        )
+        with patch.object(coordinator, "_fire_severity_changed_event") as changed:
+            coordinator._fire_containment_events(returned)
+        changed.assert_called_once()
+        assert changed.call_args.kwargs["previous_alert_level"] == AlertLevel.ADVICE
+
+    async def test_partial_outside_then_complete_outside_fires_single_exit(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Partial outside observations must not consume a later confirmed exit."""
+        from dataclasses import replace
+
+        from custom_components.abcemergency.const import ContainmentState
+
+        incident = EmergencyIncident(
+            id="outside-partial",
+            headline="Alert",
+            alert_level=AlertLevel.EMERGENCY,
+            alert_text="Emergency Warning",
+            event_type="Bushfire",
+            event_icon="fire",
+            status="Active",
+            size=None,
+            source="ABC",
+            location=Coordinate(-37.1, 144.1),
+            updated=datetime.now(UTC),
+            distance_km=3,
+            hazard_severity="extreme",
+            official_warning_tier="Emergency Warning",
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        coordinator._first_containment_check = False
+        coordinator._previous_containment_state = {
+            incident.id: ContainmentState(
+                was_containing=True,
+                alert_level=incident.alert_level,
+                alert_text=incident.alert_text,
+            )
+        }
+        coordinator._previously_containing_incidents = {incident.id: incident}
+        partial = CoordinatorData(
+            incidents=[incident],
+            containing_incidents=[],
+            feed_incomplete=True,
+            instance_type=INSTANCE_TYPE_ZONE,
+            location_available=True,
+            current_latitude=-37.1,
+            current_longitude=144.1,
+        )
+        with patch.object(coordinator, "_fire_exited_polygon_event") as exited:
+            coordinator._fire_containment_events(partial)
+            exited.assert_not_called()
+        assert coordinator._previous_containment_state[incident.id]["was_containing"]
+        complete = replace(partial, feed_incomplete=False)
+        with patch.object(coordinator, "_fire_exited_polygon_event") as exited:
+            coordinator._fire_containment_events(complete)
+            exited.assert_called_once()
+        assert coordinator._previous_containment_state[incident.id]["was_containing"] is False
+
+    async def test_partial_feed_preserves_previous_containment_snapshot(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A partial feed does not report the missing state's polygon as exited."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        response = TestIssue122OverlappingStateBoxes._response(
+            "nsw",
+            [TestIssue122OverlappingStateBoxes._emergency("kept-alert", 144.12, -37.10)],
+            [_make_feature("kept-alert", "nsw")],
+        )
+        calls = 0
+
+        async def fake_fetch(state: str) -> dict:
+            nonlocal calls
+            calls += 1
+            if calls > 1 and state == "nsw":
+                raise ABCEmergencyConnectionError("temporary failure")
+            if calls > 1:
+                return TestIssue122OverlappingStateBoxes._response("vic", [], [])
+            return response
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=lat,
+            longitude=lon,
+        )
+        from dataclasses import replace
+
+        from custom_components.abcemergency.const import ContainmentState
+
+        first = await coordinator._async_update_data()
+        incident = first.incidents[0]
+        first = replace(
+            first,
+            containing_incidents=[incident],
+            inside_polygon=True,
+            inside_advice=True,
+        )
+        coordinator._first_containment_check = False
+        coordinator._previous_containment_state = {
+            incident.id: ContainmentState(
+                was_containing=True,
+                alert_level=incident.alert_level,
+                alert_text=incident.alert_text,
+            )
+        }
+        previous = dict(coordinator._previous_containment_state)
+        previous_incidents = dict(coordinator._previously_containing_incidents)
+        data_with_location_missing = replace(first, location_available=False)
+        with patch.object(coordinator, "_fire_exited_polygon_event") as exited:
+            coordinator._fire_containment_events(data_with_location_missing)
+            assert coordinator._previous_containment_state.keys() >= previous.keys()
+
+        with (
+            patch.object(coordinator, "_fire_exited_polygon_event") as exited,
+            patch.object(coordinator, "_fire_inside_polygon_event") as inside,
+        ):
+            coordinator.data = first
+            second = await coordinator._async_update_data()
+            assert second.feed_incomplete
+            assert coordinator._previous_containment_state[incident.id]["was_containing"] is True
+            assert {i.id for i in second.incidents} >= {i.id for i in first.incidents}
+            assert second.highest_alert_level == first.highest_alert_level
+            assert second.highest_official_warning_tier == first.highest_official_warning_tier
+            assert second.highest_hazard_severity == first.highest_hazard_severity
+            assert second.inside_polygon is True
+            assert coordinator._previous_containment_state.keys() >= previous.keys()
+            assert coordinator._previously_containing_incidents.keys() >= previous_incidents.keys()
+            exited.assert_not_called()
+            inside.assert_called()
 
 
 class TestIssue122PartialStateFailure:

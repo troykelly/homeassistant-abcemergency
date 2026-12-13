@@ -22,5 +22,14 @@ class ABCEmergencyAPIError(ABCEmergencyError):
         self.status = status
 
 
+class ABCEmergencyRateLimitError(ABCEmergencyAPIError):
+    """Exception raised when the API rate-limits requests."""
+
+    def __init__(self, message: str, retry_after: str | None = None) -> None:
+        """Store the server's optional Retry-After value."""
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 class ABCEmergencyAuthError(ABCEmergencyError):
     """Exception raised for authentication errors (unexpected - API is public)."""

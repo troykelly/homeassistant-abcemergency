@@ -34,6 +34,7 @@ from custom_components.abcemergency.sensor import (
     _incident_to_dict,
     async_setup_entry,
 )
+from tests.conftest import set_live_markers
 
 if TYPE_CHECKING:
     pass
@@ -41,6 +42,12 @@ if TYPE_CHECKING:
 
 class TestSensorDescriptions:
     """Test sensor entity descriptions."""
+
+    def test_recorder_excludes_incident_payload_lists_only(self) -> None:
+        """Keep bulky attributes live without repeating them in Recorder rows."""
+        assert ABCEmergencySensor._unrecorded_attributes == frozenset(
+            {"incidents", "notification_incident", "warning_age_seconds", "warning_age_text"}
+        )
 
     def test_common_sensor_descriptions_exist(self) -> None:
         """Test that common sensor descriptions are defined."""
@@ -1519,6 +1526,7 @@ class TestEntityIdsAttribute:
             title="",  # Empty title
         )
         desc = next(d for d in COMMON_SENSOR_DESCRIPTIONS if d.key == "bushfires")
+        set_live_markers(mock_coordinator, "ABC Emergency")
 
         sensor = ABCEmergencySensor(mock_coordinator, entry, desc)
 

@@ -35,13 +35,16 @@ jobs:
           python -m pip install --require-hashes -r "$LOCK_FILE"
 
       - name: Run ruff check
-        run: ruff check custom_components/abcemergency tests
+        run: ruff check custom_components/abcemergency tests scripts
 
       - name: Run ruff format check
-        run: ruff format --check custom_components/abcemergency tests
+        run: ruff format --check custom_components/abcemergency tests scripts
 
       - name: Run mypy
         run: mypy --python-version "${{ matrix.python-version }}" custom_components/abcemergency
+
+      - name: Run mypy on developer scripts
+        run: MYPYPATH=. mypy --python-version "${{ matrix.python-version }}" --explicit-package-bases scripts/refresh_benchmark.py
 
       - name: Run tests
         run: pytest tests/ --cov=custom_components.abcemergency --cov-report=xml --cov-fail-under=100

@@ -6162,6 +6162,216 @@ class TestIssue247BoundedStateFetch:
         assert [item["id"] for item in emergencies] == ["ordered-nsw", "ordered-vic"]
         assert complete
 
+    async def test_cancellation_propagates_and_releases_shared_capacity(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Cancellation stops the request and does not hold the shared slot."""
+        import asyncio
+
+        import custom_components.abcemergency.coordinator as coordinator_module
+
+        semaphore = asyncio.Semaphore(1)
+        monkeypatch.setattr(coordinator_module, "_STATE_FETCH_LIMIT", semaphore)
+        started = asyncio.Event()
+
+        async def blocked(state: str) -> dict:
+            started.set()
+            await asyncio.Event().wait()
+            return TestIssue122OverlappingStateBoxes._response(state, [], [])
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=blocked)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        task = asyncio.create_task(coordinator._fetch_states_filtered(["nsw"]))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert semaphore._value == 1
+
+    async def test_global_semaphore_bounds_two_coordinators(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The shared semaphore caps requests across independent coordinators."""
+        import asyncio
+
+        import custom_components.abcemergency.coordinator as coordinator_module
+
+        gate = asyncio.Semaphore(1)
+        monkeypatch.setattr(coordinator_module, "_STATE_FETCH_LIMIT", gate)
+        active = 0
+        peak = 0
+        release = asyncio.Event()
+        entered = asyncio.Event()
+
+        async def fake_fetch(state: str) -> dict:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            entered.set()
+            await release.wait()
+            active -= 1
+            return TestIssue122OverlappingStateBoxes._response(state, [], [])
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        first = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        second = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        one = asyncio.create_task(first._fetch_states_filtered(["nsw"]))
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        two = asyncio.create_task(second._fetch_states_filtered(["vic"]))
+        await asyncio.sleep(0)
+        assert peak == 1
+        release.set()
+        await asyncio.gather(one, two)
+        assert peak == 1
+
+    async def test_state_mode_uses_the_same_shared_fetch_cap(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        empty_api_response: dict,
+    ) -> None:
+        """State-mode refreshes also use the shared request path."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        data = await coordinator._async_update_data()
+        assert data.feed_incomplete is False
+        mock_client.async_get_emergencies_by_state.assert_awaited_once_with("nsw")
+
+    async def test_request_budget_includes_time_waiting_for_shared_capacity(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Queue time counts against the whole refresh budget."""
+        import asyncio
+
+        import custom_components.abcemergency.coordinator as coordinator_module
+
+        monkeypatch.setattr(coordinator_module, "_STATE_FETCH_TIMEOUT", 0.02)
+        gate = asyncio.Semaphore(1)
+        await gate.acquire()
+        monkeypatch.setattr(coordinator_module, "_STATE_FETCH_LIMIT", gate)
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=TestIssue122OverlappingStateBoxes._response("nsw", [], [])
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        with pytest.raises(UpdateFailed, match="exceeded"):
+            await coordinator._fetch_states_filtered(["nsw"])
+        mock_client.async_get_emergencies_by_state.assert_not_awaited()
+
+    async def test_partial_feed_preserves_previous_containment_snapshot(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A partial feed does not report the missing state's polygon as exited."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        response = TestIssue122OverlappingStateBoxes._response(
+            "nsw",
+            [TestIssue122OverlappingStateBoxes._emergency("kept-alert", 144.12, -37.10)],
+            [_make_feature("kept-alert", "nsw")],
+        )
+        calls = 0
+
+        async def fake_fetch(state: str) -> dict:
+            nonlocal calls
+            calls += 1
+            if calls > 1 and state == "nsw":
+                raise ABCEmergencyConnectionError("temporary failure")
+            if calls > 1:
+                return TestIssue122OverlappingStateBoxes._response("vic", [], [])
+            return response
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=lat,
+            longitude=lon,
+        )
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        from custom_components.abcemergency.const import ContainmentState
+
+        first = await coordinator._async_update_data()
+        incident = first.incidents[0]
+        first = replace(
+            first,
+            containing_incidents=[incident],
+            inside_polygon=True,
+            inside_advice=True,
+        )
+        coordinator._first_containment_check = False
+        coordinator._previous_containment_state = {
+            incident.id: ContainmentState(
+                was_containing=True,
+                alert_level=incident.alert_level,
+                alert_text=incident.alert_text,
+            )
+        }
+        previous = dict(coordinator._previous_containment_state)
+
+        with patch.object(coordinator, "_fire_exited_polygon_event") as exited:
+            coordinator.data = first
+            second = await coordinator._async_update_data()
+            assert second.feed_incomplete
+            assert {i.id for i in second.incidents} >= {i.id for i in first.incidents}
+            assert second.highest_alert_level == first.highest_alert_level
+            assert second.inside_polygon is True
+            assert coordinator._previous_containment_state.keys() >= previous.keys()
+            exited.assert_not_called()
+
+
+class TestIssue122PartialStateFailure:
     """Issue #122 review: one failed state must not discard successful state data."""
 
     @staticmethod

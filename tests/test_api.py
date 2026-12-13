@@ -273,15 +273,13 @@ class TestIssue247RateLimit:
         """Clear an expired shared cooldown before the next request."""
         from datetime import UTC, datetime, timedelta
 
-        import custom_components.abcemergency.api as api_module
-
-        api_module._RATE_LIMIT_UNTIL = datetime.now(UTC) - timedelta(seconds=1)
+        api_client._cooldown_until = datetime.now(UTC) - timedelta(seconds=1)
         response = AsyncMock()
         response.raise_for_status = MagicMock()
         response.json = AsyncMock(return_value={})
         mock_session.get = MagicMock(return_value=AsyncContextManager(response))
         assert await api_client._async_request("probe") == {}
-        assert api_module._RATE_LIMIT_UNTIL is None
+        assert api_client._cooldown_until < datetime.now(UTC)
 
     async def test_429_preserves_header_and_blocks_followup_requests(
         self, api_client: ABCEmergencyClient, mock_session: MagicMock
@@ -298,9 +296,6 @@ class TestIssue247RateLimit:
             )
         )
         mock_session.get = MagicMock(return_value=AsyncContextManager(mock_response))
-        import custom_components.abcemergency.api as api_module
-
-        api_module._RATE_LIMIT_UNTIL = None
         with pytest.raises(ABCEmergencyRateLimitError) as caught:
             await api_client.async_get_emergencies_by_state("nsw")
         assert caught.value.retry_after == "30"

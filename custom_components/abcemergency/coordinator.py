@@ -90,17 +90,7 @@ _LOGGER = logging.getLogger(__name__)
 
 # Bound the aggregate load when multiple entries refresh at the same time.
 _STATE_FETCH_TIMEOUT = 45
-_STATE_FETCH_LIMIT: asyncio.Semaphore | None = None
-_STATE_FETCH_LIMIT_LOCK = asyncio.Lock()
-
-
-async def _state_fetch_semaphore() -> asyncio.Semaphore:
-    """Return the shared state-request semaphore for the active event loop."""
-    global _STATE_FETCH_LIMIT
-    async with _STATE_FETCH_LIMIT_LOCK:
-        if _STATE_FETCH_LIMIT is None:
-            _STATE_FETCH_LIMIT = asyncio.Semaphore(4)
-        return _STATE_FETCH_LIMIT
+_STATE_FETCH_LIMIT = asyncio.Semaphore(4)
 
 
 # Priority order for alert levels (highest to lowest)
@@ -508,6 +498,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             data,
             last_successful_feed_check=self._last_successful_feed_check,
         )
+        if data.feed_incomplete and self.data is not None:
+            data = self._preserve_incomplete_snapshot(self.data, data)
+            data = self._preserve_previous_aggregates(self.data, data)
+            self._last_feed_incomplete = True
+        elif not data.feed_incomplete:
+            self._last_successful_feed_check = datetime.now(UTC)
+            data = replace(data, last_successful_feed_check=self._last_successful_feed_check)
 
         # Detect new incidents and fire events
         await self._handle_new_incident_detection(data)
@@ -516,6 +513,93 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._fire_containment_events(data)
 
         return data
+
+    @staticmethod
+    def _preserve_incomplete_snapshot(
+        previous: CoordinatorData, current: CoordinatorData
+    ) -> CoordinatorData:
+        """Retain prior alerts and containment when coverage is incomplete."""
+        current_ids = {incident.id for incident in current.incidents}
+        incidents = [*current.incidents]
+        incidents.extend(
+            incident for incident in previous.incidents if incident.id not in current_ids
+        )
+        current_contained = {incident.id for incident in current.containing_incidents}
+        containing = [*current.containing_incidents]
+        containing.extend(
+            incident
+            for incident in previous.containing_incidents
+            if incident.id not in current_contained
+        )
+        return replace(
+            current,
+            incidents=incidents,
+            total_count=max(current.total_count, previous.total_count),
+            containing_incidents=containing,
+            highest_alert_level=(
+                current.highest_alert_level
+                if current.highest_alert_level
+                else previous.highest_alert_level
+            ),
+            highest_official_warning_tier=(
+                current.highest_official_warning_tier
+                if current.highest_official_warning_tier
+                else previous.highest_official_warning_tier
+            ),
+            highest_hazard_severity=(
+                current.highest_hazard_severity
+                if current.highest_hazard_severity
+                else previous.highest_hazard_severity
+            ),
+            incidents_by_type={**previous.incidents_by_type, **current.incidents_by_type},
+            inside_polygon=current.inside_polygon or previous.inside_polygon,
+            inside_emergency_warning=(
+                current.inside_emergency_warning or previous.inside_emergency_warning
+            ),
+            inside_watch_and_act=(current.inside_watch_and_act or previous.inside_watch_and_act),
+            inside_advice=current.inside_advice or previous.inside_advice,
+            highest_containing_alert_level=(
+                current.highest_containing_alert_level or previous.highest_containing_alert_level
+            ),
+            highest_containing_official_warning_tier=(
+                current.highest_containing_official_warning_tier
+                or previous.highest_containing_official_warning_tier
+            ),
+        )
+
+    @staticmethod
+    def _preserve_previous_aggregates(
+        previous: CoordinatorData, current: CoordinatorData
+    ) -> CoordinatorData:
+        """Keep totals and proximity winners from potentially missing states."""
+        incidents_by_type = dict(previous.incidents_by_type)
+        for incident_type, count in current.incidents_by_type.items():
+            incidents_by_type[incident_type] = max(incidents_by_type.get(incident_type, 0), count)
+        return replace(
+            current,
+            total_count=max(previous.total_count, current.total_count),
+            nearby_count=(
+                max(previous.nearby_count, current.nearby_count)
+                if previous.nearby_count is not None and current.nearby_count is not None
+                else previous.nearby_count or current.nearby_count
+            ),
+            nearest_distance_km=min(
+                (
+                    value
+                    for value in (previous.nearest_distance_km, current.nearest_distance_km)
+                    if value is not None
+                ),
+                default=None,
+            ),
+            nearest_incident=current.nearest_incident or previous.nearest_incident,
+            highest_alert_level=current.highest_alert_level or previous.highest_alert_level,
+            highest_official_warning_tier=(
+                current.highest_official_warning_tier or previous.highest_official_warning_tier
+            ),
+            highest_hazard_severity=current.highest_hazard_severity
+            or previous.highest_hazard_severity,
+            incidents_by_type=incidents_by_type,
+        )
 
     async def _handle_new_incident_detection(self, data: CoordinatorData) -> None:
         """Detect new incidents and fire events for them.
@@ -548,27 +632,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if not self._state:
             raise UpdateFailed("No state configured")
 
-        try:
-            _LOGGER.debug("Fetching emergency data for state: %s", self._state)
-            response = await self._client.async_get_emergencies_by_state(self._state)
-        except ABCEmergencyConnectionError as err:
-            raise UpdateFailed(f"Connection error: {err}") from err
-        except ABCEmergencyAPIError as err:
-            raise UpdateFailed(f"API error: {err}") from err
-
-        self._last_feed_incomplete = False
-        # Filter emergencies to only include those from the configured state
-        # The ABC API returns incidents from neighboring states (Issue #117)
-        filtered_emergencies = self._filter_emergencies_by_state(
-            response["emergencies"],
-            response.get("features", []),
-            self._state,
+        filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(
+            [self._state]
         )
-
-        data = self._process_state_emergencies(
-            filtered_emergencies,
-            response.get("features", []),
-        )
+        data = self._process_state_emergencies(filtered_emergencies, features)
+        if not feed_complete:
+            data = replace(data, feed_incomplete=True)
         data = replace(
             data,
             feed_incomplete=data.feed_incomplete or self._last_feed_incomplete,
@@ -599,17 +668,23 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             state: str,
         ) -> tuple[str, EmergencySearchResponse | None, Exception | None]:
             try:
-                semaphore = await _state_fetch_semaphore()
-                async with semaphore:
-                    response = await asyncio.wait_for(
-                        self._client.async_get_emergencies_by_state(state),
-                        timeout=_STATE_FETCH_TIMEOUT,
-                    )
+                async with asyncio.timeout(_STATE_FETCH_TIMEOUT):
+                    async with _STATE_FETCH_LIMIT:
+                        response = await self._client.async_get_emergencies_by_state(state)
                 return state, response, None
             except (ABCEmergencyConnectionError, ABCEmergencyAPIError, TimeoutError) as err:
                 return state, None, err
 
-        results = await asyncio.gather(*(fetch(state) for state in states))
+        try:
+            results = await asyncio.wait_for(
+                asyncio.gather(*(fetch(state) for state in states)),
+                timeout=_STATE_FETCH_TIMEOUT,
+            )
+        except TimeoutError as timeout_err:
+            self._last_feed_incomplete = True
+            raise UpdateFailed(
+                f"State refresh exceeded {_STATE_FETCH_TIMEOUT} seconds"
+            ) from timeout_err
         for state, response, err in results:
             if err is not None:
                 _LOGGER.warning("Failed to fetch emergencies for state %s: %s", state, err)

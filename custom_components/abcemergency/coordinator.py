@@ -100,6 +100,17 @@ _LOGGER = logging.getLogger(__name__)
 # Bound the aggregate load when multiple entries refresh at the same time.
 _STATE_FETCH_TIMEOUT = 45
 _STATE_FETCH_LIMIT = asyncio.Semaphore(4)
+_STATE_FETCH_LIMIT_LOOP: asyncio.AbstractEventLoop | None = None
+
+
+def _state_fetch_limit() -> asyncio.Semaphore:
+    """Return a semaphore attached to the current event loop."""
+    global _STATE_FETCH_LIMIT, _STATE_FETCH_LIMIT_LOOP
+    loop = asyncio.get_running_loop()
+    if _STATE_FETCH_LIMIT_LOOP is not loop:
+        _STATE_FETCH_LIMIT = asyncio.Semaphore(4)
+        _STATE_FETCH_LIMIT_LOOP = loop
+    return _STATE_FETCH_LIMIT
 
 
 # Priority order for alert levels (highest to lowest)
@@ -1106,7 +1117,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         ) -> tuple[str, EmergencySearchResponse | None, Exception | None]:
             try:
                 async with asyncio.timeout(_STATE_FETCH_TIMEOUT):
-                    async with _STATE_FETCH_LIMIT:
+                    async with _state_fetch_limit():
                         response = await _async_fetch_state(self.hass, self._client, state)
                 return state, response, None
             except (ABCEmergencyConnectionError, ABCEmergencyAPIError, TimeoutError) as err:

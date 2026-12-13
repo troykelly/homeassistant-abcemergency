@@ -7152,6 +7152,9 @@ class TestIssue247BoundedStateFetch:
 
         gate = asyncio.Semaphore(1)
         monkeypatch.setattr(coordinator_module, "_STATE_FETCH_LIMIT", gate)
+        monkeypatch.setattr(
+            coordinator_module, "_STATE_FETCH_LIMIT_LOOP", asyncio.get_running_loop()
+        )
         active = 0
         peak = 0
         release = asyncio.Event()
@@ -7420,6 +7423,9 @@ class TestIssue247BoundedStateFetch:
         gate = asyncio.Semaphore(1)
         await gate.acquire()
         monkeypatch.setattr(coordinator_module, "_STATE_FETCH_LIMIT", gate)
+        monkeypatch.setattr(
+            coordinator_module, "_STATE_FETCH_LIMIT_LOOP", asyncio.get_running_loop()
+        )
         mock_client.async_get_emergencies_by_state = AsyncMock(
             return_value=TestIssue122OverlappingStateBoxes._response("nsw", [], [])
         )

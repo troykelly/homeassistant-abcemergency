@@ -7,6 +7,7 @@ permanent entry removal (not on reload).
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -137,6 +138,28 @@ async def test_setup_restores_stored_history_and_announces_only_new(
     assert fired == ["AUREMER-B"]
 
 
+async def test_empty_first_refresh_persists_then_restart_announces_new_incident(
+    hass: HomeAssistant,
+    hass_storage: dict[str, object],
+) -> None:
+    """Persist empty history so a later restart can announce its first incident."""
+    entry = _state_entry()
+    entry.add_to_hass(hass)
+    fired = _record_new_incidents(hass)
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        client = client_class.return_value
+        client.async_get_emergencies_by_state = AsyncMock(return_value=_response())
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        key = f"{STORAGE_KEY_PREFIX}_{ENTRY_ID}"
+        assert key in hass_storage
+        await hass.config_entries.async_unload(entry.entry_id)
+        client.async_get_emergencies_by_state = AsyncMock(return_value=_response("AUREMER-A"))
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert fired == ["AUREMER-A"]
+
+
 async def test_fresh_install_setup_announces_nothing(
     hass: HomeAssistant,
     hass_storage: dict[str, object],
@@ -238,7 +261,26 @@ async def test_permanent_removal_clears_entry_storage_but_reload_keeps_it(
 
     assert key in hass_storage
 
-    await hass.config_entries.async_remove(entry.entry_id)
-    await hass.async_block_till_done()
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        client = client_class.return_value
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def pending_refresh(_: str) -> dict[str, object]:
+            started.set()
+            await release.wait()
+            return _response("AUREMER-late")
+
+        client.async_get_emergencies_by_state = AsyncMock(return_value=_response())
+        await hass.config_entries.async_setup(entry.entry_id)
+        coordinator = hass.data[DOMAIN][ENTRY_ID]
+        client.async_get_emergencies_by_state = AsyncMock(side_effect=pending_refresh)
+        update_task = hass.async_create_task(coordinator._async_update_data())
+        await started.wait()
+        await hass.config_entries.async_remove(entry.entry_id)
+        release.set()
+        await update_task
+        assert key not in hass_storage
+        await hass.async_block_till_done()
 
     assert key not in hass_storage

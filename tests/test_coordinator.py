@@ -6108,7 +6108,60 @@ class TestIssue122OverlappingStateBoxes:
         assert ids == ["AUREMER-nsw-122p", "AUREMER-vic-122p"]
 
 
-class TestIssue122PartialStateFailure:
+class TestIssue247BoundedStateFetch:
+    """State requests overlap, retain request order, and have a finite budget."""
+
+    async def test_fetches_states_concurrently_and_merges_in_state_order(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A slow earlier state does not serialize later requests or reorder results."""
+        import asyncio
+
+        lat, lon = -37.10359805304484, 144.11629199981692
+        first_started = asyncio.Event()
+        second_started = asyncio.Event()
+        release_first = asyncio.Event()
+        responses = {
+            "nsw": TestIssue122OverlappingStateBoxes._response(
+                "nsw",
+                [TestIssue122OverlappingStateBoxes._emergency("ordered-nsw", 144.12, -37.10)],
+                [_make_feature("ordered-nsw", "nsw")],
+            ),
+            "vic": TestIssue122OverlappingStateBoxes._response(
+                "vic",
+                [TestIssue122OverlappingStateBoxes._emergency("ordered-vic", 144.13, -37.11)],
+                [_make_feature("ordered-vic", "vic")],
+            ),
+        }
+
+        async def fake_fetch(state: str) -> dict:
+            if state == "nsw":
+                first_started.set()
+                await release_first.wait()
+            else:
+                await first_started.wait()
+                second_started.set()
+            return responses[state]
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fake_fetch)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=lat,
+            longitude=lon,
+        )
+        task = asyncio.create_task(coordinator._fetch_states_filtered(["nsw", "vic"]))
+        await asyncio.wait_for(second_started.wait(), timeout=1)
+        release_first.set()
+        emergencies, _, complete = await task
+        assert [item["id"] for item in emergencies] == ["ordered-nsw", "ordered-vic"]
+        assert complete
+
     """Issue #122 review: one failed state must not discard successful state data."""
 
     @staticmethod

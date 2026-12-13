@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, cast
 from urllib.parse import urlencode
 
 from aiohttp import ClientError, ClientResponseError, ClientTimeout
+from homeassistant.util import dt as dt_util
 
 from .const import (
     API_BASE_URL,
@@ -23,6 +26,7 @@ from .const import (
 from .exceptions import (
     ABCEmergencyAPIError,
     ABCEmergencyConnectionError,
+    ABCEmergencyRateLimitError,
 )
 
 if TYPE_CHECKING:
@@ -32,6 +36,7 @@ _LOGGER = logging.getLogger(__name__)
 
 # Default timeout for API requests (30 seconds)
 DEFAULT_TIMEOUT = 30
+_RATE_LIMIT_UNTIL: datetime | None = None
 
 
 class ABCEmergencyClient:
@@ -56,6 +61,7 @@ class ABCEmergencyClient:
         """
         self._session = session
         self._base_url = base_url.rstrip("/")
+        self._cooldown_until: datetime | None = None
 
     async def _async_request(
         self,
@@ -75,6 +81,17 @@ class ABCEmergencyClient:
             ABCEmergencyConnectionError: If a connection error occurs.
             ABCEmergencyAPIError: If the API returns an error or invalid response.
         """
+        global _RATE_LIMIT_UNTIL
+        now = dt_util.utcnow()
+        if _RATE_LIMIT_UNTIL is not None and now >= _RATE_LIMIT_UNTIL:
+            _RATE_LIMIT_UNTIL = None
+        deadlines = [deadline for deadline in (self._cooldown_until, _RATE_LIMIT_UNTIL) if deadline]
+        cooldown_until = max(deadlines, default=None)
+        if cooldown_until is not None and cooldown_until > now:
+            raise ABCEmergencyRateLimitError(
+                "ABC Emergency rate-limit cooldown is active",
+                str(max(1, int((cooldown_until - now).total_seconds()))),
+            )
         url = f"{self._base_url}/{endpoint}"
         if params:
             url = f"{url}?{urlencode(params, safe='[]')}"
@@ -105,6 +122,21 @@ class ABCEmergencyClient:
 
         except ClientResponseError as err:
             _LOGGER.error("HTTP error from ABC Emergency API: %s %s", err.status, err.message)
+            if err.status == 429:
+                retry_after = err.headers.get("Retry-After") if err.headers else None
+                delay = self._retry_after_delay(retry_after, dt_util.utcnow())
+                self._cooldown_until = dt_util.utcnow() + timedelta(seconds=delay)
+                _RATE_LIMIT_UNTIL = max(
+                    (
+                        deadline
+                        for deadline in (_RATE_LIMIT_UNTIL, self._cooldown_until)
+                        if deadline
+                    ),
+                    default=self._cooldown_until,
+                )
+                raise ABCEmergencyRateLimitError(
+                    "ABC Emergency rate limit reached", retry_after
+                ) from err
             raise ABCEmergencyAPIError(f"HTTP error {err.status}: {err.message}") from err
 
         except ClientError as err:
@@ -118,6 +150,23 @@ class ABCEmergencyClient:
             raise ABCEmergencyAPIError(
                 f"Invalid JSON response from ABC Emergency API: {err}"
             ) from err
+
+    @staticmethod
+    def _retry_after_delay(value: str | None, now: datetime) -> int:
+        """Parse Retry-After seconds or HTTP date; default to five minutes."""
+        fallback = 300
+        if value is None:
+            return fallback
+        try:
+            return max(1, min(int(value), 86_400))
+        except ValueError:
+            try:
+                retry_at = parsedate_to_datetime(value)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=UTC)
+                return max(1, min(int((retry_at - now).total_seconds()), 86_400))
+            except (TypeError, ValueError, OverflowError):
+                return fallback
 
     async def async_get_emergencies_by_state(
         self,

@@ -12,6 +12,7 @@ The coordinator supports three instance types:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -51,6 +52,7 @@ from .const import (
     AlertLevelInfo,
     ContainmentState,
     Emergency,
+    EmergencySearchResponse,
     Feature,
     FeatureAlertTypeLiteral,
     Geometry,
@@ -85,6 +87,21 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
+
+# Bound the aggregate load when multiple entries refresh at the same time.
+_STATE_FETCH_TIMEOUT = 45
+_STATE_FETCH_LIMIT: asyncio.Semaphore | None = None
+_STATE_FETCH_LIMIT_LOCK = asyncio.Lock()
+
+
+async def _state_fetch_semaphore() -> asyncio.Semaphore:
+    """Return the shared state-request semaphore for the active event loop."""
+    global _STATE_FETCH_LIMIT
+    async with _STATE_FETCH_LIMIT_LOCK:
+        if _STATE_FETCH_LIMIT is None:
+            _STATE_FETCH_LIMIT = asyncio.Semaphore(4)
+        return _STATE_FETCH_LIMIT
+
 
 # Priority order for alert levels (highest to lowest)
 ALERT_LEVEL_PRIORITY: dict[str, int] = {
@@ -562,9 +579,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     async def _fetch_states_filtered(
         self, states: list[str]
     ) -> tuple[list[Emergency], list[Feature], bool]:
-        """Fetch each state, keep only its own incidents, and dedupe by ID (Issue #122).
+        """Fetch states concurrently with a shared cap and finite time budget.
 
-        A failed state is logged and skipped while other states still succeed, so
+        Results merge in request order, not completion order. A failed state is
+        logged and skipped while other states still succeed, so
         successful incidents are kept (issue #122 review). UpdateFailed is raised
         only when every requested state fails.
 
@@ -576,20 +594,33 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         features_all: list[Feature] = []
         seen_ids: set[str] = set()
         failures: list[tuple[str, Exception]] = []
-        for state in states:
+
+        async def fetch(
+            state: str,
+        ) -> tuple[str, EmergencySearchResponse | None, Exception | None]:
             try:
-                response = await self._client.async_get_emergencies_by_state(state)
-            except (ABCEmergencyConnectionError, ABCEmergencyAPIError) as err:
+                semaphore = await _state_fetch_semaphore()
+                async with semaphore:
+                    response = await asyncio.wait_for(
+                        self._client.async_get_emergencies_by_state(state),
+                        timeout=_STATE_FETCH_TIMEOUT,
+                    )
+                return state, response, None
+            except (ABCEmergencyConnectionError, ABCEmergencyAPIError, TimeoutError) as err:
+                return state, None, err
+
+        results = await asyncio.gather(*(fetch(state) for state in states))
+        for state, response, err in results:
+            if err is not None:
                 _LOGGER.warning("Failed to fetch emergencies for state %s: %s", state, err)
                 failures.append((state, err))
                 continue
-
+            assert response is not None
             # Filter to incidents tagged with this state (Issue #117)
             features = response.get("features", [])
             features_all.extend(features)
-            for emergency in self._filter_emergencies_by_state(
-                response["emergencies"], features, state
-            ):
+            emergencies = response["emergencies"]
+            for emergency in self._filter_emergencies_by_state(emergencies, features, state):
                 emergency_id = emergency.get("id", "")
                 if emergency_id and emergency_id in seen_ids:
                     continue

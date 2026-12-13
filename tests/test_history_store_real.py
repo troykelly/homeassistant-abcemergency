@@ -545,7 +545,9 @@ async def test_history_store_does_not_swallow_non_migration_write_error(
         await store.async_load()
 
 
-@pytest.mark.parametrize("stored", [["invalid"], {"version": 2, "data": None}])
+@pytest.mark.parametrize(
+    "stored", [["invalid"], {"version": 2, "data": None}, {"data": {"bad": 2}}]
+)
 async def test_history_store_rejects_non_object_readback(
     hass: HomeAssistant, stored: object
 ) -> None:

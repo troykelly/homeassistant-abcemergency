@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **Diagnostics report leftover map markers** - The diagnostics download now counts this entry's `geo_location` registry rows in `marker_registry`, without names or IDs. It is read-only and removes nothing. See [Troubleshooting](docs/troubleshooting.md#marker-registry-counts) (#124)
+
 - **History no longer keeps bulky live attributes** - Recorder stops storing marker `geojson` and warning ages, sensor incident lists and notification payloads, and binary sensor incident lists. Live attributes and existing history do not change. History queries for these attributes return nothing for new rows. See [Recorder history](docs/recorder-history.md) (#251)
 
 - **Minimum Home Assistant Core raised to 2024.12.0** - The previously declared 2024.1.0 could not load the config flow (`ConfigFlowResult` arrived in 2024.4.0) and the options flow relies on `OptionsFlow.config_entry`, which Core provides only from 2024.12.0. HACS metadata, README and docs now declare 2024.12.0, and CI installs the release zip on that Core and on the current pinned Core (#133)

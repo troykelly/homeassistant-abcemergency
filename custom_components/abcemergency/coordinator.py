@@ -26,6 +26,7 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
 )
 from homeassistant.util.file import WriteError
+from homeassistant.util.json import load_json
 
 from .api import ABCEmergencyClient
 from .const import (
@@ -153,6 +154,23 @@ _EMPTY_FEATURE_METADATA = _FeatureMetadata(
 class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
     """Incident history store with safe migration and confirmed saves."""
 
+    def __init__(self, hass: HomeAssistant, version: int, key: str) -> None:
+        """Initialize the store and track failed migration writes."""
+        super().__init__(hass, version, key)
+        self.migration_pending = False
+        self.migration_failed = False
+        self.migrated_data: dict[str, dict[str, str] | list[str]] | None = None
+
+    async def async_load(self) -> dict[str, dict[str, str] | list[str]] | None:
+        """Load history and retain converted data when its migration save fails."""
+        try:
+            return await super().async_load()
+        except WriteError:
+            if not self.migration_failed or self.migrated_data is None:
+                raise
+            self._data = None
+            return self.migrated_data
+
     async def _async_migrate_func(  # type: ignore[override]
         self,
         old_major_version: int,
@@ -166,7 +184,9 @@ class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
                 isinstance(incident_id, str) and incident_id for incident_id in seen_ids
             ):
                 now = datetime.now(UTC).isoformat()
-                return {"seen_incidents": dict.fromkeys(seen_ids, now)}
+                self.migration_pending = True
+                self.migrated_data = {"seen_incidents": dict.fromkeys(seen_ids, now)}
+                return self.migrated_data
         if old_major_version == STORAGE_VERSION:
             return old_data
         raise HomeAssistantError(
@@ -181,18 +201,36 @@ class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
         """
         # A stopping Core defers the write, so there is nothing to read yet.
         deferred = self.hass.state is CoreState.stopping
+        migration_write = self.migration_pending
+        self.migration_failed = False
         await super().async_save(data)
         if deferred:
             return
-        reader: Store[dict[str, dict[str, str] | list[str]]] = Store(
-            self.hass, self.version, self.key
-        )
         try:
-            stored = await reader.async_load()
+            stored = await self._async_read_saved_data()
         except HomeAssistantError as err:
+            self.migration_failed = migration_write
             raise WriteError(f"Cannot read back {self.key}") from err
         if stored != data:
+            self.migration_failed = migration_write
             raise WriteError(f"{self.key} was not written")
+        if migration_write:
+            self.migration_pending = False
+            self.migration_failed = False
+            self.migrated_data = None
+
+    async def _async_read_saved_data(self) -> dict[str, dict[str, str] | list[str]] | None:
+        """Read the written file without applying Store version migration."""
+        try:
+            stored = await self.hass.async_add_executor_job(load_json, self.path)
+        except HomeAssistantError:
+            raise
+        if not isinstance(stored, dict):
+            raise HomeAssistantError(f"Invalid incident history storage in {self.key}")
+        data = stored.get("data")
+        if isinstance(data, dict):
+            return data
+        return None
 
 
 class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
@@ -450,6 +488,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._seen_incidents = dict(data["seen_incidents"])
             self._persisted_seen_incidents = dict(self._seen_incidents)
             self._has_persisted_seen_incidents = True
+            if isinstance(self._store, _HistoryStore) and self._store.migration_pending:
+                self._has_persisted_seen_incidents = False
             if self._cleanup_old_incidents():
                 await self._save_seen_incidents()
             self._first_refresh = False

@@ -22,6 +22,7 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.core import CoreState, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util.file import WriteError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency import async_remove_entry
@@ -492,6 +493,66 @@ async def test_real_store_migrates_v1_incident_list_through_setup_and_restart(
     assert fired == ["C", "D"]
     assert _stored_ids(history_path) == {"A", "B", "C", "D"}
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_v1_migration_write_failures_preserve_history_and_retry(
+    hass: HomeAssistant, history_path: Path, replace: _Replace
+) -> None:
+    """Failed v1 writes keep setup available and retry until history lands."""
+    history_path.parent.mkdir(parents=True)
+    original = {
+        "version": 1,
+        "minor_version": 1,
+        "key": KEY,
+        "data": {"seen_ids": ["A", "B"]},
+    }
+    history_path.write_text(json.dumps(original))
+    replace.failures = 2
+    fired = _record_new_incidents(hass)
+    entry = _entry(hass)
+
+    with patch(CLIENT) as client_class:
+        client_class.return_value = _client("A", "B", "C")
+        async with asyncio.timeout(5):
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+
+    assert fired == ["C"]
+    assert json.loads(history_path.read_text()) == original
+    coordinator = hass.data[DOMAIN][ENTRY_ID]
+    assert coordinator._seen_incident_ids == {"A", "B", "C"}
+    assert coordinator._has_persisted_seen_incidents is False
+    assert replace.attempts == 2
+
+    await coordinator._async_update_data()
+
+    assert replace.attempts == 3
+    assert coordinator._has_persisted_seen_incidents is True
+    assert _stored_ids(history_path) == {"A", "B", "C"}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_history_store_does_not_swallow_non_migration_write_error(
+    hass: HomeAssistant,
+) -> None:
+    """A Store write error outside a failed v1 migration remains visible."""
+    store = _HistoryStore(hass, 2, KEY)
+
+    with (
+        patch("homeassistant.helpers.storage.Store.async_load", side_effect=WriteError("write")),
+        pytest.raises(WriteError),
+    ):
+        await store.async_load()
+
+
+async def test_history_store_rejects_non_object_readback(hass: HomeAssistant) -> None:
+    """A saved JSON array cannot be treated as incident history."""
+    store = _HistoryStore(hass, 2, KEY)
+    with (
+        patch.object(hass, "async_add_executor_job", AsyncMock(return_value=[])),
+        pytest.raises(HomeAssistantError, match="Invalid incident history storage"),
+    ):
+        await store._async_read_saved_data()
 
 
 @pytest.mark.parametrize(

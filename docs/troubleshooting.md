@@ -365,6 +365,24 @@ This file contains only status information:
 
 It does not contain coordinates, zone or person names, person entity IDs, incident IDs, headlines, or raw upstream data.
 
+### Marker registry counts
+
+`marker_registry` counts the `geo_location` registry rows that belong to this entry. It is read-only and removes nothing.
+
+| Key | Meaning |
+|-----|---------|
+| `total` | All marker rows for this entry |
+| `current` | The row matches an incident in the entry's current results |
+| `customised` | You changed the row, for example its name, entity ID, area or visibility |
+| `assistant_settings_only` | The only stored option is an assistant exposure flag, which Home Assistant can also set itself |
+| `not_restored` | The entity is still loaded, or has no restored state. An incident that left the results stays here until Home Assistant restarts |
+| `unrecognised` | The unique ID does not match a format that this entry uses |
+| `unmatched_restored` | An unchanged, restored row with no matching incident |
+
+Only `total` appears when the entry is not loaded, the last refresh failed, the feed was incomplete, or a person's location is unknown.
+
+`unmatched_restored` does not mean that an incident has ended. The incident can be outside your radius, or ABC can omit it from a response. Check official emergency sources.
+
 **Include this when reporting issues.**
 
 ---

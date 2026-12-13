@@ -40,6 +40,8 @@ from custom_components.abcemergency.exceptions import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
     from homeassistant.core import HomeAssistant
 
 
@@ -61,6 +63,34 @@ def mock_api_client() -> AsyncMock:
         yield mock
 
 
+@pytest.fixture
+async def stub_setup(hass: HomeAssistant) -> AsyncGenerator[AsyncMock]:
+    """Replace integration setup for tests that cover only the flow.
+
+    A successful reconfigure schedules a reload. Settle it here, while the
+    stub is still in place.
+    """
+    with patch(
+        "custom_components.abcemergency.async_setup_entry",
+        return_value=True,
+    ) as setup:
+        yield setup
+        await hass.async_block_till_done()
+
+
+@pytest.fixture(autouse=True)
+async def no_real_requests(hass: HomeAssistant) -> AsyncGenerator[None]:
+    """Fail any test that reaches the real API, including during a reload."""
+    with patch(
+        "custom_components.abcemergency.api.ABCEmergencyClient._async_request",
+        side_effect=ABCEmergencyConnectionError("tests must not call the real API"),
+    ) as real_request:
+        yield
+        await hass.async_block_till_done()
+    real_request.assert_not_called()
+
+
+@pytest.mark.usefixtures("stub_setup")
 class TestReconfigureState:
     """Reconfigure flow for a state instance."""
 
@@ -68,6 +98,7 @@ class TestReconfigureState:
         self,
         hass: HomeAssistant,
         mock_api_client: AsyncMock,
+        stub_setup: AsyncMock,
     ) -> None:
         """The reconfigure form opens with the existing target preselected."""
         entry = MockConfigEntry(
@@ -102,6 +133,9 @@ class TestReconfigureState:
         assert updated.entry_id == original_entry_id, "entry_id (entity identity) must be preserved"
         assert updated.data[CONF_STATE] == "vic"
         assert updated.unique_id == "abc_emergency_state_vic"
+
+        await hass.async_block_till_done()
+        stub_setup.assert_awaited_once()
 
     async def test_duplicate_target_does_not_change_entry(
         self,
@@ -261,6 +295,7 @@ class TestReconfigureState:
         assert unchanged.data[CONF_STATE] == "nsw"
 
 
+@pytest.mark.usefixtures("stub_setup")
 class TestReconfigureZone:
     """Reconfigure flow for a zone (property) instance."""
 
@@ -481,6 +516,7 @@ class TestReconfigureZone:
         assert unchanged.data[CONF_ZONE_NAME] == "Home"
 
 
+@pytest.mark.usefixtures("stub_setup")
 class TestReconfigurePerson:
     """Reconfigure flow for a person instance."""
 

@@ -43,6 +43,10 @@ if TYPE_CHECKING:
 class TestBinarySensorDescriptions:
     """Test binary sensor entity descriptions."""
 
+    def test_recorder_excludes_incident_lists_but_keeps_containing_entity_ids(self) -> None:
+        """Keep the map links in Recorder and omit detailed live incident payloads."""
+        assert ABCEmergencyBinarySensor._unrecorded_attributes == frozenset({"incidents"})
+
     def test_binary_sensor_descriptions_exist(self) -> None:
         """Test that binary sensor descriptions are defined."""
         assert len(BINARY_SENSOR_DESCRIPTIONS) == 4

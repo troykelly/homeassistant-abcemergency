@@ -80,7 +80,11 @@ def test_state_writes_and_recorder_rows_are_observed(report: BenchmarkResult) ->
     assert 0 < unchanged["state_changes"] < unchanged["state_writes"]
     assert unchanged["state_value_changes"] < unchanged["state_changes"]
     assert unchanged["recorded_state_rows"] == unchanged["state_changes"]
-    assert 0 < unchanged["recorded_attribute_bytes"] <= unchanged["published_attribute_bytes"]
+    # Only unrecorded attributes (warning ages) differ between unchanged polls, so
+    # Recorder reuses every stored attribute row (#251).
+    assert unchanged["recorded_attribute_rows"] == unchanged["recorded_attribute_bytes"] == 0
+    for phase in (initial, case["counts"]["changed"]):
+        assert 0 < phase["recorded_attribute_bytes"] <= phase["published_attribute_bytes"]
     assert report["recorder_measurement"] == "local_sqlite_recorder"
 
 

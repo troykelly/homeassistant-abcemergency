@@ -197,6 +197,8 @@ class CoordinatorData:
     last_successful_feed_check: datetime | None = None
     alert_unclassified: bool = False
     feed_incomplete: bool = False
+    _sensor_projection: object | None = field(default=None, init=False, repr=False, compare=False)
+    _binary_projection: object | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def feed_complete(self) -> bool:

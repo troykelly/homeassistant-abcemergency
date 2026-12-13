@@ -27,6 +27,7 @@ from custom_components.abcemergency.sensor import (
     LOCATION_SENSOR_DESCRIPTIONS,
     ABCEmergencySensor,
     _get_incidents_list_attrs,
+    _get_incidents_list_by_alert_level_attrs,
     _get_incidents_list_by_type_attrs,
     _get_nearest_incident_attrs,
     _incident_to_dict,
@@ -333,6 +334,46 @@ class TestGetIncidentsListByTypeAttrs:
         """Test state mode has null containing_count for type filter."""
         result = _get_incidents_list_by_type_attrs(mock_coordinator_data_state, "Bushfire")
         assert result["containing_count"] is None
+
+
+class TestPerSnapshotIncidentProjection:
+    """Test per-snapshot grouping and common incident serialization."""
+
+    def test_type_and_level_attributes_reuse_projection(
+        self, mock_coordinator_data: CoordinatorData
+    ) -> None:
+        """Repeated group reads scan and convert each incident only once."""
+        from unittest.mock import patch
+
+        with (
+            patch(
+                "custom_components.abcemergency.sensor._incident_to_dict", wraps=_incident_to_dict
+            ) as convert,
+        ):
+            for _ in range(2):
+                _get_incidents_list_by_type_attrs(mock_coordinator_data, "Bushfire")
+                _get_incidents_list_by_type_attrs(mock_coordinator_data, "Flood")
+                _get_incidents_list_by_alert_level_attrs(mock_coordinator_data, AlertLevel.ADVICE)
+                _get_incidents_list_attrs(mock_coordinator_data)
+
+        assert convert.call_count == len(mock_coordinator_data.incidents)
+
+    def test_projection_is_snapshot_local_and_attributes_are_isolated(
+        self, mock_coordinator_data: CoordinatorData
+    ) -> None:
+        """A copied snapshot reprojects and callers cannot mutate cached fields."""
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        first = _get_incidents_list_attrs(mock_coordinator_data)["incidents"]
+        first[0]["headline"] = "caller mutation"
+        copied = replace(mock_coordinator_data)
+        with patch(
+            "custom_components.abcemergency.sensor._incident_to_dict", wraps=_incident_to_dict
+        ) as convert:
+            second = _get_incidents_list_attrs(copied)["incidents"]
+        assert second[0]["headline"] != "caller mutation"
+        assert convert.call_count == len(copied.incidents)
 
 
 class TestSensorValueFunctions:

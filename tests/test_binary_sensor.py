@@ -16,6 +16,7 @@ from custom_components.abcemergency.binary_sensor import (
     BINARY_SENSOR_DESCRIPTIONS,
     CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS,
     ABCEmergencyBinarySensor,
+    _binary_incident_groups,
     _get_emergency_attrs,
     _get_location_emergency_attrs,
     async_setup_entry,
@@ -107,6 +108,16 @@ class TestGetLocationEmergencyAttrs:
 
         assert attrs["count"] == 2
         assert attrs["nearest_headline"] == "Contained bushfire"
+
+    def test_multiple_reads_build_index_once_per_snapshot(self) -> None:
+        """Binary warning attributes reuse a snapshot-local level index."""
+        incident = MagicMock(id="one", alert_level=AlertLevel.EMERGENCY, distance_km=1.0)
+        data = CoordinatorData(incidents=[incident])
+        first = _binary_incident_groups(data)
+        assert _binary_incident_groups(data) is first
+
+        replacement = CoordinatorData(incidents=[incident])
+        assert _binary_incident_groups(replacement) is not first
 
 
 class TestGetEmergencyAttrs:

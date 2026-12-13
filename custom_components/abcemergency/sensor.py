@@ -11,6 +11,7 @@ Sensors created depend on instance type:
 from __future__ import annotations
 
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -165,6 +166,48 @@ def _incident_to_dict(incident: EmergencyIncident) -> dict[str, Any]:
     return result
 
 
+@dataclass(frozen=True)
+class _SensorProjection:
+    """Serialized and grouped incident data for one coordinator snapshot."""
+
+    all_incidents: tuple[dict[str, Any], ...]
+    by_type: dict[str, tuple[dict[str, Any], ...]]
+    by_level: dict[str, tuple[dict[str, Any], ...]]
+    containing_by_type: dict[str, int]
+    containing_by_level: dict[str, int]
+
+
+def _projection_incidents(data: CoordinatorData) -> _SensorProjection:
+    """Build or retrieve incident groups cached on this snapshot."""
+    cached = data._sensor_projection
+    if isinstance(cached, _SensorProjection):
+        return cached
+    by_type: dict[str, list[dict[str, Any]]] = {}
+    by_level: dict[str, list[dict[str, Any]]] = {}
+    containing_by_type: dict[str, int] = {}
+    containing_by_level: dict[str, int] = {}
+    serialized = tuple(_incident_to_dict(incident) for incident in data.incidents)
+    for incident, attributes in zip(data.incidents, serialized, strict=True):
+        by_type.setdefault(incident.event_type, []).append(attributes)
+        by_level.setdefault(incident.alert_level, []).append(attributes)
+        if incident.contains_point:
+            containing_by_type[incident.event_type] = (
+                containing_by_type.get(incident.event_type, 0) + 1
+            )
+            containing_by_level[incident.alert_level] = (
+                containing_by_level.get(incident.alert_level, 0) + 1
+            )
+    projection = _SensorProjection(
+        serialized,
+        {key: tuple(values) for key, values in by_type.items()},
+        {key: tuple(values) for key, values in by_level.items()},
+        containing_by_type,
+        containing_by_level,
+    )
+    data._sensor_projection = projection
+    return projection
+
+
 def _get_incidents_list_attrs(data: CoordinatorData) -> dict[str, Any]:
     """Get incidents list attribute for count sensors.
 
@@ -175,9 +218,8 @@ def _get_incidents_list_attrs(data: CoordinatorData) -> dict[str, Any]:
         Dictionary with 'incidents' key containing list of incident details,
         plus containment summary fields for zone/person modes.
     """
-    result: dict[str, Any] = {
-        "incidents": [_incident_to_dict(i) for i in data.incidents] if data.incidents else []
-    }
+    projection = _projection_incidents(data)
+    result: dict[str, Any] = {"incidents": deepcopy(list(projection.all_incidents))}
 
     # Add containment summary for zone/person modes (not state mode)
     if data.instance_type != INSTANCE_TYPE_STATE:
@@ -210,14 +252,14 @@ def _get_incidents_list_by_type_attrs(data: CoordinatorData, event_type: str) ->
         Dictionary with 'incidents' key containing list of matching incident details,
         plus containing_count for zone/person modes.
     """
-    matching = [i for i in data.incidents if i.event_type == event_type] if data.incidents else []
-    containing = [i for i in matching if i.contains_point]
+    projection = _projection_incidents(data)
+    matching = projection.by_type.get(event_type, ())
 
-    result: dict[str, Any] = {"incidents": [_incident_to_dict(i) for i in matching]}
+    result: dict[str, Any] = {"incidents": deepcopy(list(matching))}
 
     # Add containing_count for zone/person modes
     if data.instance_type != INSTANCE_TYPE_STATE:
-        result["containing_count"] = len(containing)
+        result["containing_count"] = projection.containing_by_type.get(event_type, 0)
     else:
         result["containing_count"] = None
 
@@ -238,14 +280,14 @@ def _get_incidents_list_by_alert_level_attrs(
         Dictionary with 'incidents' key containing list of matching incident details,
         plus containing_count for zone/person modes.
     """
-    matching = [i for i in data.incidents if i.alert_level == alert_level] if data.incidents else []
-    containing = [i for i in matching if i.contains_point]
+    projection = _projection_incidents(data)
+    matching = projection.by_level.get(alert_level, ())
 
-    result: dict[str, Any] = {"incidents": [_incident_to_dict(i) for i in matching]}
+    result: dict[str, Any] = {"incidents": deepcopy(list(matching))}
 
     # Add containing_count for zone/person modes
     if data.instance_type != INSTANCE_TYPE_STATE:
-        result["containing_count"] = len(containing)
+        result["containing_count"] = projection.containing_by_level.get(alert_level, 0)
     else:
         result["containing_count"] = None
 

@@ -29,7 +29,7 @@ from homeassistant.util import slugify
 from .const import DOMAIN, INSTANCE_TYPE_PERSON, INSTANCE_TYPE_STATE, INSTANCE_TYPE_ZONE, AlertLevel
 from .coordinator import ABCEmergencyCoordinator
 from .entity import ABCEmergencyEntity, entity_source_for_entry
-from .models import CoordinatorData
+from .models import CoordinatorData, EmergencyIncident
 from .warning_levels import format_warning_age, warning_status_label
 
 if TYPE_CHECKING:
@@ -45,17 +45,48 @@ class ABCEmergencyBinarySensorEntityDescription(BinarySensorEntityDescription):
     location_only: bool = False  # Only for zone/person instances
 
 
+@dataclass(frozen=True)
+class _BinaryIncidentGroups:
+    """Per-snapshot official tier groups for binary sensor attributes."""
+
+    by_level: dict[str, tuple[EmergencyIncident, ...]]
+    nearby_by_level: dict[str, tuple[EmergencyIncident, ...]]
+
+
+def _binary_incident_groups(data: CoordinatorData) -> _BinaryIncidentGroups:
+    """Index the unique incident feed for repeated warning-level reads."""
+    cached = data._binary_projection
+    if isinstance(cached, _BinaryIncidentGroups):
+        return cached
+    unique: dict[str, EmergencyIncident] = {}
+    for incident in [*data.incidents, *data.containing_incidents]:
+        unique.setdefault(incident.id, incident)
+    by_level: dict[str, list[EmergencyIncident]] = {}
+    for incident in unique.values():
+        by_level.setdefault(incident.alert_level, []).append(incident)
+    nearby_by_level: dict[str, list[EmergencyIncident]] = {}
+    for incident in data.incidents:
+        nearby_by_level.setdefault(incident.alert_level, []).append(incident)
+    groups = _BinaryIncidentGroups(
+        {key: tuple(items) for key, items in by_level.items()},
+        {key: tuple(items) for key, items in nearby_by_level.items()},
+    )
+    data._binary_projection = groups
+    return groups
+
+
 def _get_location_emergency_attrs(
     data: CoordinatorData, levels: str | tuple[str, ...]
 ) -> dict[str, Any]:
     """Get warning attributes from nearby and containing incidents."""
     if isinstance(levels, str):
         levels = (levels,)
-    matching_by_id = {
-        incident.id: incident
-        for incident in [*data.incidents, *data.containing_incidents]
-        if incident.alert_level in levels
-    }
+    groups = _binary_incident_groups(data)
+    matching_by_id: dict[str, EmergencyIncident] = {}
+    for level in levels:
+        matching_by_id.update(
+            {incident.id: incident for incident in groups.by_level.get(level, ())}
+        )
     matching = list(matching_by_id.values())
     if not matching:
         return {}
@@ -92,13 +123,13 @@ def _get_emergency_attrs(
         levels = (levels,)
 
     # For location-based instances, filter by distance
+    grouped = _binary_incident_groups(data).nearby_by_level
+    matching_by_id: dict[str, EmergencyIncident] = {}
+    for level in levels:
+        matching_by_id.update({incident.id: incident for incident in grouped.get(level, ())})
+    matching = list(matching_by_id.values())
     if data.instance_type != INSTANCE_TYPE_STATE:
-        matching = [
-            i for i in data.incidents if i.alert_level in levels and i.distance_km is not None
-        ]
-    else:
-        # For state instances, show all matching
-        matching = [i for i in data.incidents if i.alert_level in levels]
+        matching = [incident for incident in matching if incident.distance_km is not None]
 
     if not matching:
         return {}

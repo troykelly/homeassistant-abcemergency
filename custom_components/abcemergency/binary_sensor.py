@@ -138,9 +138,20 @@ def _get_location_emergency_attrs(
     if isinstance(levels, str):
         levels = (levels,)
     groups = _binary_incident_groups(data)
+    # Preserve an incident in every reported level before deduplicating across levels.
+    matching = [
+        incident
+        for level in levels
+        for incident in (
+            *groups.nearby_by_level.get(level, ()),
+            *groups.containing_by_level.get(level, ()),
+        )
+    ]
+    unique_matching: dict[str, EmergencyIncident] = {}
+    for incident in matching:
+        unique_matching[incident.id] = incident
     matching = sorted(
-        (incident for level in levels for incident in groups.combined_by_level.get(level, ())),
-        key=lambda incident: groups.combined_rank[incident.id],
+        unique_matching.values(), key=lambda incident: groups.combined_rank[incident.id]
     )
     if not matching:
         return {}

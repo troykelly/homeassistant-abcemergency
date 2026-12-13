@@ -761,9 +761,7 @@ def run_benchmark(*, sizes: Sequence[int] = (10, 1000), repeats: int = 5) -> Ben
             tracemalloc.stop()
 
         snapshots = timed["snapshots"]
-        repeat_runs &= all(
-            timed[key] == traced[key] for key in ("snapshots", "counts", "entries", "entities")
-        )
+        repeat_runs &= {**timed, "timing": None} == {**traced, "timing": None}
         initial, *polls, changed = snapshots
         for poll in polls:
             unchanged["warnings"] &= poll["warnings"] == initial["warnings"]

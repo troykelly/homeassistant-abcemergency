@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -9,7 +10,7 @@ import pytest
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import FlowResultType, UnknownFlow
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency.const import (
@@ -176,6 +177,46 @@ class TestConfigFlowStateStep:
         assert result["title"] == "ABC Emergency (New South Wales)"
         assert result["data"][CONF_INSTANCE_TYPE] == INSTANCE_TYPE_STATE
         assert result["data"][CONF_STATE] == "nsw"
+
+    async def test_state_replay_during_api_validation_returns_unknown_flow(
+        self, hass: HomeAssistant, mock_setup_entry: AsyncMock
+    ) -> None:
+        """A second request cannot race the state API validation."""
+        fetch_started = asyncio.Event()
+        release_fetch = asyncio.Event()
+
+        async def slow_fetch(state: str) -> dict[str, object]:
+            fetch_started.set()
+            await release_fetch.wait()
+            return {
+                "emergencies": [],
+                "features": [],
+                "mapBound": [[140.0, -38.0], [154.0, -28.0]],
+                "stateName": state,
+                "incidentsNumber": 0,
+                "stateCount": 0,
+            }
+
+        with patch("custom_components.abcemergency.config_flow.ABCEmergencyClient") as mock:
+            mock.return_value.async_get_emergencies_by_state = slow_fetch
+            result = await hass.config_entries.flow.async_init(
+                DOMAIN, context={"source": config_entries.SOURCE_USER}
+            )
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE}
+            )
+            flow_id = result["flow_id"]
+            first_task = asyncio.create_task(
+                hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+            )
+            await fetch_started.wait()
+            with pytest.raises(UnknownFlow):
+                await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+            release_fetch.set()
+            result = await first_task
+
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
     async def test_connection_error_shows_error(
         self,
@@ -399,6 +440,91 @@ class TestConfigFlowZoneSteps:
         assert result["data"][CONF_RADIUS_FIRE] == DEFAULT_RADIUS_FIRE
         assert result["data"][CONF_RADIUS_HEAT] == DEFAULT_RADIUS_HEAT
         assert result["data"][CONF_RADIUS_OTHER] == DEFAULT_RADIUS_OTHER
+
+    async def test_zone_replay_during_setup_returns_unknown_flow(
+        self,
+        hass: HomeAssistant,
+        mock_setup_entry: AsyncMock,
+    ) -> None:
+        """A replay during slow entry setup does not abort the successful submit."""
+        hass.config.latitude = -33.8688
+        hass.config.longitude = 151.2093
+        setup_started = asyncio.Event()
+        setup_release = asyncio.Event()
+
+        async def slow_setup(hass_instance: HomeAssistant, entry: ConfigEntry) -> bool:
+            setup_started.set()
+            await setup_release.wait()
+            return True
+
+        mock_setup_entry.side_effect = slow_setup
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_ZONE_NAME: "Slow Zone",
+                "location": {"latitude": -33.8688, "longitude": 151.2093},
+            },
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_mode": "all"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_all": 20}
+        )
+        flow_id = result["flow_id"]
+        first_task = asyncio.create_task(
+            hass.config_entries.flow.async_configure(flow_id, {"radius_action": "confirm"})
+        )
+        await setup_started.wait()
+        with pytest.raises(UnknownFlow):
+            await hass.config_entries.flow.async_configure(flow_id, {"radius_action": "confirm"})
+        setup_release.set()
+        result = await first_task
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+    async def test_zone_concurrent_different_targets_are_independent(
+        self, hass: HomeAssistant, mock_setup_entry: AsyncMock
+    ) -> None:
+        """Separate zone flows retain independent creation claims."""
+        hass.config.latitude = -33.8688
+        hass.config.longitude = 151.2093
+        flows: list[str] = []
+        for name, latitude in (("North", -33.0), ("South", -34.0)):
+            result = await hass.config_entries.flow.async_init(
+                DOMAIN, context={"source": config_entries.SOURCE_USER}
+            )
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE}
+            )
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"],
+                {
+                    CONF_ZONE_NAME: name,
+                    "location": {"latitude": latitude, "longitude": 151.0},
+                },
+            )
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {"radius_mode": "all"}
+            )
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {"radius_all": 20}
+            )
+            flows.append(result["flow_id"])
+        results = await asyncio.gather(
+            *(
+                hass.config_entries.flow.async_configure(flow_id, {"radius_action": "confirm"})
+                for flow_id in flows
+            )
+        )
+        assert all(result["type"] is FlowResultType.CREATE_ENTRY for result in results)
+        assert len(hass.config_entries.async_entries(DOMAIN)) == 2
 
     async def test_zone_duplicate_added_before_final_submit_aborts(
         self,
@@ -680,6 +806,47 @@ class TestConfigFlowPersonSteps:
         assert result["data"][CONF_PERSON_ENTITY_ID] == "person.john"
         assert result["data"][CONF_PERSON_NAME] == "John"
         assert result["data"][CONF_RADIUS_BUSHFIRE] == DEFAULT_RADIUS_BUSHFIRE
+
+    async def test_person_concurrent_final_submits_create_once(
+        self, hass: HomeAssistant, mock_setup_entry: AsyncMock
+    ) -> None:
+        """Repeated person final submission during setup cannot create twice."""
+        hass.states.async_set("person.concurrent", "home", {"friendly_name": "Concurrent"})
+        setup_started = asyncio.Event()
+        setup_release = asyncio.Event()
+
+        async def slow_setup(hass_instance: HomeAssistant, entry: ConfigEntry) -> bool:
+            setup_started.set()
+            await setup_release.wait()
+            return True
+
+        mock_setup_entry.side_effect = slow_setup
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_PERSON_ENTITY_ID: "person.concurrent"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_mode": "all"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_all": 20}
+        )
+        flow_id = result["flow_id"]
+        first_task = asyncio.create_task(
+            hass.config_entries.flow.async_configure(flow_id, {"radius_action": "confirm"})
+        )
+        await setup_started.wait()
+        with pytest.raises(UnknownFlow):
+            await hass.config_entries.flow.async_configure(flow_id, {"radius_action": "confirm"})
+        setup_release.set()
+        result = await first_task
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
     async def test_person_custom_radii(
         self,

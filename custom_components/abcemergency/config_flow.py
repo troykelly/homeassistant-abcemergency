@@ -23,7 +23,7 @@ from homeassistant.const import (
     CONF_LONGITUDE,
 )
 from homeassistant.core import callback
-from homeassistant.data_entry_flow import AbortFlow
+from homeassistant.data_entry_flow import AbortFlow, UnknownFlow
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
@@ -410,6 +410,17 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         """Initialize the config flow."""
         self._data: dict[str, Any] = {}
+        self._create_started = False
+
+    def _claim_entry_creation(self) -> None:
+        """Claim this flow's one allowed entry creation attempt."""
+        if self._create_started:
+            raise UnknownFlow
+        self._create_started = True
+
+    def _release_entry_creation(self) -> None:
+        """Allow a failed validation attempt to be retried."""
+        self._create_started = False
 
     async def async_step_user(
         self,
@@ -470,6 +481,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
             unique_id = f"abc_emergency_state_{state}"
             await self.async_set_unique_id(unique_id)
             self._abort_if_unique_id_configured()
+            self._claim_entry_creation()
 
             # Test API connectivity
             try:
@@ -496,6 +508,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                     title=title,
                     data=self._data,
                 )
+            self._release_entry_creation()
 
         # Build state options
         state_options = [
@@ -590,8 +603,9 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
 
     def _radius_save(self, values: Mapping[str, float]) -> ConfigFlowResult:
         """Create the zone or person entry with the chosen radii."""
-        # The target can become configured after its initial step (for example,
-        # while a second browser request is in flight). Check again at commit.
+        # Claim creation before checking unique IDs so a concurrent replay on
+        # this flow cannot turn the successful first submit into an abort.
+        self._claim_entry_creation()
         if self._radius_prefix and self.unique_id is not None:
             self._abort_if_unique_id_configured()
         self._data.update({key: values[name] for name, (key, _) in _RADII.items()})

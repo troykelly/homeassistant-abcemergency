@@ -17,6 +17,7 @@ from custom_components.abcemergency.binary_sensor import (
     CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS,
     ABCEmergencyBinarySensor,
     _binary_incident_groups,
+    _get_containment_attributes_for_level,
     _get_emergency_attrs,
     _get_location_emergency_attrs,
     async_setup_entry,
@@ -108,6 +109,29 @@ class TestGetLocationEmergencyAttrs:
 
         assert attrs["count"] == 2
         assert attrs["nearest_headline"] == "Contained bushfire"
+
+    def test_same_level_containment_attributes_pair_one_record_per_incident(self) -> None:
+        """Same-level containing records are emitted once, in source order."""
+        first = MagicMock(
+            id="first",
+            alert_level=AlertLevel.EMERGENCY,
+            headline="First",
+            event_type="Bushfire",
+            instructions="Leave",
+            warning_url=None,
+        )
+        second = MagicMock(
+            id="second",
+            alert_level=AlertLevel.EMERGENCY,
+            headline="Second",
+            event_type="Flood",
+            instructions="Prepare",
+            warning_url=None,
+        )
+        data = CoordinatorData(containing_incidents=[first, second])
+        attrs = _get_containment_attributes_for_level(data, (AlertLevel.EMERGENCY,))
+        assert [entry["id"] for entry in attrs["incidents"]] == ["first", "second"]
+        assert attrs["count"] == 2
 
     def test_multiple_levels_preserve_feed_order_for_nearest_ties(self) -> None:
         """Combined level filters retain original ordering for equal distances."""

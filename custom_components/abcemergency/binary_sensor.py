@@ -47,14 +47,17 @@ class ABCEmergencyBinarySensorEntityDescription(BinarySensorEntityDescription):
 
 @dataclass(frozen=True)
 class _BinaryIncidentGroups:
-    """Per-snapshot official tier groups for binary sensor attributes."""
+    """Per-snapshot ordered incident lists and serializations."""
 
     by_level: dict[str, tuple[EmergencyIncident, ...]]
     nearby_by_level: dict[str, tuple[EmergencyIncident, ...]]
+    combined_by_level: dict[str, tuple[EmergencyIncident, ...]]
+    containing_by_level: dict[str, tuple[EmergencyIncident, ...]]
     combined_ordered: tuple[EmergencyIncident, ...]
     containing_ordered: tuple[EmergencyIncident, ...]
     nearby_ordered: tuple[EmergencyIncident, ...]
-    containing_attrs_by_level: dict[str, tuple[dict[str, Any], ...]]
+    combined_rank: dict[str, int]
+    containing_attrs_by_incident: tuple[tuple[str, dict[str, Any]], ...]
     inside_polygon_attrs: tuple[dict[str, Any], ...]
 
 
@@ -72,17 +75,25 @@ def _binary_incident_groups(data: CoordinatorData) -> _BinaryIncidentGroups:
     nearby_by_level: dict[str, list[EmergencyIncident]] = {}
     for incident in data.incidents:
         nearby_by_level.setdefault(incident.alert_level, []).append(incident)
-    containing_by_level: dict[str, list[dict[str, Any]]] = {}
+    combined_by_level: dict[str, list[EmergencyIncident]] = {}
+    for incident in unique.values():
+        combined_by_level.setdefault(incident.alert_level, []).append(incident)
+    containing_by_level: dict[str, list[EmergencyIncident]] = {}
+    containing_attrs_by_incident: list[tuple[str, dict[str, Any]]] = []
     inside_polygon_attrs: list[dict[str, Any]] = []
     for incident in data.containing_incidents:
-        containing_by_level.setdefault(incident.alert_level, []).append(
-            {
-                "id": incident.id,
-                "headline": incident.headline,
-                "event_type": incident.event_type,
-                "instructions": incident.instructions,
-                "warning_url": incident.warning_url,
-            }
+        containing_by_level.setdefault(incident.alert_level, []).append(incident)
+        containing_attrs_by_incident.append(
+            (
+                incident.id,
+                {
+                    "id": incident.id,
+                    "headline": incident.headline,
+                    "event_type": incident.event_type,
+                    "instructions": incident.instructions,
+                    "warning_url": incident.warning_url,
+                },
+            )
         )
         inside_polygon_attrs.append(
             {
@@ -106,10 +117,13 @@ def _binary_incident_groups(data: CoordinatorData) -> _BinaryIncidentGroups:
     groups = _BinaryIncidentGroups(
         {key: tuple(items) for key, items in by_level.items()},
         {key: tuple(items) for key, items in nearby_by_level.items()},
+        {key: tuple(items) for key, items in combined_by_level.items()},
+        {key: tuple(items) for key, items in containing_by_level.items()},
         tuple(unique.values()),
         tuple(data.containing_incidents),
         tuple(data.incidents),
-        {key: tuple(items) for key, items in containing_by_level.items()},
+        {incident.id: index for index, incident in enumerate(unique.values())},
+        tuple(containing_attrs_by_incident),
         tuple(inside_polygon_attrs),
     )
     data._binary_projection = groups
@@ -122,11 +136,11 @@ def _get_location_emergency_attrs(
     """Get warning attributes from nearby and containing incidents."""
     if isinstance(levels, str):
         levels = (levels,)
-    matching = [
-        incident
-        for incident in _binary_incident_groups(data).combined_ordered
-        if incident.alert_level in levels
-    ]
+    groups = _binary_incident_groups(data)
+    matching = sorted(
+        (incident for level in levels for incident in groups.combined_by_level.get(level, ())),
+        key=lambda incident: groups.combined_rank[incident.id],
+    )
     if not matching:
         return {}
     nearest = min(
@@ -162,11 +176,8 @@ def _get_emergency_attrs(
         levels = (levels,)
 
     # For location-based instances, filter by distance
-    matching = [
-        incident
-        for incident in _binary_incident_groups(data).nearby_ordered
-        if incident.alert_level in levels
-    ]
+    groups = _binary_incident_groups(data)
+    matching = [incident for level in levels for incident in groups.nearby_by_level.get(level, ())]
     if data.instance_type != INSTANCE_TYPE_STATE:
         matching = [incident for incident in matching if incident.distance_km is not None]
 
@@ -308,12 +319,13 @@ def _get_containment_attributes_for_level(
     """
     groups = _binary_incident_groups(data)
     matching = [
-        attributes
-        for incident in groups.containing_ordered
-        for attributes in groups.containing_attrs_by_level.get(incident.alert_level, ())
+        dict(attributes)
+        for incident, (_, attributes) in zip(
+            groups.containing_ordered, groups.containing_attrs_by_incident, strict=True
+        )
         if incident.alert_level in levels
     ]
-    return {"count": len(matching), "incidents": [dict(attributes) for attributes in matching]}
+    return {"count": len(matching), "incidents": matching}
 
 
 def _get_inside_polygon_attributes(data: CoordinatorData) -> dict[str, Any]:

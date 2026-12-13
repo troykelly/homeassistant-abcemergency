@@ -167,9 +167,13 @@ async def _async_fetch_state(
     key = (state.lower(), client.request_scope)
     request = requests.get(key)
     if request is None or request.task.done():
-        request = requests[key] = _StateRequest(
-            hass.async_create_task(client.async_get_emergencies_by_state(state))
-        )
+
+        async def fetch() -> EmergencySearchResponse:
+            async with asyncio.timeout(_STATE_FETCH_TIMEOUT):
+                async with _state_fetch_limit():
+                    return await client.async_get_emergencies_by_state(state)
+
+        request = requests[key] = _StateRequest(hass.async_create_task(fetch()))
 
         def release(task: asyncio.Task[EmergencySearchResponse]) -> None:
             if not task.cancelled():
@@ -1059,10 +1063,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         try:
             _LOGGER.debug("Fetching emergency data for configured state")
             response = await _async_fetch_state(self.hass, self._client, self._state)
-        except ABCEmergencyConnectionError as err:
+        except (ABCEmergencyConnectionError, TimeoutError) as err:
             category = (
                 "timeout"
-                if err.__cause__ and isinstance(err.__cause__, TimeoutError)
+                if isinstance(err, TimeoutError)
+                or (err.__cause__ and isinstance(err.__cause__, TimeoutError))
                 else "connection"
             )
             self._log_single_api_failure(category, None)
@@ -1078,7 +1083,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
         data = self._process_state_emergencies(filtered_emergencies, response.get("features", []))
         data = replace(data, feed_incomplete=data.feed_incomplete or self._last_feed_incomplete)
-        self._last_successful_feed_check = datetime.now(UTC)
+        if not data.feed_incomplete:
+            self._last_successful_feed_check = datetime.now(UTC)
         self._single_mode_error_key = None
         return data
 
@@ -1116,9 +1122,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             state: str,
         ) -> tuple[str, EmergencySearchResponse | None, Exception | None]:
             try:
-                async with asyncio.timeout(_STATE_FETCH_TIMEOUT):
-                    async with _state_fetch_limit():
-                        response = await _async_fetch_state(self.hass, self._client, state)
+                response = await _async_fetch_state(self.hass, self._client, state)
                 return state, response, None
             except (ABCEmergencyConnectionError, ABCEmergencyAPIError, TimeoutError) as err:
                 return state, None, err

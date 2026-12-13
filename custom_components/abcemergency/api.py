@@ -123,7 +123,7 @@ class ABCEmergencyClient:
             raise ABCEmergencyConnectionError("Timeout connecting to ABC Emergency API") from err
 
         except ClientResponseError as err:
-            _LOGGER.error("ABC Emergency API request failed: HTTP %s", err.status)
+            _LOGGER.debug("ABC Emergency API request failed: HTTP %s", err.status)
             if err.status == 429:
                 retry_after = err.headers.get("Retry-After") if err.headers else None
                 delay = self._retry_after_delay(retry_after, dt_util.utcnow())

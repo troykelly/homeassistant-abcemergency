@@ -6622,6 +6622,39 @@ class TestLastSuccessfulFeedCheck:
         assert data.last_successful_feed_check == prior
         assert coordinator._last_successful_feed_check == prior
 
+    async def test_incomplete_state_poll_does_not_advance_timestamp(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """Malformed state response cannot claim a complete feed check."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={
+                "emergencies": [
+                    {"id": "unparseable", "geometry": {"type": "LineString", "coordinates": []}}
+                ],
+                "features": [],
+            }
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        prior = datetime(2026, 12, 4, 0, 55, tzinfo=UTC)
+        coordinator._last_successful_feed_check = prior
+        freezer.move_to("2026-12-04T01:05:00+00:00")
+
+        data = await coordinator._async_update_data()
+
+        assert data.feed_incomplete
+        assert data.last_successful_feed_check == prior
+        assert coordinator._last_successful_feed_check == prior
+
     async def test_connection_error_keeps_last_success(
         self,
         hass: HomeAssistant,
@@ -7051,6 +7084,51 @@ class TestIssue247BoundedStateFetch:
         assert data.highest_alert_level == ""
         assert data.nearby_count == 0
         assert data.last_successful_feed_check is None
+
+    async def test_eight_state_entries_share_global_fetch_cap(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """State-mode entries also share the upstream request cap."""
+        import asyncio
+
+        active = 0
+        peak = 0
+        release = asyncio.Event()
+        four_started = asyncio.Event()
+
+        async def blocked(state: str) -> dict:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            if peak >= 4:
+                four_started.set()
+            await release.wait()
+            active -= 1
+            return TestIssue122OverlappingStateBoxes._response(state, [], [])
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=blocked)
+        coordinators = [
+            ABCEmergencyCoordinator(
+                hass,
+                mock_client,
+                mock_config_entry_state,
+                instance_type=INSTANCE_TYPE_STATE,
+                state=f"state-{index}",
+            )
+            for index in range(8)
+        ]
+        tasks = [asyncio.create_task(c._update_state_mode()) for c in coordinators]
+        await asyncio.wait_for(four_started.wait(), timeout=1)
+        await asyncio.sleep(0)
+        assert peak == 4
+        assert mock_client.async_get_emergencies_by_state.await_count == 4
+        release.set()
+        await asyncio.gather(*tasks)
+        assert peak == 4
+        assert mock_client.async_get_emergencies_by_state.await_count == 8
 
     async def test_actual_global_cap_is_four(
         self,

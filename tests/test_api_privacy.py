@@ -77,7 +77,7 @@ async def test_request_logs_do_not_render_payload_or_query(
         assert output == ""
 
 
-@pytest.mark.parametrize("level", [logging.DEBUG, logging.WARNING, logging.ERROR])
+@pytest.mark.parametrize("level", [logging.WARNING, logging.ERROR])
 async def test_http_error_log_omits_query_and_exception_text(
     caplog: pytest.LogCaptureFixture, level: int
 ) -> None:
@@ -97,7 +97,7 @@ async def test_http_error_log_omits_query_and_exception_text(
         await client.async_get_emergencies_by_geohash(["secret-geohash"])
 
     output = caplog.text
-    assert "HTTP 503" in output
+    assert output == ""
     assert "secret-geohash" not in output
     assert "response body" not in output
     assert "https://" not in output
@@ -132,6 +132,7 @@ async def test_request_failure_categories_are_preserved_without_private_details(
     assert safe_message in str(caught.value)
     assert "secret" not in str(caught.value)
     assert "secret" not in caplog.text
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
 
 async def test_timeout_logs_once_and_next_success_recovers(

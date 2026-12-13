@@ -55,9 +55,10 @@ def test_counts_come_from_the_running_integration(report: BenchmarkResult) -> No
     # shared NSW and ACT feeds (and VIC, which is inside the 100 km radius).
     assert initial["upstream_requests_by_state"] == {"act": 2, "nsw": 3, "vic": 2}
     assert initial["upstream_requests"] == 7
-    # Two polls. State reads overlapping across all three entries are shared (#246).
-    assert unchanged["upstream_requests_by_state"] == {"act": 2, "nsw": 6, "vic": 4}
-    assert unchanged["upstream_requests"] == 12
+    # Two polls. Reads overlapping across entries are shared (#246); NSW is
+    # fetched again after the state entry's own read finishes.
+    assert unchanged["upstream_requests_by_state"] == {"act": 2, "nsw": 4, "vic": 2}
+    assert unchanged["upstream_requests"] == 8
     # 8 state + 10 + 10 zone cards; only zones prepare geometry.
     assert initial["incident_projections"] == 28
     assert initial["geometry_preparations"] == 20

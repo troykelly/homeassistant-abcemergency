@@ -109,6 +109,8 @@ class ABCEmergencyGeolocationEvent(
 
     _attr_should_poll = False
     _attr_unit_of_measurement = UnitOfLength.KILOMETERS
+    # Keep geometry and derived time-varying age live, but not in Recorder history.
+    _unrecorded_attributes = frozenset({"geojson", "warning_age_seconds", "warning_age_text"})
 
     def __init__(
         self,

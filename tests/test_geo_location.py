@@ -74,6 +74,27 @@ class TestGetInstanceSource:
 class TestABCEmergencyGeolocationEvent:
     """Test ABCEmergencyGeolocationEvent entity."""
 
+    def test_recorder_excludes_only_live_geometry_and_warning_age(self) -> None:
+        """Recorder must keep map geometry and warning age live-only."""
+        assert ABCEmergencyGeolocationEvent._unrecorded_attributes == frozenset(
+            {"geojson", "warning_age_seconds", "warning_age_text"}
+        )
+
+    def test_live_geometry_and_warning_age_remain_available(
+        self,
+        mock_coordinator: MagicMock,
+        mock_incident_bushfire: EmergencyIncident,
+    ) -> None:
+        """Recorder exclusions must not remove attributes from the live entity."""
+        event = ABCEmergencyGeolocationEvent(mock_coordinator, mock_incident_bushfire)
+        attrs = event.extra_state_attributes
+
+        assert attrs is not None
+        assert "warning_age_seconds" in attrs
+        assert "alert_level" in attrs
+        assert attrs["warning_age_seconds"] == mock_incident_bushfire.warning_age_seconds
+        assert "geojson" not in attrs or isinstance(attrs["geojson"], dict)
+
     def test_entity_id_matches_sensor_format(
         self,
         mock_coordinator: MagicMock,

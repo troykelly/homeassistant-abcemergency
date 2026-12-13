@@ -104,7 +104,7 @@ Know when you're not just *near* an emergency, but **inside** the actual warning
 
 ### Advanced Polygon Mapping
 
-This integration exposes incident polygon boundaries as GeoJSON, enabling advanced map visualizations:
+This integration exposes incident polygon boundaries as GeoJSON, enabling advanced map visualizations. Recorder keeps live GeoJSON and incident-list payloads out of new history rows to reduce database use; see [Recorder history](docs/recorder-history.md) for stored-field details and live access:
 
 - **Polygon geometry data** - Full boundary coordinates available on geo-location entities
 - **Entity discovery** - Sensors expose `entity_ids` for dynamic geo-location entity filtering

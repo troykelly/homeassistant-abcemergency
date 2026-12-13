@@ -411,25 +411,78 @@ class TestPerSnapshotIncidentProjection:
         incidents = [
             replace(
                 mock_incident_bushfire,
+                id="bushfire-1",
                 contains_point=True,
                 official_warning_tier="Emergency Warning",
+                hazard_severity="extreme",
             ),
-            mock_incident_flood,
-            mock_incident_storm,
+            replace(
+                mock_incident_flood,
+                id="flood-1",
+                distance_km=3.25,
+                contains_point=True,
+                official_warning_tier="Watch and Act",
+                hazard_severity="severe",
+            ),
+            replace(
+                mock_incident_storm,
+                id="storm-1",
+                alert_level=AlertLevel.ADVICE,
+                event_type="Storm",
+                contains_point=False,
+                hazard_severity="moderate",
+            ),
+            replace(
+                mock_incident_bushfire,
+                id="bushfire-2",
+                headline="Second bushfire",
+                alert_level=AlertLevel.EMERGENCY,
+                event_type="Bushfire",
+                contains_point=True,
+                hazard_severity="high",
+            ),
+            replace(
+                mock_incident_flood,
+                id="flood-2",
+                headline="Second flood",
+                alert_level=AlertLevel.ADVICE,
+                event_type="Flood",
+                contains_point=True,
+                hazard_severity="moderate",
+            ),
+            replace(
+                mock_incident_storm,
+                id="storm-2",
+                headline="Second storm",
+                alert_level=AlertLevel.WATCH_AND_ACT,
+                event_type="Storm",
+                contains_point=True,
+                hazard_severity="low",
+            ),
         ]
         output_records = [
             literal_record(incidents[0], True),
-            literal_record(incidents[1], False),
-            literal_record(incidents[2], None),
+            literal_record(incidents[1], True),
+            literal_record(incidents[2], False),
+            literal_record(incidents[3], True),
+            literal_record(incidents[4], True),
+            literal_record(incidents[5], True),
         ]
+        bushfire_records = [output_records[0], output_records[3]]
+        flood_records = [output_records[1], output_records[4]]
+        storm_records = [output_records[2], output_records[5]]
+        emergency_records = [output_records[0], output_records[3]]
+        watch_records = [output_records[1], output_records[5]]
+        advice_records = [output_records[2], output_records[4]]
+        containing_records_by_type = {"Bushfire": 2, "Flood": 1, "Storm": 1}
         expected = {
             INSTANCE_TYPE_STATE: {
                 "warning_state": {
                     "location_available": True,
                     "feed_complete": True,
-                    "inside_count": 1,
+                    "inside_count": 4,
                     "inside_official_warning_tier": "Emergency Warning",
-                    "nearby_count": None,
+                    "nearby_count": 6,
                     "nearby_official_warning_tier": "Emergency Warning",
                 },
                 "incidents_total": {
@@ -441,19 +494,27 @@ class TestPerSnapshotIncidentProjection:
                     "highest_hazard_severity": None,
                 },
                 "bushfires": {
-                    "incidents": [output_records[0]],
+                    "incidents": bushfire_records,
                     "containing_count": None,
                 },
                 "floods": {
-                    "incidents": [output_records[1]],
+                    "incidents": flood_records,
                     "containing_count": None,
                 },
                 "storms": {
-                    "incidents": [output_records[2]],
+                    "incidents": storm_records,
                     "containing_count": None,
                 },
                 "emergency_warnings": {
-                    "incidents": [output_records[0]],
+                    "incidents": emergency_records,
+                    "containing_count": None,
+                },
+                "watch_and_acts": {
+                    "incidents": watch_records,
+                    "containing_count": None,
+                },
+                "advices": {
+                    "incidents": advice_records,
                     "containing_count": None,
                 },
             },
@@ -461,35 +522,49 @@ class TestPerSnapshotIncidentProjection:
                 "warning_state": {
                     "location_available": True,
                     "feed_complete": True,
-                    "inside_count": 1,
+                    "inside_count": 4,
                     "inside_official_warning_tier": "Emergency Warning",
-                    "nearby_count": None,
+                    "nearby_count": 6,
                     "nearby_official_warning_tier": "Emergency Warning",
                 },
                 "incidents_total": {
                     "incidents": output_records,
-                    "containing_count": 1,
+                    "containing_count": 4,
                     "inside_polygon": True,
                     "highest_containing_level": AlertLevel.EMERGENCY,
-                    "highest_containing_official_warning_tier": None,
-                    "highest_hazard_severity": None,
+                    "highest_containing_official_warning_tier": "Emergency Warning",
+                    "highest_hazard_severity": "extreme",
                 },
                 "incidents_nearby": {
                     "incidents": output_records,
-                    "containing_count": 1,
+                    "containing_count": 4,
                     "inside_polygon": True,
                     "highest_containing_level": AlertLevel.EMERGENCY,
-                    "highest_containing_official_warning_tier": None,
-                    "highest_hazard_severity": None,
+                    "highest_containing_official_warning_tier": "Emergency Warning",
+                    "highest_hazard_severity": "extreme",
                 },
                 "bushfires": {
-                    "incidents": [output_records[0]],
-                    "containing_count": 1,
+                    "incidents": bushfire_records,
+                    "containing_count": containing_records_by_type["Bushfire"],
                 },
-                "floods": {"incidents": [output_records[1]], "containing_count": 0},
-                "storms": {"incidents": [output_records[2]], "containing_count": 0},
+                "floods": {
+                    "incidents": flood_records,
+                    "containing_count": 2,
+                },
+                "storms": {
+                    "incidents": storm_records,
+                    "containing_count": containing_records_by_type["Storm"],
+                },
                 "emergency_warnings": {
-                    "incidents": [output_records[0]],
+                    "incidents": emergency_records,
+                    "containing_count": 2,
+                },
+                "watch_and_acts": {
+                    "incidents": watch_records,
+                    "containing_count": 2,
+                },
+                "advices": {
+                    "incidents": advice_records,
                     "containing_count": 1,
                 },
             },
@@ -497,35 +572,49 @@ class TestPerSnapshotIncidentProjection:
                 "warning_state": {
                     "location_available": True,
                     "feed_complete": True,
-                    "inside_count": 1,
+                    "inside_count": 4,
                     "inside_official_warning_tier": "Emergency Warning",
-                    "nearby_count": None,
+                    "nearby_count": 6,
                     "nearby_official_warning_tier": "Emergency Warning",
                 },
                 "incidents_total": {
                     "incidents": output_records,
-                    "containing_count": 1,
+                    "containing_count": 4,
                     "inside_polygon": True,
                     "highest_containing_level": AlertLevel.EMERGENCY,
-                    "highest_containing_official_warning_tier": None,
-                    "highest_hazard_severity": None,
+                    "highest_containing_official_warning_tier": "Emergency Warning",
+                    "highest_hazard_severity": "extreme",
                 },
                 "incidents_nearby": {
                     "incidents": output_records,
-                    "containing_count": 1,
+                    "containing_count": 4,
                     "inside_polygon": True,
                     "highest_containing_level": AlertLevel.EMERGENCY,
-                    "highest_containing_official_warning_tier": None,
-                    "highest_hazard_severity": None,
+                    "highest_containing_official_warning_tier": "Emergency Warning",
+                    "highest_hazard_severity": "extreme",
                 },
                 "bushfires": {
-                    "incidents": [output_records[0]],
-                    "containing_count": 1,
+                    "incidents": bushfire_records,
+                    "containing_count": containing_records_by_type["Bushfire"],
                 },
-                "floods": {"incidents": [output_records[1]], "containing_count": 0},
-                "storms": {"incidents": [output_records[2]], "containing_count": 0},
+                "floods": {
+                    "incidents": flood_records,
+                    "containing_count": 2,
+                },
+                "storms": {
+                    "incidents": storm_records,
+                    "containing_count": containing_records_by_type["Storm"],
+                },
                 "emergency_warnings": {
-                    "incidents": [output_records[0]],
+                    "incidents": emergency_records,
+                    "containing_count": 2,
+                },
+                "watch_and_acts": {
+                    "incidents": watch_records,
+                    "containing_count": 2,
+                },
+                "advices": {
+                    "incidents": advice_records,
                     "containing_count": 1,
                 },
             },
@@ -534,18 +623,69 @@ class TestPerSnapshotIncidentProjection:
             data = CoordinatorData(
                 instance_type=mode,
                 incidents=incidents,
-                containing_incidents=[incidents[0]],
+                nearest_incident=incidents[1],
+                total_count=len(incidents),
+                nearby_count=len(incidents),
+                nearest_distance_km=3.25,
+                highest_alert_level=AlertLevel.EMERGENCY,
+                highest_official_warning_tier="Emergency Warning",
+                highest_hazard_severity="extreme",
+                incidents_by_type={"Bushfire": 2, "Flood": 2, "Storm": 2},
+                containing_incidents=[
+                    incidents[0],
+                    incidents[1],
+                    incidents[3],
+                    incidents[5],
+                ],
+                highest_containing_official_warning_tier="Emergency Warning",
                 inside_polygon=True,
+                inside_emergency_warning=True,
+                inside_watch_and_act=True,
+                inside_advice=True,
                 highest_containing_alert_level=AlertLevel.EMERGENCY,
             )
-            descriptions = {
-                d.key: d for d in (*COMMON_SENSOR_DESCRIPTIONS, *LOCATION_SENSOR_DESCRIPTIONS)
+            expected_values: dict[str, int | float | str | None] = {
+                "incidents_total": 6,
+                "highest_alert_level": AlertLevel.EMERGENCY,
+                "highest_official_warning_tier": "Emergency Warning",
+                "highest_hazard_severity": "extreme",
+                "bushfires": 2,
+                "floods": 2,
+                "storms": 2,
+                "emergency_warnings": 2,
+                "watch_and_acts": 2,
+                "advices": 2,
+                "last_successful_feed_check": None,
             }
-            keys = ["incidents_total", "bushfires", "floods", "storms", "emergency_warnings"]
             if mode != INSTANCE_TYPE_STATE:
-                keys.extend(("incidents_nearby", "warning_state"))
-            for key in keys:
-                assert descriptions[key].attr_fn(data) == goldens[key], (mode, key)
+                expected_values.update(
+                    {"incidents_nearby": 6, "nearest_incident": 3.25, "warning_state": "inside"}
+                )
+            for description in (*COMMON_SENSOR_DESCRIPTIONS, *LOCATION_SENSOR_DESCRIPTIONS):
+                if description.location_only and mode == INSTANCE_TYPE_STATE:
+                    continue
+                assert description.value_fn(data) == expected_values[description.key], (
+                    mode,
+                    description.key,
+                )
+                if description.attr_fn is not None and description.key != "nearest_incident":
+                    assert description.attr_fn(data) == goldens[description.key], (
+                        mode,
+                        description.key,
+                    )
+            assert LOCATION_SENSOR_DESCRIPTIONS[1].attr_fn(data) == {
+                "headline": "Flood Warning at River Area",
+                "alert_level": AlertLevel.WATCH_AND_ACT,
+                "official_warning_tier": "Watch and Act",
+                "hazard_severity": "severe",
+                "warning_freshness": incidents[1].warning_freshness,
+                "warning_age_seconds": incidents[1].warning_age_seconds,
+                "event_type": "Flood",
+                "direction": incidents[1].direction,
+                "contains_point": True,
+                "has_polygon": incidents[1].has_polygon,
+                "notification_incident": None,
+            }
 
     def test_two_entry_snapshots_keep_independent_projection_caches(
         self, mock_incident_bushfire: EmergencyIncident

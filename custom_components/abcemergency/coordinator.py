@@ -328,6 +328,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._refresh_lock = asyncio.Lock()
         self._logged_failure_signature: tuple[tuple[str, int | None], ...] = ()
         self._single_mode_error_key: tuple[str, int | None] | None = None
+        # Core 2024.12 lets refreshes overlap: see _async_refresh (#260).
+        # Held around the whole refresh, outside _refresh_lock.
+        self._publish_lock = asyncio.Lock()
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
@@ -668,6 +671,41 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
         )
         super().async_update_listeners()
+
+    async def _async_refresh(
+        self,
+        log_failures: bool = True,
+        raise_on_auth_failed: bool = False,
+        scheduled: bool = False,
+        raise_on_entry_error: bool = False,
+    ) -> None:
+        """Run one refresh at a time on every supported Core (#260).
+
+        Core 2024.12 compares each result with the state it saw when that
+        refresh started. Overlapping refreshes could then leave a failure
+        unannounced, or let an older response replace a newer warning. Every
+        refresh path, scheduled or requested, goes through this method.
+        """
+        async with self._publish_lock:
+            was_successful = self.last_update_success
+            try:
+                await super()._async_refresh(
+                    log_failures=log_failures,
+                    raise_on_auth_failed=raise_on_auth_failed,
+                    scheduled=scheduled,
+                    raise_on_entry_error=raise_on_entry_error,
+                )
+            except asyncio.CancelledError:
+                # Newer Core marks a cancelled read as failed without telling
+                # listeners, and later failures then stay silent too.
+                if (
+                    was_successful
+                    and not self.last_update_success
+                    and not self._shutdown_requested
+                    and not self.hass.is_stopping
+                ):
+                    self.async_update_listeners()
+                raise
 
     async def _async_update_data(self) -> CoordinatorData:
         """Serialize each fetch and processing transaction for HA refreshes."""

@@ -352,7 +352,7 @@ class TestConfigFlowZoneSteps:
         )
 
         assert result["type"] is FlowResultType.FORM
-        assert result["step_id"] == "zone_radius"
+        assert result["step_id"] == "zone_radius_mode"
 
     async def test_zone_flow_creates_entry(
         self,
@@ -376,6 +376,9 @@ class TestConfigFlowZoneSteps:
                 CONF_ZONE_NAME: "Home",
                 "location": {"latitude": -33.8688, "longitude": 151.2093},
             },
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_mode": "separate"}
         )
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -420,6 +423,9 @@ class TestConfigFlowZoneSteps:
             },
         )
         result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_mode": "separate"}
+        )
+        result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {
                 CONF_RADIUS_BUSHFIRE: 100,
@@ -459,6 +465,9 @@ class TestConfigFlowZoneSteps:
                 CONF_ZONE_NAME: "Home",
                 "location": {"latitude": -33.8688, "longitude": 151.2093},
             },
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_mode": "separate"}
         )
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -541,6 +550,9 @@ class TestConfigFlowPersonSteps:
             {CONF_PERSON_ENTITY_ID: "person.registry_person"},
         )
         result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_mode": "separate"}
+        )
+        result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {},
         )
@@ -571,6 +583,9 @@ class TestConfigFlowPersonSteps:
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {CONF_PERSON_ENTITY_ID: "person.some_user"},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_mode": "separate"}
         )
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -605,8 +620,11 @@ class TestConfigFlowPersonSteps:
             result["flow_id"],
             {CONF_PERSON_ENTITY_ID: "person.john"},
         )
-        assert result["step_id"] == "person_radius"
+        assert result["step_id"] == "person_radius_mode"
 
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_mode": "separate"}
+        )
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {},  # Use default radii
@@ -641,6 +659,9 @@ class TestConfigFlowPersonSteps:
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {CONF_PERSON_ENTITY_ID: "person.jane"},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_mode": "separate"}
         )
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -681,6 +702,9 @@ class TestConfigFlowPersonSteps:
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {CONF_PERSON_ENTITY_ID: "person.john"},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_mode": "separate"}
         )
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -762,6 +786,9 @@ class TestOptionsFlow:
             },
         )
         result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_mode": "separate"}
+        )
+        result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {},
         )
@@ -773,6 +800,10 @@ class TestOptionsFlow:
         result = await hass.config_entries.options.async_init(entry.entry_id)
 
         assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "radius_mode"
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"radius_mode": "separate"}
+        )
         assert result["step_id"] == "radius"
 
         # Update radius values
@@ -818,6 +849,9 @@ class TestOptionsFlow:
             {CONF_PERSON_ENTITY_ID: "person.john"},
         )
         result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_mode": "separate"}
+        )
+        result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {},
         )
@@ -829,6 +863,10 @@ class TestOptionsFlow:
         result = await hass.config_entries.options.async_init(entry.entry_id)
 
         assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "radius_mode"
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"radius_mode": "separate"}
+        )
         assert result["step_id"] == "radius"
 
         # Update radius values
@@ -913,8 +951,11 @@ class TestConfigFlowZoneCoverage:
             },
         )
         assert result["type"] is FlowResultType.FORM
-        assert result["step_id"] == "zone_radius"
+        assert result["step_id"] == "zone_radius_mode"
 
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"radius_mode": "separate"}
+        )
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {},

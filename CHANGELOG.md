@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **Set all alert radii together and keep individual values** - Zone and person setup and options can apply one radius to all incident types, keep selected types at their own value, and show a review before anything is saved. Cancel leaves the entry unchanged. Radii are whole kilometres from 1 to 500; stored keys and entity IDs do not change. If radii are saved elsewhere while an options dialog is open, it shows the newer values on a review and needs a new confirmation, also when one key press sends the form twice. Saving radii keeps any other stored options (#254)
+
 ### Changed
 
 - **Diagnostics report leftover map markers** - The diagnostics download now counts this entry's `geo_location` registry rows in `marker_registry`, without names or IDs. It is read-only and removes nothing. See [Troubleshooting](docs/troubleshooting.md#marker-registry-counts) (#124)

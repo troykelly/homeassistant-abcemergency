@@ -2908,6 +2908,30 @@ class TestContainmentDetection:
         assert coordinator._history_removed is False
         coordinator._store.async_save.assert_not_awaited()
 
+    async def test_store_write_error_is_retried_on_unchanged_poll(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Retry snapshots when Home Assistant Store swallows a write failure."""
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._seen_incidents["incident"] = datetime.now(UTC).isoformat()
+        coordinator._store.async_save = AsyncMock(side_effect=OSError("write failed"))
+
+        with pytest.raises(OSError):
+            await coordinator._save_seen_incidents()
+        assert coordinator._has_persisted_seen_incidents is False
+        coordinator._store.async_save.side_effect = None
+        await coordinator._save_seen_incidents()
+        assert coordinator._store.async_save.await_count == 2
+
     async def test_save_failure_keeps_snapshot_dirty_for_retry(
         self,
         hass: HomeAssistant,
@@ -3000,6 +3024,29 @@ class TestContainmentDetection:
         assert "old" not in coordinator._seen_incidents
         assert coordinator._store.async_save.await_count == 1
 
+    async def test_initial_empty_refresh_persists_for_restart_suppression(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Persist the empty initial snapshot so restart does not announce old IDs."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={"emergencies": [], "features": []}
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._store.async_save = AsyncMock()
+
+        await coordinator._async_update_data()
+
+        coordinator._store.async_save.assert_awaited_once_with({"seen_incidents": {}})
+
     async def test_empty_unchanged_history_is_not_saved(
         self,
         hass: HomeAssistant,
@@ -3022,7 +3069,7 @@ class TestContainmentDetection:
         await coordinator._async_update_data()
         await coordinator._async_update_data()
 
-        assert coordinator._store.async_save.await_count == 0
+        assert coordinator._store.async_save.await_count == 1
         assert coordinator._first_refresh is False
 
     async def test_person_gps_loss_expires_history_without_extending_timestamp(

@@ -17,16 +17,18 @@ from custom_components.abcemergency.const import (
     CONF_STATE,
     CONF_ZONE_NAME,
     DOMAIN,
+    INSTANCE_TYPE_PERSON,
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
     AlertLevel,
 )
-from custom_components.abcemergency.models import CoordinatorData
+from custom_components.abcemergency.models import CoordinatorData, EmergencyIncident
 from custom_components.abcemergency.sensor import (
     COMMON_SENSOR_DESCRIPTIONS,
     LOCATION_SENSOR_DESCRIPTIONS,
     ABCEmergencySensor,
     _get_incidents_list_attrs,
+    _get_incidents_list_by_alert_level_attrs,
     _get_incidents_list_by_type_attrs,
     _get_nearest_incident_attrs,
     _incident_to_dict,
@@ -340,6 +342,447 @@ class TestGetIncidentsListByTypeAttrs:
         """Test state mode has null containing_count for type filter."""
         result = _get_incidents_list_by_type_attrs(mock_coordinator_data_state, "Bushfire")
         assert result["containing_count"] is None
+
+
+class TestPerSnapshotIncidentProjection:
+    """Test per-snapshot grouping and common incident serialization."""
+
+    def test_type_and_level_attributes_reuse_projection(
+        self, mock_coordinator_data: CoordinatorData
+    ) -> None:
+        """Repeated group reads scan and convert each incident only once."""
+        from unittest.mock import patch
+
+        with (
+            patch(
+                "custom_components.abcemergency.sensor._incident_to_dict", wraps=_incident_to_dict
+            ) as convert,
+        ):
+            for _ in range(2):
+                _get_incidents_list_by_type_attrs(mock_coordinator_data, "Bushfire")
+                _get_incidents_list_by_type_attrs(mock_coordinator_data, "Flood")
+                _get_incidents_list_by_alert_level_attrs(mock_coordinator_data, AlertLevel.ADVICE)
+                _get_incidents_list_attrs(mock_coordinator_data)
+
+        assert convert.call_count == len(mock_coordinator_data.incidents)
+
+    def test_projection_is_snapshot_local_and_attributes_are_isolated(
+        self, mock_coordinator_data: CoordinatorData
+    ) -> None:
+        """A copied snapshot reprojects and callers cannot mutate cached fields."""
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        first = _get_incidents_list_attrs(mock_coordinator_data)["incidents"]
+        first[0]["headline"] = "caller mutation"
+        copied = replace(mock_coordinator_data)
+        with patch(
+            "custom_components.abcemergency.sensor._incident_to_dict", wraps=_incident_to_dict
+        ) as convert:
+            second = _get_incidents_list_attrs(copied)["incidents"]
+        assert second[0]["headline"] != "caller mutation"
+        assert convert.call_count == len(copied.incidents)
+
+    def test_sensor_outputs_match_legacy_reference_across_modes(
+        self,
+        mock_incident_bushfire: EmergencyIncident,
+        mock_incident_flood: EmergencyIncident,
+        mock_incident_storm: EmergencyIncident,
+    ) -> None:
+        """All sensor attributes equal fixed legacy outputs for each mode."""
+        from dataclasses import replace
+
+        def literal_record(
+            incident: EmergencyIncident, contains_point: bool | None
+        ) -> dict[str, object]:
+            """Independent expected sensor record mapping."""
+            return {
+                "id": incident.id,
+                "headline": incident.headline,
+                "alert_level": incident.alert_level,
+                "official_warning_tier": incident.official_warning_tier,
+                "hazard_severity": incident.hazard_severity,
+                "warning_freshness": incident.warning_freshness,
+                "warning_age_seconds": incident.warning_age_seconds,
+                "warning_age_text": None,
+                "warning_status": "current",
+                "source": incident.source,
+                "warning_url": incident.warning_url,
+                "event_type": incident.event_type,
+                "distance_km": incident.distance_km,
+                "direction": incident.direction,
+                "contains_point": incident.contains_point,
+                "has_polygon": incident.has_polygon,
+            }
+
+        incidents = [
+            replace(
+                mock_incident_bushfire,
+                id="bushfire-1",
+                distance_km=0.0,
+                contains_point=True,
+                official_warning_tier="Emergency Warning",
+                hazard_severity="extreme",
+            ),
+            replace(
+                mock_incident_flood,
+                id="flood-1",
+                alert_level=AlertLevel.WATCH_AND_ACT,
+                distance_km=3.25,
+                contains_point=True,
+                official_warning_tier="Watch and Act",
+                hazard_severity="severe",
+            ),
+            replace(
+                mock_incident_storm,
+                id="storm-1",
+                alert_level=AlertLevel.EMERGENCY,
+                event_type="Storm",
+                contains_point=False,
+                hazard_severity="moderate",
+            ),
+            replace(
+                mock_incident_bushfire,
+                id="bushfire-2",
+                headline="Second bushfire",
+                alert_level=AlertLevel.EMERGENCY,
+                event_type="Bushfire",
+                contains_point=True,
+                hazard_severity="high",
+            ),
+            replace(
+                mock_incident_flood,
+                id="flood-2",
+                headline="Second flood",
+                alert_level=AlertLevel.ADVICE,
+                event_type="Flood",
+                contains_point=True,
+                hazard_severity="moderate",
+            ),
+            replace(
+                mock_incident_storm,
+                id="storm-2",
+                headline="Second storm",
+                alert_level=AlertLevel.WATCH_AND_ACT,
+                event_type="Storm",
+                contains_point=True,
+                hazard_severity="low",
+            ),
+        ]
+        output_records = [
+            literal_record(incidents[0], True),
+            literal_record(incidents[1], True),
+            literal_record(incidents[2], False),
+            literal_record(incidents[3], True),
+            literal_record(incidents[4], True),
+            literal_record(incidents[5], True),
+        ]
+        bushfire_records = [output_records[0], output_records[3]]
+        flood_records = [output_records[1], output_records[4]]
+        storm_records = [output_records[2], output_records[5]]
+        emergency_records = [output_records[0], output_records[2], output_records[3]]
+        watch_records = [output_records[1], output_records[5]]
+        advice_records = [output_records[4]]
+        containing_records_by_type = {"Bushfire": 2, "Flood": 1, "Storm": 1}
+        expected = {
+            INSTANCE_TYPE_STATE: {
+                "warning_state": {
+                    "location_available": True,
+                    "feed_complete": True,
+                    "inside_count": 4,
+                    "inside_official_warning_tier": "Emergency Warning",
+                    "nearby_count": 6,
+                    "nearby_official_warning_tier": "Emergency Warning",
+                },
+                "incidents_total": {
+                    "incidents": output_records,
+                    "containing_count": None,
+                    "inside_polygon": None,
+                    "highest_containing_level": None,
+                    "highest_containing_official_warning_tier": None,
+                    "highest_hazard_severity": None,
+                },
+                "bushfires": {
+                    "incidents": bushfire_records,
+                    "containing_count": None,
+                },
+                "floods": {
+                    "incidents": flood_records,
+                    "containing_count": None,
+                },
+                "storms": {
+                    "incidents": storm_records,
+                    "containing_count": None,
+                },
+                "emergency_warnings": {
+                    "incidents": emergency_records,
+                    "containing_count": None,
+                },
+                "watch_and_acts": {
+                    "incidents": watch_records,
+                    "containing_count": None,
+                },
+                "advices": {
+                    "incidents": advice_records,
+                    "containing_count": None,
+                },
+            },
+            INSTANCE_TYPE_ZONE: {
+                "warning_state": {
+                    "location_available": True,
+                    "feed_complete": True,
+                    "inside_count": 4,
+                    "inside_official_warning_tier": "Emergency Warning",
+                    "nearby_count": 6,
+                    "nearby_official_warning_tier": "Emergency Warning",
+                },
+                "incidents_total": {
+                    "incidents": output_records,
+                    "containing_count": 4,
+                    "inside_polygon": True,
+                    "highest_containing_level": AlertLevel.EMERGENCY,
+                    "highest_containing_official_warning_tier": "Emergency Warning",
+                    "highest_hazard_severity": "extreme",
+                },
+                "incidents_nearby": {
+                    "incidents": output_records,
+                    "containing_count": 4,
+                    "inside_polygon": True,
+                    "highest_containing_level": AlertLevel.EMERGENCY,
+                    "highest_containing_official_warning_tier": "Emergency Warning",
+                    "highest_hazard_severity": "extreme",
+                },
+                "bushfires": {
+                    "incidents": bushfire_records,
+                    "containing_count": 2,
+                },
+                "floods": {
+                    "incidents": flood_records,
+                    "containing_count": 2,
+                },
+                "storms": {
+                    "incidents": storm_records,
+                    "containing_count": containing_records_by_type["Storm"],
+                },
+                "emergency_warnings": {
+                    "incidents": emergency_records,
+                    "containing_count": 2,
+                },
+                "watch_and_acts": {
+                    "incidents": watch_records,
+                    "containing_count": 2,
+                },
+                "advices": {
+                    "incidents": advice_records,
+                    "containing_count": 1,
+                },
+            },
+            INSTANCE_TYPE_PERSON: {
+                "warning_state": {
+                    "location_available": True,
+                    "feed_complete": True,
+                    "inside_count": 4,
+                    "inside_official_warning_tier": "Emergency Warning",
+                    "nearby_count": 6,
+                    "nearby_official_warning_tier": "Emergency Warning",
+                },
+                "incidents_total": {
+                    "incidents": output_records,
+                    "containing_count": 4,
+                    "inside_polygon": True,
+                    "highest_containing_level": AlertLevel.EMERGENCY,
+                    "highest_containing_official_warning_tier": "Emergency Warning",
+                    "highest_hazard_severity": "extreme",
+                },
+                "incidents_nearby": {
+                    "incidents": output_records,
+                    "containing_count": 4,
+                    "inside_polygon": True,
+                    "highest_containing_level": AlertLevel.EMERGENCY,
+                    "highest_containing_official_warning_tier": "Emergency Warning",
+                    "highest_hazard_severity": "extreme",
+                },
+                "bushfires": {
+                    "incidents": bushfire_records,
+                    "containing_count": 2,
+                },
+                "floods": {
+                    "incidents": flood_records,
+                    "containing_count": 2,
+                },
+                "storms": {
+                    "incidents": storm_records,
+                    "containing_count": containing_records_by_type["Storm"],
+                },
+                "emergency_warnings": {
+                    "incidents": emergency_records,
+                    "containing_count": 2,
+                },
+                "watch_and_acts": {
+                    "incidents": watch_records,
+                    "containing_count": 2,
+                },
+                "advices": {
+                    "incidents": advice_records,
+                    "containing_count": 1,
+                },
+            },
+        }
+        for mode, goldens in expected.items():
+            data = CoordinatorData(
+                instance_type=mode,
+                incidents=incidents,
+                nearest_incident=incidents[0],
+                total_count=len(incidents),
+                nearby_count=len(incidents),
+                nearest_distance_km=3.25,
+                highest_alert_level=AlertLevel.EMERGENCY,
+                highest_official_warning_tier="Emergency Warning",
+                highest_hazard_severity="extreme",
+                incidents_by_type={"Bushfire": 2, "Flood": 2, "Storm": 2},
+                containing_incidents=[
+                    incidents[0],
+                    incidents[1],
+                    incidents[3],
+                    incidents[5],
+                ],
+                highest_containing_official_warning_tier="Emergency Warning",
+                inside_polygon=True,
+                inside_emergency_warning=True,
+                inside_watch_and_act=True,
+                inside_advice=True,
+                highest_containing_alert_level=AlertLevel.EMERGENCY,
+            )
+            expected_values: dict[str, int | float | str | None] = {
+                "incidents_total": 6,
+                "highest_alert_level": AlertLevel.EMERGENCY,
+                "highest_official_warning_tier": "Emergency Warning",
+                "highest_hazard_severity": "extreme",
+                "bushfires": 2,
+                "floods": 2,
+                "storms": 2,
+                "emergency_warnings": 3,
+                "watch_and_acts": 2,
+                "advices": 1,
+                "last_successful_feed_check": None,
+            }
+            if mode != INSTANCE_TYPE_STATE:
+                expected_values.update(
+                    {"incidents_nearby": 6, "nearest_incident": 3.25, "warning_state": "inside"}
+                )
+            if mode != INSTANCE_TYPE_STATE:
+                location_data = replace(data, nearest_distance_km=0.0)
+                assert LOCATION_SENSOR_DESCRIPTIONS[1].value_fn(location_data) == 0.0
+            for description in (*COMMON_SENSOR_DESCRIPTIONS, *LOCATION_SENSOR_DESCRIPTIONS):
+                if description.location_only and mode == INSTANCE_TYPE_STATE:
+                    continue
+                assert description.value_fn(data) == expected_values[description.key], (
+                    mode,
+                    description.key,
+                )
+                if description.attr_fn is not None and description.key != "nearest_incident":
+                    assert description.attr_fn(data) == goldens[description.key], (
+                        mode,
+                        description.key,
+                    )
+            assert LOCATION_SENSOR_DESCRIPTIONS[1].attr_fn(data) == {
+                "headline": "Bushfire at Test Location",
+                "alert_level": AlertLevel.EMERGENCY,
+                "official_warning_tier": "Emergency Warning",
+                "hazard_severity": "extreme",
+                "warning_freshness": incidents[0].warning_freshness,
+                "warning_age_seconds": incidents[0].warning_age_seconds,
+                "event_type": "Bushfire",
+                "direction": incidents[0].direction,
+                "contains_point": True,
+                "has_polygon": incidents[0].has_polygon,
+                "notification_incident": None,
+            }
+
+    def test_two_entry_snapshots_keep_independent_projection_caches(
+        self, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """Snapshots belonging to separate entries never share serialized records."""
+        from dataclasses import replace
+
+        first = CoordinatorData(incidents=[mock_incident_bushfire])
+        second_incident = replace(
+            mock_incident_bushfire, headline="Second entry", source="Agency B"
+        )
+        second = CoordinatorData(incidents=[second_incident])
+        assert (
+            _get_incidents_list_attrs(first)["incidents"][0]["headline"]
+            == "Bushfire at Test Location"
+        )
+        assert _get_incidents_list_attrs(second)["incidents"][0]["headline"] == "Second entry"
+        assert first._sensor_projection is not second._sensor_projection
+
+    def test_alert_level_values_use_projection_without_rescanning(
+        self, mock_coordinator_data: CoordinatorData
+    ) -> None:
+        """Alert counters share the projection cache across repeated reads."""
+        from unittest.mock import patch
+
+        from custom_components.abcemergency.sensor import COMMON_SENSOR_DESCRIPTIONS
+
+        class CountedIncidents(list[EmergencyIncident]):
+            iterations = 0
+
+            def __iter__(self):
+                self.iterations += 1
+                return super().__iter__()
+
+        counted = CountedIncidents(mock_coordinator_data.incidents)
+        data = CoordinatorData(incidents=counted)
+        descriptions = {
+            description.key: description
+            for description in COMMON_SENSOR_DESCRIPTIONS
+            if description.key in {"emergency_warnings", "watch_and_acts", "advices"}
+        }
+
+        with patch(
+            "custom_components.abcemergency.sensor._incident_to_dict",
+            wraps=_incident_to_dict,
+        ) as convert:
+            for _ in range(4):
+                for description in descriptions.values():
+                    description.value_fn(data)
+            assert convert.call_count == len(counted)
+        assert len(counted) == len(mock_coordinator_data.incidents)
+        assert counted.iterations == 2
+
+    def test_replacement_snapshot_recomputes_warning_age_and_metadata(
+        self, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """A new snapshot serializes updated warning age and authority metadata."""
+        from dataclasses import replace
+
+        old = replace(
+            mock_incident_bushfire,
+            warning_age_seconds=60,
+            warning_freshness="current",
+            source="Old agency",
+        )
+        data = CoordinatorData(incidents=[old])
+        assert _get_incidents_list_attrs(data)["incidents"][0]["warning_age_seconds"] == 60
+        new = replace(old, headline="New", warning_age_seconds=3600, source="New agency")
+        updated = replace(data, incidents=[new])
+        entry = _get_incidents_list_attrs(updated)["incidents"][0]
+        assert entry["headline"] == "New"
+        assert entry["warning_age_seconds"] == 3600
+        assert entry["source"] == "New agency"
+
+    def test_same_snapshot_mutation_does_not_change_group_output(
+        self, mock_coordinator_data: CoordinatorData
+    ) -> None:
+        """Returned attributes remain isolated from the cached dictionaries."""
+        original = _get_incidents_list_attrs(mock_coordinator_data)["incidents"]
+        original[0]["headline"] = "external mutation"
+        grouped = _get_incidents_list_by_type_attrs(mock_coordinator_data, "Bushfire")["incidents"]
+        assert grouped[0]["headline"] != "external mutation"
+        grouped[0]["headline"] = "group mutation"
+        again = _get_incidents_list_attrs(mock_coordinator_data)["incidents"]
+        assert again[0]["headline"] != "group mutation"
 
 
 class TestSensorValueFunctions:

@@ -16,7 +16,10 @@ from custom_components.abcemergency.binary_sensor import (
     BINARY_SENSOR_DESCRIPTIONS,
     CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS,
     ABCEmergencyBinarySensor,
+    _binary_incident_groups,
+    _get_containment_attributes_for_level,
     _get_emergency_attrs,
+    _get_inside_polygon_attributes,
     _get_location_emergency_attrs,
     async_setup_entry,
 )
@@ -112,6 +115,588 @@ class TestGetLocationEmergencyAttrs:
         assert attrs["count"] == 2
         assert attrs["nearest_headline"] == "Contained bushfire"
 
+    def test_same_level_containment_attributes_pair_one_record_per_incident(self) -> None:
+        """Same-level containing records are emitted once, in source order."""
+        first = MagicMock(
+            id="first",
+            alert_level=AlertLevel.EMERGENCY,
+            headline="First",
+            event_type="Bushfire",
+            instructions="Leave",
+            warning_url=None,
+        )
+        second = MagicMock(
+            id="second",
+            alert_level=AlertLevel.EMERGENCY,
+            headline="Second",
+            event_type="Flood",
+            instructions="Prepare",
+            warning_url=None,
+        )
+        data = CoordinatorData(containing_incidents=[first, second])
+        attrs = _get_containment_attributes_for_level(data, (AlertLevel.EMERGENCY,))
+        assert [entry["id"] for entry in attrs["incidents"]] == ["first", "second"]
+        assert attrs["count"] == 2
+
+    def test_multiple_levels_preserve_feed_order_for_nearest_ties(self) -> None:
+        """Combined level filters retain original ordering for equal distances."""
+        first = MagicMock(
+            id="first",
+            alert_level=AlertLevel.ADVICE,
+            distance_km=2.0,
+            headline="Advice first",
+            direction="N",
+        )
+        second = MagicMock(
+            id="second",
+            alert_level=AlertLevel.EMERGENCY,
+            distance_km=2.0,
+            headline="Emergency second",
+            direction="E",
+        )
+        data = CoordinatorData(instance_type=INSTANCE_TYPE_ZONE, incidents=[first, second])
+        attrs = _get_location_emergency_attrs(data, (AlertLevel.EMERGENCY, AlertLevel.ADVICE))
+        assert attrs["nearest_headline"] == "Advice first"
+
+    def test_level_combinations_match_filter_then_dedup_reference(self) -> None:
+        """Every level filter matches legacy ordered filtering before dedup."""
+        incidents = [
+            MagicMock(id="a", alert_level=AlertLevel.ADVICE, distance_km=1.0, headline="A1"),
+            MagicMock(id="b", alert_level=AlertLevel.EMERGENCY, distance_km=1.0, headline="B1"),
+            MagicMock(id="a", alert_level=AlertLevel.EMERGENCY, distance_km=1.0, headline="A2"),
+            MagicMock(id="c", alert_level=AlertLevel.WATCH_AND_ACT, distance_km=1.0, headline="C"),
+            MagicMock(id="b", alert_level=AlertLevel.ADVICE, distance_km=1.0, headline="B2"),
+        ]
+        containing = [
+            MagicMock(id="a", alert_level=AlertLevel.ADVICE, distance_km=1.0, headline="A3")
+        ]
+        data = CoordinatorData(
+            instance_type=INSTANCE_TYPE_ZONE,
+            incidents=incidents,
+            containing_incidents=containing,
+        )
+        all_levels = (AlertLevel.ADVICE, AlertLevel.WATCH_AND_ACT, AlertLevel.EMERGENCY)
+        for mask in range(1 << len(all_levels)):
+            levels = tuple(level for index, level in enumerate(all_levels) if mask & (1 << index))
+            reference: dict[str, MagicMock] = {}
+            for incident in [*incidents, *containing]:
+                if incident.alert_level in levels:
+                    reference[incident.id] = incident
+            expected = list(reference.values())
+            attrs = _get_location_emergency_attrs(data, levels)
+            if not expected:
+                assert attrs == {}
+                continue
+            assert attrs["count"] == len(expected)
+            nearest = min(expected, key=lambda incident: incident.distance_km)
+            assert attrs["nearest_headline"] == nearest.headline
+
+    def test_duplicate_ids_keep_last_occurrence_and_its_feed_position(self) -> None:
+        """Duplicate incident IDs retain legacy dict overwrite semantics."""
+        before = MagicMock(
+            id="before", alert_level=AlertLevel.EMERGENCY, distance_km=2.0, headline="Before"
+        )
+        first = MagicMock(
+            id="same", alert_level=AlertLevel.ADVICE, distance_km=8.0, headline="First"
+        )
+        after = MagicMock(
+            id="after", alert_level=AlertLevel.EMERGENCY, distance_km=2.0, headline="After"
+        )
+        last = MagicMock(
+            id="same", alert_level=AlertLevel.EMERGENCY, distance_km=2.0, headline="Last"
+        )
+        data = CoordinatorData(
+            instance_type=INSTANCE_TYPE_ZONE, incidents=[before, first, after, last]
+        )
+        attrs = _get_location_emergency_attrs(data, (AlertLevel.EMERGENCY, AlertLevel.ADVICE))
+        assert attrs["count"] == 3
+        assert attrs["nearest_headline"] == "Before"
+
+    def test_multiple_reads_build_index_once_per_snapshot(self) -> None:
+        """Binary warning attributes reuse a snapshot-local level index."""
+        incident = MagicMock(id="one", alert_level=AlertLevel.EMERGENCY, distance_km=1.0)
+        data = CoordinatorData(incidents=[incident])
+        first = _binary_incident_groups(data)
+        assert _binary_incident_groups(data) is first
+
+        replacement = CoordinatorData(incidents=[incident])
+        assert _binary_incident_groups(replacement) is not first
+
+    def test_binary_replacement_snapshot_refreshes_warning_metadata(
+        self, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """Replacement snapshots rebuild cached containment status and source fields."""
+        from dataclasses import replace
+
+        old = replace(
+            mock_incident_bushfire,
+            warning_age_seconds=60,
+            warning_freshness="current",
+            source="Old agency",
+        )
+        first = CoordinatorData(containing_incidents=[old])
+        initial = _get_inside_polygon_attributes(first)["incidents"][0]
+        assert initial["warning_age_text"] == "1 minute ago"
+        assert initial["source"] == "Old agency"
+        new = replace(
+            old,
+            headline="Updated warning",
+            warning_age_seconds=3600,
+            warning_freshness="stale",
+            source="New agency",
+        )
+        second = dataclasses.replace(first, containing_incidents=[new])
+        refreshed = _get_inside_polygon_attributes(second)["incidents"][0]
+        assert refreshed["headline"] == "Updated warning"
+        assert refreshed["warning_age_text"] == "1 hour ago"
+        assert refreshed["warning_status"] != initial["warning_status"]
+        assert refreshed["source"] == "New agency"
+
+    def test_all_binary_outputs_match_legacy_reference_across_modes(self) -> None:
+        """Every binary description retains legacy outputs for all instance modes."""
+        from custom_components.abcemergency.binary_sensor import (
+            _is_active_alert,
+        )
+
+        records = [
+            MagicMock(
+                id="advice",
+                alert_level=AlertLevel.ADVICE,
+                distance_km=2.0,
+                headline="Advice",
+                direction="N",
+            ),
+            MagicMock(
+                id="emergency",
+                alert_level=AlertLevel.EMERGENCY,
+                distance_km=4.0,
+                headline="Emergency",
+                direction="S",
+            ),
+        ]
+        expected = {
+            INSTANCE_TYPE_STATE: {
+                "active_alert": True,
+                "emergency_warning": {"count": 1, "headline": "Emergency"},
+                "watch_and_act": {"count": 1, "headline": "Emergency"},
+                "advice": {"count": 2, "headline": "Advice"},
+            },
+            INSTANCE_TYPE_ZONE: {
+                "active_alert": True,
+                "emergency_warning": {
+                    "count": 1,
+                    "nearest_headline": "Emergency",
+                    "nearest_distance_km": 4.0,
+                    "nearest_direction": "S",
+                },
+                "watch_and_act": {
+                    "count": 1,
+                    "nearest_headline": "Emergency",
+                    "nearest_distance_km": 4.0,
+                    "nearest_direction": "S",
+                },
+                "advice": {
+                    "count": 2,
+                    "nearest_headline": "Advice",
+                    "nearest_distance_km": 2.0,
+                    "nearest_direction": "N",
+                },
+            },
+            INSTANCE_TYPE_PERSON: {
+                "active_alert": True,
+                "emergency_warning": {
+                    "count": 1,
+                    "nearest_headline": "Emergency",
+                    "nearest_distance_km": 4.0,
+                    "nearest_direction": "S",
+                },
+                "watch_and_act": {
+                    "count": 1,
+                    "nearest_headline": "Emergency",
+                    "nearest_distance_km": 4.0,
+                    "nearest_direction": "S",
+                },
+                "advice": {
+                    "count": 2,
+                    "nearest_headline": "Advice",
+                    "nearest_distance_km": 2.0,
+                    "nearest_direction": "N",
+                },
+            },
+        }
+        for mode, expected_values in expected.items():
+            data = CoordinatorData(
+                instance_type=mode,
+                incidents=list(records),
+                total_count=2,
+                nearby_count=2,
+                highest_alert_level=AlertLevel.EMERGENCY,
+            )
+            actual = {}
+            for description in BINARY_SENSOR_DESCRIPTIONS:
+                if description.key == "active_alert":
+                    actual[description.key] = _is_active_alert(data)
+                else:
+                    actual[description.key] = (
+                        description.attr_fn(data) if description.attr_fn else None
+                    )
+            assert actual == expected_values
+
+    def test_complete_mode_outputs_include_all_binary_descriptions_and_mutation_isolation(
+        self,
+    ) -> None:
+        """Literal outputs cover every binary description, duplicate levels, ties, zero, and containment."""
+
+        emergency = EmergencyIncident(
+            id="emergency-zero",
+            headline="Emergency zero",
+            alert_level=AlertLevel.EMERGENCY,
+            alert_text="Emergency Warning",
+            event_type="Bushfire",
+            event_icon="fire",
+            status="Active",
+            size=None,
+            source="Agency E",
+            location=Coordinate(-33.0, 151.0),
+            updated=datetime(2026, 1, 1, tzinfo=UTC),
+            distance_km=0.0,
+            direction="N",
+            official_warning_tier="Emergency Warning",
+            instructions="Leave now",
+            warning_url="https://www.abc.net.au/emergency/warning/emergency-zero",
+        )
+        tie_emergency = dataclasses.replace(
+            emergency,
+            id="emergency-tie",
+            headline="Emergency tie",
+            distance_km=0.0,
+            direction="S",
+            instructions="Prepare now",
+        )
+        watch = dataclasses.replace(
+            emergency,
+            id="watch",
+            headline="Watch",
+            alert_level=AlertLevel.WATCH_AND_ACT,
+            alert_text="Watch and Act",
+            event_type="Flood",
+            distance_km=3.0,
+            official_warning_tier="Watch and Act",
+            instructions="Act now",
+        )
+        advice = dataclasses.replace(
+            emergency,
+            id="advice",
+            headline="Advice",
+            alert_level=AlertLevel.ADVICE,
+            alert_text="Advice",
+            event_type="Storm",
+            distance_km=8.0,
+            official_warning_tier="Advice",
+            instructions="Stay informed",
+        )
+        containment_only = dataclasses.replace(
+            emergency,
+            id="only-contained",
+            headline="Containment only",
+            distance_km=None,
+            alert_level=AlertLevel.ADVICE,
+        )
+        fractional = dataclasses.replace(
+            emergency,
+            id="emergency-fractional",
+            headline="Emergency fractional",
+            distance_km=3.25,
+            direction="NE",
+        )
+        nearby = [emergency, tie_emergency, watch, advice]
+        containing = [emergency, watch, advice, containment_only]
+        expected_location = {
+            "active_alert": (True, None),
+            "emergency_warning": (
+                True,
+                {
+                    "count": 2,
+                    "nearest_headline": "Emergency zero",
+                    "nearest_distance_km": 0.0,
+                    "nearest_direction": "N",
+                },
+            ),
+            "watch_and_act": (
+                True,
+                {
+                    "count": 3,
+                    "nearest_headline": "Emergency zero",
+                    "nearest_distance_km": 0.0,
+                    "nearest_direction": "N",
+                },
+            ),
+            "advice": (
+                True,
+                {
+                    "count": 5,
+                    "nearest_headline": "Emergency zero",
+                    "nearest_distance_km": 0.0,
+                    "nearest_direction": "N",
+                },
+            ),
+        }
+        expected_containing = {
+            "inside_polygon": (
+                True,
+                {
+                    "containing_count": 4,
+                    "highest_alert_level": AlertLevel.EMERGENCY,
+                    "highest_official_warning_tier": "",
+                    "incidents": [
+                        {
+                            "id": "emergency-zero",
+                            "headline": "Emergency zero",
+                            "alert_level": "extreme",
+                            "alert_text": "Emergency Warning",
+                            "hazard_severity": "",
+                            "official_warning_tier": "Emergency Warning",
+                            "event_type": "Bushfire",
+                            "source": "Agency E",
+                            "warning_freshness": "current",
+                            "warning_age_text": None,
+                            "warning_status": "current",
+                            "instructions": "Leave now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                        {
+                            "id": "watch",
+                            "headline": "Watch",
+                            "alert_level": "severe",
+                            "alert_text": "Watch and Act",
+                            "hazard_severity": "",
+                            "official_warning_tier": "Watch and Act",
+                            "event_type": "Flood",
+                            "source": "Agency E",
+                            "warning_freshness": "current",
+                            "warning_age_text": None,
+                            "warning_status": "current",
+                            "instructions": "Act now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                        {
+                            "id": "advice",
+                            "headline": "Advice",
+                            "alert_level": "moderate",
+                            "alert_text": "Advice",
+                            "hazard_severity": "",
+                            "official_warning_tier": "Advice",
+                            "event_type": "Storm",
+                            "source": "Agency E",
+                            "warning_freshness": "current",
+                            "warning_age_text": None,
+                            "warning_status": "current",
+                            "instructions": "Stay informed",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                        {
+                            "id": "only-contained",
+                            "headline": "Containment only",
+                            "alert_level": "moderate",
+                            "alert_text": "Emergency Warning",
+                            "hazard_severity": "",
+                            "official_warning_tier": "Emergency Warning",
+                            "event_type": "Bushfire",
+                            "source": "Agency E",
+                            "warning_freshness": "current",
+                            "warning_age_text": None,
+                            "warning_status": "current",
+                            "instructions": "Leave now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                    ],
+                },
+            ),
+            "inside_emergency_warning": (
+                True,
+                {
+                    "count": 1,
+                    "incidents": [
+                        {
+                            "id": "emergency-zero",
+                            "headline": "Emergency zero",
+                            "event_type": "Bushfire",
+                            "instructions": "Leave now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        }
+                    ],
+                },
+            ),
+            "inside_watch_and_act": (
+                True,
+                {
+                    "count": 2,
+                    "incidents": [
+                        {
+                            "id": "emergency-zero",
+                            "headline": "Emergency zero",
+                            "event_type": "Bushfire",
+                            "instructions": "Leave now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                        {
+                            "id": "watch",
+                            "headline": "Watch",
+                            "event_type": "Flood",
+                            "instructions": "Act now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                    ],
+                },
+            ),
+            "inside_advice": (
+                True,
+                {
+                    "count": 4,
+                    "incidents": [
+                        {
+                            "id": "emergency-zero",
+                            "headline": "Emergency zero",
+                            "event_type": "Bushfire",
+                            "instructions": "Leave now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                        {
+                            "id": "watch",
+                            "headline": "Watch",
+                            "event_type": "Flood",
+                            "instructions": "Act now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                        {
+                            "id": "advice",
+                            "headline": "Advice",
+                            "event_type": "Storm",
+                            "instructions": "Stay informed",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                        {
+                            "id": "only-contained",
+                            "headline": "Containment only",
+                            "event_type": "Bushfire",
+                            "instructions": "Leave now",
+                            "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                        },
+                    ],
+                },
+            ),
+        }
+        # A separate location snapshot makes the fractional incident nearest.
+        emergency_description = next(
+            description
+            for description in BINARY_SENSOR_DESCRIPTIONS
+            if description.key == "emergency_warning"
+        )
+        fractional_data = CoordinatorData(
+            instance_type=INSTANCE_TYPE_ZONE,
+            incidents=[fractional],
+            highest_alert_level=AlertLevel.EMERGENCY,
+        )
+        assert emergency_description.attr_fn(fractional_data) == {
+            "count": 1,
+            "nearest_headline": "Emergency fractional",
+            "nearest_distance_km": 3.2,
+            "nearest_direction": "NE",
+        }
+        for mode in (INSTANCE_TYPE_STATE, INSTANCE_TYPE_ZONE, INSTANCE_TYPE_PERSON):
+            expected_mode = expected_location.copy()
+            if mode == INSTANCE_TYPE_STATE:
+                expected_mode.update(
+                    {
+                        "emergency_warning": (True, {"count": 2, "headline": "Emergency zero"}),
+                        "watch_and_act": (True, {"count": 3, "headline": "Emergency zero"}),
+                        "advice": (True, {"count": 4, "headline": "Emergency zero"}),
+                    }
+                )
+            data = CoordinatorData(
+                instance_type=mode,
+                incidents=nearby,
+                containing_incidents=containing,
+                total_count=len(nearby),
+                nearby_count=len(nearby),
+                inside_polygon=True,
+                inside_emergency_warning=True,
+                inside_watch_and_act=True,
+                inside_advice=True,
+                highest_alert_level=AlertLevel.EMERGENCY,
+                highest_containing_alert_level=AlertLevel.EMERGENCY,
+            )
+            for description in BINARY_SENSOR_DESCRIPTIONS:
+                state, attrs = expected_mode[description.key]
+                assert description.is_on_fn(data) is state
+                if attrs is not None:
+                    assert description.attr_fn(data) == attrs
+            if mode != INSTANCE_TYPE_STATE:
+                for description in CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS:
+                    state, attrs = expected_containing[description.key]
+                    assert description.is_on_fn(data) is state
+                    returned = description.attr_fn(data)
+                    if description.key == "inside_polygon":
+                        assert returned == attrs, (mode, description.key)
+                    else:
+                        assert returned == attrs, (mode, description.key)
+                    for item in returned["incidents"]:
+                        item.clear()
+                    assert description.attr_fn(data) == attrs
+
+    def test_binary_attribute_mutation_is_isolated(self) -> None:
+        """Caller mutation cannot change serialized containment attributes."""
+        incident = MagicMock(
+            id="one",
+            alert_level=AlertLevel.EMERGENCY,
+            headline="Original",
+            event_type="Bushfire",
+            instructions="Leave",
+            warning_url=None,
+            alert_text="Emergency",
+            hazard_severity="extreme",
+            official_warning_tier="Emergency Warning",
+            source="Agency",
+            warning_freshness="current",
+            warning_age_seconds=30,
+        )
+        data = CoordinatorData(containing_incidents=[incident])
+        first = _get_inside_polygon_attributes(data)
+        first["incidents"][0]["headline"] = "Mutated"
+        attrs = _get_inside_polygon_attributes(data)
+        assert attrs["incidents"][0]["headline"] == "Original"
+
+    def test_binary_attribute_reads_reuse_one_index(self) -> None:
+        """Repeated counter and containment reads retain one cached index."""
+        from unittest.mock import patch
+
+        class CountedIncidents(list[MagicMock]):
+            iterations = 0
+
+            def __iter__(self):
+                self.iterations += 1
+                return super().__iter__()
+
+        incidents = CountedIncidents(
+            [
+                MagicMock(id=str(i), alert_level=AlertLevel.EMERGENCY, distance_km=float(i))
+                for i in range(20)
+            ]
+        )
+        containing = list(incidents)
+        data = CoordinatorData(incidents=incidents, containing_incidents=containing)
+        with patch(
+            "custom_components.abcemergency.binary_sensor._binary_incident_groups",
+            wraps=_binary_incident_groups,
+        ) as lookup:
+            for _ in range(5):
+                _get_emergency_attrs(data, (AlertLevel.ADVICE, AlertLevel.EMERGENCY))
+                _get_location_emergency_attrs(data, (AlertLevel.ADVICE, AlertLevel.EMERGENCY))
+                _get_containment_attributes_for_level(data, (AlertLevel.EMERGENCY,))
+        assert lookup.call_count == 15
+        assert incidents.iterations == 6
+        assert len(data._binary_projection.by_level[AlertLevel.EMERGENCY]) == 20
+
 
 class TestGetEmergencyAttrs:
     """Test the _get_emergency_attrs helper function."""
@@ -145,7 +730,6 @@ class TestGetEmergencyAttrs:
             (AlertLevel.EMERGENCY, AlertLevel.WATCH_AND_ACT),
         )
         assert result["count"] == 2
-        # Should return nearest (bushfire at 10.5 km)
         assert result["nearest_headline"] == "Bushfire at Test Location"
         assert result["nearest_distance_km"] == 10.5
 

@@ -7013,38 +7013,60 @@ class TestIssue247BoundedStateFetch:
 
     def test_incomplete_snapshot_takes_maximum_severity_and_retains_containment(self) -> None:
         """Advice data cannot downgrade a prior Emergency Warning snapshot."""
+        prior_incident = EmergencyIncident(
+            id="same",
+            headline="Contained emergency",
+            alert_level="extreme",
+            alert_text="Emergency Warning",
+            event_type="Bushfire",
+            event_icon="fire",
+            status="Active",
+            size=None,
+            source="ABC",
+            location=Coordinate(-37.1, 144.1),
+            updated=datetime.now(UTC),
+            hazard_severity="extreme",
+            official_warning_tier="Emergency Warning",
+            distance_km=7.8,
+            direction="NE",
+            contains_point=True,
+        )
         previous = CoordinatorData(
-            incidents=[
-                EmergencyIncident(
-                    id="old",
-                    headline="old",
-                    alert_level="extreme",
-                    alert_text="Emergency Warning",
-                    event_type="Bushfire",
-                    event_icon="fire",
-                    status="Active",
-                    size=None,
-                    source="ABC",
-                    location=Coordinate(-37.1, 144.1),
-                    updated=datetime.now(UTC),
-                    hazard_severity="extreme",
-                    official_warning_tier="Emergency Warning",
-                )
-            ],
+            instance_type=INSTANCE_TYPE_ZONE,
+            incidents=[prior_incident],
             total_count=1,
             highest_alert_level="extreme",
             highest_official_warning_tier="Emergency Warning",
             highest_hazard_severity="extreme",
-            containing_incidents=[],
+            containing_incidents=[prior_incident],
             inside_polygon=True,
             inside_emergency_warning=True,
             highest_containing_alert_level="extreme",
             highest_containing_official_warning_tier="Emergency Warning",
         )
+        current_incident = replace(
+            prior_incident,
+            alert_level="moderate",
+            alert_text="Advice",
+            headline="Current advice outside",
+            official_warning_tier="Advice",
+            distance_km=2.3,
+            contains_point=False,
+        )
+        emergency_tie = replace(
+            prior_incident,
+            id="other",
+            headline="Other emergency",
+            distance_km=2.3,
+            direction="SW",
+            contains_point=False,
+        )
         current = CoordinatorData(
-            highest_alert_level="moderate",
-            highest_official_warning_tier="Advice",
-            highest_hazard_severity="moderate",
+            instance_type=INSTANCE_TYPE_ZONE,
+            incidents=[current_incident, emergency_tie],
+            highest_alert_level="extreme",
+            highest_official_warning_tier="Emergency Warning",
+            highest_hazard_severity="extreme",
             inside_polygon=False,
         )
         merged = ABCEmergencyCoordinator._preserve_incomplete_snapshot(previous, current)
@@ -7061,6 +7083,40 @@ class TestIssue247BoundedStateFetch:
             d for d in BINARY_SENSOR_DESCRIPTIONS if d.key == "emergency_warning"
         )
         assert emergency_binary.is_on_fn(merged)
+        assert merged.containing_incidents == [prior_incident]
+        assert merged.containing_incidents[0].alert_level == "extreme"
+        assert merged.incidents[0].alert_level == "moderate"
+        assert [incident.id for incident in merged.incidents] == ["same", "other"]
+        # Model what a containing duplicate does in the full concatenated feed: its later
+        # occurrence wins the value but retains the initial key position.
+        legacy_order = {
+            incident.id: incident for incident in [*merged.incidents, *merged.containing_incidents]
+        }
+        assert list(legacy_order.values()) == [prior_incident, emergency_tie]
+        assert emergency_binary.attr_fn is not None
+        assert emergency_binary.attr_fn(merged) == {
+            "count": 2,
+            "nearest_headline": "Other emergency",
+            "nearest_distance_km": 2.3,
+            "nearest_direction": "SW",
+        }
+
+        watch_binary = next(d for d in BINARY_SENSOR_DESCRIPTIONS if d.key == "watch_and_act")
+        advice_binary = next(d for d in BINARY_SENSOR_DESCRIPTIONS if d.key == "advice")
+        assert watch_binary.attr_fn is not None
+        assert advice_binary.attr_fn is not None
+        assert watch_binary.attr_fn(merged) == {
+            "count": 2,
+            "nearest_headline": "Other emergency",
+            "nearest_distance_km": 2.3,
+            "nearest_direction": "SW",
+        }
+        assert advice_binary.attr_fn(merged) == {
+            "count": 2,
+            "nearest_headline": "Other emergency",
+            "nearest_distance_km": 2.3,
+            "nearest_direction": "SW",
+        }
 
     async def test_incomplete_initial_snapshot_is_explicitly_uncertain(
         self,

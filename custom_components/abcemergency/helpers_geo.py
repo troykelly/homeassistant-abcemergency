@@ -7,7 +7,10 @@ efficient repeated containment checks.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
 from shapely.geometry import Point, Polygon
@@ -18,6 +21,14 @@ if TYPE_CHECKING:
     from .models import EmergencyIncident
 
 _LOGGER = logging.getLogger(__name__)
+_PREPARED_CACHE_MAX_ENTRIES = 256
+_PREPARED_CACHE: OrderedDict[str, list[Any]] = OrderedDict()
+
+
+def _polygon_cache_key(polygons: list[StoredPolygon]) -> str:
+    """Return a content key that includes every exterior and interior ring."""
+    payload = json.dumps(polygons, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def stored_polygon_to_shapely(poly_data: StoredPolygon) -> Polygon:
@@ -76,13 +87,22 @@ def get_prepared_polygons(incident: EmergencyIncident) -> list[Any]:
     if incident._prepared_polygons is not None:
         return incident._prepared_polygons
 
-    # Build and cache prepared polygons
-    if incident.polygons:
-        incident._prepared_polygons = _build_prepared_polygons(incident.polygons)
-    else:
-        incident._prepared_polygons = []
+    # Cache immutable geometry content across newly parsed poll incidents.
+    polygons = incident.polygons or []
+    cache_key = _polygon_cache_key(polygons)
+    cached = _PREPARED_CACHE.get(cache_key)
+    if cached is not None:
+        _PREPARED_CACHE.move_to_end(cache_key)
+        incident._prepared_polygons = cached
+        return cached
 
-    return incident._prepared_polygons
+    prepared = _build_prepared_polygons(polygons)
+    _PREPARED_CACHE[cache_key] = prepared
+    _PREPARED_CACHE.move_to_end(cache_key)
+    if len(_PREPARED_CACHE) > _PREPARED_CACHE_MAX_ENTRIES:
+        _PREPARED_CACHE.popitem(last=False)
+    incident._prepared_polygons = prepared
+    return prepared
 
 
 def point_in_polygons(
@@ -119,6 +139,11 @@ def point_in_polygons(
             continue
 
     return False
+
+
+def prepare_incident_geometry(incident: EmergencyIncident) -> list[Any]:
+    """Build or retrieve prepared geometry for one incident."""
+    return get_prepared_polygons(incident)
 
 
 def point_in_incident(

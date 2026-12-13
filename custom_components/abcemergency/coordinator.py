@@ -12,6 +12,7 @@ The coordinator supports three instance types:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -70,7 +71,7 @@ from .helpers import (
     sanitize_plain_text,
     sanitize_web_url,
 )
-from .helpers_geo import point_in_incident
+from .helpers_geo import point_in_incident, prepare_incident_geometry
 from .models import Coordinate, CoordinatorData, EmergencyIncident
 from .notification import select_notification_incident
 from .warning_levels import (
@@ -135,6 +136,12 @@ class _FeatureMetadata(NamedTuple):
 
 
 # Shared default when a card's id has no matching feature; every field is None.
+def _prepare_geometry_batch(incidents: list[EmergencyIncident]) -> None:
+    """Prepare one bounded set of polygon geometries in the executor."""
+    for incident in incidents:
+        prepare_incident_geometry(incident)
+
+
 _EMPTY_FEATURE_METADATA = _FeatureMetadata(
     alert_level=None,
     alert_type=None,
@@ -621,7 +628,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         _LOGGER.debug("Fetching emergency data for zone at %s, %s", self._latitude, self._longitude)
         filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
-        data = self._process_location_emergencies(
+        data = await self._async_process_location_emergencies(
             filtered_emergencies,
             self._latitude,
             self._longitude,
@@ -684,7 +691,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         _LOGGER.debug("Fetching emergency data for person at %s, %s", latitude, longitude)
         filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
-        data = self._process_location_emergencies(
+        data = await self._async_process_location_emergencies(
             filtered_emergencies,
             latitude,
             longitude,
@@ -760,6 +767,27 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             feed_incomplete=self._last_feed_incomplete,
         )
 
+    async def _async_process_location_emergencies(
+        self,
+        emergencies: list[Emergency],
+        latitude: float,
+        longitude: float,
+        instance_type: Literal["zone", "person"],
+        features: list[Feature] | None = None,
+    ) -> CoordinatorData:
+        """Prepare polygon geometry in bounded worker batches before loop work."""
+        incidents = self._create_location_incidents(emergencies, latitude, longitude, features)
+        for offset in range(0, len(incidents), 8):
+            batch = [
+                incident for incident in incidents[offset : offset + 8] if incident.has_polygon
+            ]
+            if batch:
+                await self.hass.async_add_executor_job(_prepare_geometry_batch, batch)
+            await asyncio.sleep(0)
+        return self._process_location_emergencies_from_incidents(
+            incidents, latitude, longitude, instance_type
+        )
+
     def _process_location_emergencies(
         self,
         emergencies: list[Emergency],
@@ -768,25 +796,24 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         instance_type: Literal["zone", "person"],
         features: list[Feature] | None = None,
     ) -> CoordinatorData:
-        """Process emergencies for zone/person mode (with distance filtering).
+        """Keep synchronous compatibility for existing integrations and tests."""
+        return self._process_location_emergencies_from_incidents(
+            self._create_location_incidents(emergencies, latitude, longitude, features),
+            latitude,
+            longitude,
+            instance_type,
+        )
 
-        CRITICAL: Containment is checked for ALL incidents BEFORE radius filtering.
-        This ensures that large polygons whose centroid is far away but which still
-        contain the monitored point are properly detected.
-
-        Args:
-            emergencies: List of emergency objects from the API.
-            latitude: Reference latitude.
-            longitude: Reference longitude.
-            instance_type: Type of instance (zone or person).
-
-        Returns:
-            Processed coordinator data.
-        """
-        all_incidents: list[EmergencyIncident] = []
+    def _create_location_incidents(
+        self,
+        emergencies: list[Emergency],
+        latitude: float,
+        longitude: float,
+        features: list[Feature] | None,
+    ) -> list[EmergencyIncident]:
+        """Create parsed incidents and preserve incomplete-feed tracking."""
+        incidents: list[EmergencyIncident] = []
         feature_metadata = self._feature_alert_metadata(features or [])
-        unparsed_count = 0
-
         for emergency in emergencies:
             matched = feature_metadata.get(emergency.get("id", ""), _EMPTY_FEATURE_METADATA)
             incident = self._create_incident(
@@ -802,12 +829,20 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 feature_source_url=matched.source_url,
                 feature_affected_abc_region=matched.affected_abc_region,
             )
-            if incident:
-                all_incidents.append(incident)
+            if incident is not None:
+                incidents.append(incident)
             else:
-                unparsed_count += 1
                 self._last_feed_incomplete = True
+        return incidents
 
+    def _process_location_emergencies_from_incidents(
+        self,
+        all_incidents: list[EmergencyIncident],
+        latitude: float,
+        longitude: float,
+        instance_type: Literal["zone", "person"],
+    ) -> CoordinatorData:
+        """Compute containment and publish the location snapshot on the loop."""
         # CRITICAL: Check containment for ALL incidents BEFORE radius filtering
         # This is required because a polygon's centroid may be far away but the
         # polygon itself may still contain the monitored point (issue #73)
@@ -875,7 +910,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             location_available=True,
             current_latitude=latitude,
             current_longitude=longitude,
-            feed_incomplete=unparsed_count > 0 or self._last_feed_incomplete,
+            feed_incomplete=self._last_feed_incomplete,
             alert_unclassified=any(
                 not incident.alert_level
                 for incident in [*nearby_incidents, *containment_data["containing_incidents"]]

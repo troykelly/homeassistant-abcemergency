@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
@@ -5571,6 +5572,72 @@ async def test_geometry_collection_extracts_all_polygons_independent_of_order(
     )
     assert point_in_incident(-33.5, 151.1, second_area_point) is True
     assert point_in_incident(-33.5, 151.5, second_area_point) is False
+
+
+@pytest.mark.asyncio
+async def test_zone_update_yields_to_event_loop_before_geometry_processing(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_zone: MockConfigEntry,
+) -> None:
+    """Prepare polygon data in a worker so a slow build does not block the loop."""
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        mock_client,
+        mock_config_entry_zone,
+        instance_type=INSTANCE_TYPE_ZONE,
+        latitude=-33.5,
+        longitude=151.0,
+    )
+    emergency: Emergency = {
+        "id": "polygon",
+        "headline": "Area",
+        "to": "/emergency/warning/polygon",
+        "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate", "style": "moderate"},
+        "emergencyTimestampPrepared": {"updatedTime": "2025-12-06T05:53:02+00:00"},
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {"type": "Bushfire", "size": None, "status": "Active", "source": "RFS"},
+        "geometry": {
+            "type": "Polygon",
+            "coordinates": [
+                [[150.0, -34.0], [152.0, -34.0], [152.0, -33.0], [150.0, -33.0], [150.0, -34.0]]
+            ],
+        },
+    }
+    mock_client.async_get_emergencies_by_state = AsyncMock(
+        return_value={"emergencies": [emergency], "features": []}
+    )
+    await hass.async_block_till_done()
+    from custom_components.abcemergency import coordinator as coordinator_module
+
+    assert (
+        coordinator._process_location_emergencies([], -33.5, 151.0, INSTANCE_TYPE_ZONE).total_count
+        == 0
+    )
+
+    thread_ids: list[int] = []
+    loop = hass.loop
+    coordinator.hass.async_add_executor_job = lambda target, *args: loop.run_in_executor(
+        None, target, *args
+    )
+
+    original_prepare = coordinator_module._prepare_geometry_batch
+
+    def observe_worker(incidents: list[EmergencyIncident]) -> None:
+        thread_ids.append(threading.get_ident())
+        original_prepare(incidents)
+
+    with (
+        patch.object(coordinator_module, "_prepare_geometry_batch", side_effect=observe_worker),
+        patch.object(
+            coordinator_module.asyncio, "sleep", wraps=coordinator_module.asyncio.sleep
+        ) as sleep,
+    ):
+        result = await coordinator._update_zone_mode()
+
+    assert thread_ids and thread_ids[0] != threading.get_ident()
+    sleep.assert_awaited_once_with(0)
+    assert result.inside_polygon is True
 
 
 @pytest.mark.asyncio

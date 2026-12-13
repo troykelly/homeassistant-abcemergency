@@ -8,6 +8,8 @@ import pytest
 
 from custom_components.abcemergency.const import StoredPolygon
 from custom_components.abcemergency.helpers_geo import (
+    _PREPARED_CACHE,
+    _PREPARED_CACHE_MAX_ENTRIES,
     get_prepared_polygons,
     point_in_incident,
     point_in_polygons,
@@ -379,6 +381,107 @@ class TestGetPreparedPolygons:
         prepared = get_prepared_polygons(incident)
         # Only the valid polygon should be included
         assert len(prepared) == 1
+
+
+class TestPreparedGeometryContentCache:
+    """Test bounded preparation reuse across polls and content changes."""
+
+    def test_same_geometry_reuses_preparation(self) -> None:
+        _PREPARED_CACHE.clear()
+        polygon: StoredPolygon = {
+            "outer_ring": [
+                [100.0, 100.0],
+                [110.0, 100.0],
+                [110.0, 110.0],
+                [100.0, 110.0],
+                [100.0, 100.0],
+            ],
+            "inner_rings": None,
+        }
+        first = EmergencyIncident(
+            id="same-id",
+            headline="Area",
+            alert_level="",
+            alert_text="",
+            event_type="Bushfire",
+            event_icon="fire",
+            status=None,
+            size=None,
+            source="Test",
+            location=Coordinate(105.0, 105.0),
+            updated=datetime.now(UTC),
+            polygons=[polygon],
+            has_polygon=True,
+        )
+        second = EmergencyIncident(
+            id="same-id",
+            headline="Area",
+            alert_level="",
+            alert_text="",
+            event_type="Bushfire",
+            event_icon="fire",
+            status=None,
+            size=None,
+            source="Test",
+            location=Coordinate(105.0, 105.0),
+            updated=datetime.now(UTC),
+            polygons=[polygon],
+            has_polygon=True,
+        )
+        assert get_prepared_polygons(first) is get_prepared_polygons(second)
+
+    def test_ring_changes_invalidate_cache_and_cache_is_bounded(self) -> None:
+        base: StoredPolygon = {
+            "outer_ring": [
+                [200.0, 200.0],
+                [210.0, 200.0],
+                [210.0, 210.0],
+                [200.0, 210.0],
+                [200.0, 200.0],
+            ],
+            "inner_rings": None,
+        }
+        changed: StoredPolygon = {
+            "outer_ring": base["outer_ring"],
+            "inner_rings": [
+                [[202.0, 202.0], [203.0, 202.0], [203.0, 203.0], [202.0, 203.0], [202.0, 202.0]]
+            ],
+        }
+
+        def incident(polygon: StoredPolygon) -> EmergencyIncident:
+            return EmergencyIncident(
+                id="same-id",
+                headline="Area",
+                alert_level="",
+                alert_text="",
+                event_type="Bushfire",
+                event_icon="fire",
+                status=None,
+                size=None,
+                source="Test",
+                location=Coordinate(205.0, 205.0),
+                updated=datetime.now(UTC),
+                polygons=[polygon],
+                has_polygon=True,
+            )
+
+        _PREPARED_CACHE.clear()
+        original = incident(base)
+        changed_incident = incident(changed)
+        assert get_prepared_polygons(original) is not get_prepared_polygons(changed_incident)
+        for index in range(_PREPARED_CACHE_MAX_ENTRIES + 1):
+            unique = {
+                "outer_ring": [
+                    [float(index + 300), 0.0],
+                    [float(index + 301), 0.0],
+                    [float(index + 301), 1.0],
+                    [float(index + 300), 1.0],
+                    [float(index + 300), 0.0],
+                ],
+                "inner_rings": None,
+            }
+            get_prepared_polygons(incident(unique))
+        assert len(_PREPARED_CACHE) <= _PREPARED_CACHE_MAX_ENTRIES
 
 
 class TestPointInIncident:

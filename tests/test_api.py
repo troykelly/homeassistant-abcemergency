@@ -274,6 +274,9 @@ class TestIssue247RateLimit:
         from datetime import UTC, datetime, timedelta
 
         api_client._cooldown_until = datetime.now(UTC) - timedelta(seconds=1)
+        import custom_components.abcemergency.api as api_module
+
+        api_module._RATE_LIMIT_UNTIL = None
         response = AsyncMock()
         response.raise_for_status = MagicMock()
         response.json = AsyncMock(return_value={})

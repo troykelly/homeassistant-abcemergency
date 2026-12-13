@@ -390,6 +390,7 @@ class TestCoordinatorUpdateStateMode:
         data = await coordinator._async_update_data()
 
         assert isinstance(data, CoordinatorData)
+        assert data.feed_incomplete is False
         assert data.total_count == 3
         assert data.instance_type == INSTANCE_TYPE_STATE
         assert data.nearby_count is None  # Not applicable for state mode

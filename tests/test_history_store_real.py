@@ -1,4 +1,4 @@
-"""Incident-history lifecycle against the real Home Assistant ``Store`` (#252).
+"""Incident-history lifecycle against the real Home Assistant ``Store`` (#252, #256).
 
 The plugin's in-memory storage mock is switched off for this module, so every
 test reads and writes real files below ``tmp_path``. Failures are injected at
@@ -21,6 +21,7 @@ import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.core import CoreState, Event, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency import async_remove_entry
@@ -34,6 +35,7 @@ from custom_components.abcemergency.const import (
 from custom_components.abcemergency.coordinator import (
     STORAGE_KEY_PREFIX,
     ABCEmergencyCoordinator,
+    _HistoryStore,
 )
 
 ENTRY_ID = "history_entry"
@@ -115,10 +117,7 @@ def _response(*incident_ids: str) -> dict[str, object]:
                 },
                 "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
                 "cardBody": {"type": "Bush Fire", "status": "Being controlled"},
-                "geometry": {
-                    "type": "Point",
-                    "coordinates": [151.2, -33.8, 0],
-                },
+                "geometry": {"type": "Point", "coordinates": [151.2, -33.8, 0]},
             }
             for incident_id in incident_ids
         ],
@@ -453,3 +452,70 @@ async def test_load_that_migrates_the_file_does_not_deadlock(
 
     assert coordinator._seen_incident_ids == {"A"}
     assert json.loads(history_path.read_text())["minor_version"] == 1
+
+
+async def test_real_store_migrates_v1_incident_list_through_setup_and_restart(
+    hass: HomeAssistant, history_path: Path
+) -> None:
+    """Real Store loads v1 ids, preserves all ids, and setup announces only new incidents."""
+    history_path.parent.mkdir(parents=True)
+    history_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "minor_version": 1,
+                "key": KEY,
+                "data": {"seen_ids": ["A", "B"]},
+            }
+        )
+    )
+    fired = _record_new_incidents(hass)
+    entry = _entry(hass)
+
+    with patch(CLIENT) as client_class:
+        client_class.return_value = _client("A", "B", "C")
+        async with asyncio.timeout(5):
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+
+    assert fired == ["C"]
+    stored = json.loads(history_path.read_text())
+    assert stored["version"] == 2
+    assert set(stored["data"]["seen_incidents"]) == {"A", "B", "C"}
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with patch(CLIENT) as client_class:
+        client_class.return_value = _client("A", "B", "C", "D")
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert fired == ["C", "D"]
+    assert _stored_ids(history_path) == {"A", "B", "C", "D"}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("version", "data"),
+    [(0, {"seen_ids": ["A"]}), (1, {"unrecognized": []}), (3, {})],
+)
+async def test_history_store_rejects_unsupported_data_without_rewrite(
+    hass: HomeAssistant,
+    history_path: Path,
+    version: int,
+    data: dict[str, object],
+) -> None:
+    """Unsupported storage shapes fail explicitly instead of replacing history."""
+    history_path.parent.mkdir(parents=True)
+    original = {
+        "version": version,
+        "minor_version": 1,
+        "key": KEY,
+        "data": data,
+    }
+    history_path.write_text(json.dumps(original))
+    store = _HistoryStore(hass, 2, KEY)
+
+    with pytest.raises(HomeAssistantError):
+        await store.async_load()
+
+    assert json.loads(history_path.read_text()) == original

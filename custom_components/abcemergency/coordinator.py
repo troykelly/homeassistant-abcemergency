@@ -151,13 +151,27 @@ _EMPTY_FEATURE_METADATA = _FeatureMetadata(
 
 
 class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
-    """Incident history store whose save reports failure.
+    """Incident history store with safe migration and confirmed saves."""
 
-    ``Store.async_save`` logs and swallows write errors, so the data is read
-    back through the public load API of a second ``Store``. This instance
-    cannot load it: ``Store`` saves from inside its own load when it migrates
-    a file, and that load would then wait for itself.
-    """
+    async def _async_migrate_func(  # type: ignore[override]
+        self,
+        old_major_version: int,
+        old_minor_version: int,
+        old_data: dict[str, dict[str, str] | list[str]],
+    ) -> dict[str, dict[str, str] | list[str]]:
+        """Migrate supported v1 incident history to the current store format."""
+        if old_major_version == 1:
+            seen_ids = old_data.get("seen_ids")
+            if isinstance(seen_ids, list) and all(
+                isinstance(incident_id, str) and incident_id for incident_id in seen_ids
+            ):
+                now = datetime.now(UTC).isoformat()
+                return {"seen_incidents": dict.fromkeys(seen_ids, now)}
+        if old_major_version == STORAGE_VERSION:
+            return old_data
+        raise HomeAssistantError(
+            f"Unsupported incident history storage version {old_major_version}.{old_minor_version}"
+        )
 
     async def async_save(self, data: dict[str, dict[str, str] | list[str]]) -> None:
         """Save data and confirm that it reached storage.

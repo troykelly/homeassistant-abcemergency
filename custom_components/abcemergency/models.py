@@ -104,6 +104,9 @@ class EmergencyIncident:
     abc_radio_url: str | None = None
     # Cache for prepared Shapely geometries (not serializable, excluded from repr)
     _prepared_polygons: list[Any] | None = field(default=None, repr=False, compare=False)
+    _prepared_polygon_source: list[StoredPolygon] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
@@ -197,6 +200,7 @@ class CoordinatorData:
     last_successful_feed_check: datetime | None = None
     alert_unclassified: bool = False
     feed_incomplete: bool = False
+    geometry_generation: int | None = None
 
     @property
     def feed_complete(self) -> bool:

@@ -924,6 +924,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         previous: CoordinatorData, current: CoordinatorData
     ) -> CoordinatorData:
         """Retain prior alerts and containment when coverage is incomplete."""
+        observed_by_id = {
+            incident.id: incident
+            for incident in (*current.incidents, *current.containing_incidents)
+        }
         current_ids = {incident.id for incident in current.incidents}
         incidents = [*current.incidents]
         incidents.extend(
@@ -939,7 +943,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         current_by_id = {incident.id: incident for incident in incidents}
         current_containing_by_id = {incident.id: incident for incident in containing}
         for previous_incident in previous.containing_incidents:
-            current_incident = current_containing_by_id.get(previous_incident.id)
+            current_incident = observed_by_id.get(previous_incident.id)
             if current_incident is None or ALERT_LEVEL_PRIORITY.get(
                 current_incident.alert_level, 0
             ) >= ALERT_LEVEL_PRIORITY.get(previous_incident.alert_level, 0):

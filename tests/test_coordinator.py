@@ -7569,15 +7569,7 @@ class TestIssue247BoundedStateFetch:
         }
         coordinator._previously_containing_incidents = {incident.id: incident}
         outside_partial = CoordinatorData(
-            incidents=[],
-            containing_incidents=[
-                replace(
-                    incident,
-                    alert_level=AlertLevel.ADVICE,
-                    alert_text="Advice",
-                    distance_km=180,
-                )
-            ],
+            incidents=[replace(incident, alert_level=AlertLevel.ADVICE, alert_text="Advice")],
             feed_incomplete=True,
             instance_type=INSTANCE_TYPE_ZONE,
             location_available=True,
@@ -7585,7 +7577,7 @@ class TestIssue247BoundedStateFetch:
             current_longitude=144.1,
         )
         previous_data = CoordinatorData(
-            incidents=[],
+            incidents=[incident],
             containing_incidents=[incident],
             inside_polygon=True,
             inside_emergency_warning=True,
@@ -7602,10 +7594,9 @@ class TestIssue247BoundedStateFetch:
             previous_data, outside_partial
         )
         coordinator._fire_containment_events(outside_partial)
-        assert not outside_partial.incidents
+        assert outside_partial.incidents[0].alert_level == AlertLevel.EMERGENCY
         assert outside_partial.inside_emergency_warning
         assert outside_partial.containing_incidents[0].alert_level == AlertLevel.EMERGENCY
-        assert outside_partial.containing_incidents[0].distance_km == 180
         assert (
             ABCEmergencyCoordinator._preserve_incomplete_snapshot(
                 previous_data, replace(outside_partial, incidents=[incident])

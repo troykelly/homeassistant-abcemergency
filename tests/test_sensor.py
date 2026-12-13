@@ -38,15 +38,13 @@ if TYPE_CHECKING:
 
 
 class TestSensorDescriptions:
-    """Recorder exclusions retain scalar history but omit repeated live payloads."""
+    """Test sensor entity descriptions."""
 
     def test_recorder_excludes_incident_payload_lists_only(self) -> None:
         """Keep bulky attributes live without repeating them in Recorder rows."""
         assert ABCEmergencySensor._unrecorded_attributes == frozenset(
             {"incidents", "notification_incident", "warning_age_seconds", "warning_age_text"}
         )
-
-    """Test sensor entity descriptions."""
 
     def test_common_sensor_descriptions_exist(self) -> None:
         """Test that common sensor descriptions are defined."""

@@ -1,7 +1,50 @@
-# Polygon maps and Recorder history
+# Recorder history and live attributes
 
-ABC Emergency entities publish their full live state attributes for map cards and automations. Home Assistant Recorder stores scalar states, warning levels, and selected aggregate fields. Recorder omits these bulky or time-varying attributes: geo-location `geojson`, `warning_age_seconds`, and `warning_age_text`; sensor `incidents`, `notification_incident`, `warning_age_seconds`, and `warning_age_text`. Sensor `entity_ids` remain recorded and are excluded only if the user configures Recorder to exclude them.
+ABC Emergency entities publish their full attributes in the live state, for map cards and automations. Home Assistant Recorder does not copy the bulky or time-varying ones into new history rows.
 
-With the installed Home Assistant Recorder serializer, a synthetic geo-location state with 360 polygon points used 7,021 attribute bytes and one state row before exclusions. After exclusions, it used 100 bytes and one row. A synthetic sensor state with 120 repeated incident summaries used 33,570 bytes and one row before exclusions. After exclusions, it used 3,532 bytes and one row. These measurements use HA's actual state attribute serializer and count one state row per test; they do not claim a multi-refresh SQLite workload. Recorder also rejects attribute payloads above its 16,384-byte limit and stores no attributes for that row, so some high-vertex geometries were already absent from history. These exclusions apply to new Recorder rows only. They do not delete existing history or change global Recorder settings. Current GeoJSON, incident lists, notification payloads, and warning ages remain available in the live entity state and to map cards and automations. Read them with `state_attr('geo_location.<incident_entity>', 'geojson')`, `state_attr('sensor.abc_emergency_incidents_total', 'incidents')`, or the appropriate sensor attribute. The geo-location entity attributes `has_polygon` and `geometry_type` remain recorded; scalar entity state, warning level, status, and other attributes remain recorded.
+## What is not recorded
 
-To inspect recorded rows, use History or Recorder history queries. Those queries will not contain the excluded fields for new rows. Older rows retain their stored attributes until normal Recorder retention removes them. During a Home Assistant restart, live state restoration does not restore these fields from Recorder; the integration repopulates them from its next successful ABC poll. Map cards and automations can read the live state attributes with `state_attr` while the integration has current data. Do not use Recorder history as a source for live geometry, list payloads, or warning age.
+| Entities | Attributes not recorded |
+|----------|-------------------------|
+| `geo_location` markers | `geojson`, `warning_age_seconds`, `warning_age_text` |
+| Sensors | `incidents`, `notification_incident`, `warning_age_seconds`, `warning_age_text` |
+| Binary sensors | `incidents` (including the `instructions` and `warning_age_text` of each incident) |
+
+Home Assistant does not exclude any of these attributes itself.
+
+Everything else is still recorded: entity states, warning transitions, warning levels, `status`, `has_polygon`, `geometry_type`, counts, `entity_ids` and `containing_entity_ids`.
+
+## What you lose
+
+History, the logbook and history queries no longer show the excluded attributes for new rows. For example, you cannot look up a past polygon, a past incident list or past instruction text. Do not use history as a source for these values.
+
+The change does not delete or rewrite existing history, and it does not change any global Recorder setting. Older rows keep their attributes until normal retention purges them.
+
+## Measured effect
+
+`tests/test_recorder_attributes.py` runs the integration against a synthetic feed with a real Recorder and an on-disk SQLite database. The workload has two polygon warnings (360 and 1,200 vertices), five polls five minutes apart with a changing warning age, one warning downgrade, and a restart. The figures are read from the database for the integration's 24 entities. Bytes are the total size of the distinct attribute rows in `state_attributes`.
+
+| Entities | State rows (before and after) | Attribute rows before → after | Attribute bytes before → after |
+|----------|------------------------------:|------------------------------:|-------------------------------:|
+| `geo_location` | 14 | 9 → 5 | 43,038 → 1,949 |
+| Sensors | 74 | 59 → 34 | 37,548 → 5,210 |
+| Binary sensors | 30 | 23 → 19 | 19,561 → 2,613 |
+| Total | 118 | 91 → 58 | 100,147 → 9,772 |
+
+The number of state rows does not change. These are figures for this synthetic workload, not a forecast for your database.
+
+Recorder stores **no attributes at all** for a state whose attributes exceed 16,384 bytes. In this test, that already happened to the 1,200-vertex marker before the change: neither its GeoJSON nor its warning level was in history. Now that GeoJSON is excluded, its other attributes are recorded.
+
+## Read the live values
+
+Read the current values from the live state, in templates, automations and map cards:
+
+```yaml
+{{ state_attr('geo_location.abc_emergency_home_<incident_id>', 'geojson') }}
+{{ state_attr('sensor.abc_emergency_home_total_incidents', 'incidents') }}
+{{ state_attr('binary_sensor.abc_emergency_home_inside_emergency_zone', 'incidents') }}
+```
+
+Replace `home` with your instance name.
+
+After a Home Assistant restart, these attributes are not restored from Recorder. The integration fills them again from its first successful ABC poll.

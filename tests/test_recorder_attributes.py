@@ -1,101 +1,300 @@
-"""Recorder serialization tests for live ABC Emergency attributes (#251)."""
+"""Recorder persistence regression tests for live ABC Emergency attributes (#251).
+
+The integration runs against a synthetic feed with a real Recorder writing to an
+on-disk SQLite database. The same workload runs twice: once with the
+integration's Recorder exclusions switched off ("before") and once as shipped
+("after"). All reported rows and bytes are read back from the database.
+"""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
-from homeassistant.components.recorder.db_schema import StateAttributes
-from homeassistant.core import Event, State
+import pytest
+from freezegun.api import FrozenDateTimeFactory
+from homeassistant import loader
+from homeassistant.components.recorder import Recorder, get_instance, history
+from homeassistant.components.recorder.db_schema import StateAttributes, States, StatesMeta
+from homeassistant.core import HomeAssistant, State
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_test_home_assistant,
+)
+from sqlalchemy import select
 
+from custom_components.abcemergency.binary_sensor import ABCEmergencyBinarySensor
+from custom_components.abcemergency.const import CONF_ENTITY_SOURCE, DOMAIN
 from custom_components.abcemergency.geo_location import ABCEmergencyGeolocationEvent
 from custom_components.abcemergency.sensor import ABCEmergencySensor
 
+RecorderContext = Callable[[HomeAssistant], AbstractAsyncContextManager[Recorder]]
 
-def _stored_attributes(state: State) -> dict[str, object]:
-    """Serialize state attributes through the actual HA Recorder serializer."""
-    event = Event(
-        "state_changed",
-        {
-            "entity_id": state.entity_id,
-            "old_state": None,
-            "new_state": state,
+SOURCE = "abc_emergency_home"
+SMALL_ID = "SYNTHETIC-SMALL"
+# Large enough that its GeoJSON alone exceeds Recorder's 16,384 byte limit.
+LARGE_ID = "SYNTHETIC-LARGE"
+SMALL_GEO = "geo_location.abc_emergency_home_synthetic_small"
+LARGE_GEO = "geo_location.abc_emergency_home_synthetic_large"
+EXCLUDED = {
+    "geo_location": {"geojson", "warning_age_seconds", "warning_age_text"},
+    "sensor": {"incidents", "notification_incident", "warning_age_seconds", "warning_age_text"},
+    "binary_sensor": {"incidents"},
+}
+
+
+@dataclass
+class Stored:
+    """What Recorder persisted for the integration's entities."""
+
+    state_rows: int
+    attribute_rows: int
+    attribute_bytes: int
+
+
+@pytest.fixture
+def recorder_db_url(tmp_path: Path) -> str:
+    """Use an on-disk SQLite database so history survives a restart."""
+    return f"sqlite:///{tmp_path / 'recorder.db'}"
+
+
+def _emergency(incident_id: str, vertices: int, level: str, updated: str) -> dict[str, object]:
+    """Build a synthetic feed card whose polygon contains the monitored point."""
+    edge = [[151.0 + index / 100_000, -34.5] for index in range(vertices - 4)]
+    ring = [[150.0, -34.5], *edge, [153.0, -34.5], [153.0, -33.0], [150.0, -33.0]]
+    text = {"extreme": "Emergency", "severe": "Watch and Act"}[level]
+    return {
+        "id": incident_id,
+        "headline": f"Synthetic warning {incident_id}",
+        "to": f"/emergency/warning/{incident_id}",
+        "alertLevelInfoPrepared": {"text": text, "level": level},
+        "emergencyTimestampPrepared": {"date": updated, "updatedTime": updated},
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {
+            "type": "Bush Fire",
+            "status": "Active",
+            "source": "Synthetic",
+            "instructions": "Synthetic instruction text. " * 20,
         },
-    )
-    encoded = StateAttributes.shared_attrs_bytes_from_event(event, None)
-    return json.loads(encoded)
+        "geometry": {
+            "type": "GeometryCollection",
+            "geometries": [
+                {"type": "Point", "coordinates": [151.2093, -33.8688]},
+                {"type": "Polygon", "coordinates": [[*ring, ring[0]]]},
+            ],
+        },
+    }
 
 
-def test_recorder_serialization_keeps_live_attributes_and_drops_bulky_ones() -> None:
-    """HA Recorder stores only the selected fields, without changing live state."""
-    polygon = {
-        "type": "MultiPolygon",
-        "coordinates": [
-            [[[-33.0 + index / 10000, 151.0] for index in range(180)]] for _ in range(2)
+def _feed(updated: str, small_level: str) -> dict[str, object]:
+    """Build a synthetic search response."""
+    return {
+        "emergencies": [
+            _emergency(SMALL_ID, 360, small_level, updated),
+            _emergency(LARGE_ID, 1200, "severe", updated),
         ],
+        "features": [],
+        "mapBound": [[150, -35], [154, -33]],
+        "stateName": "nsw",
+        "incidentsNumber": 2,
+        "stateCount": 2,
     }
-    geo_attributes: dict[str, object] = {
-        "geojson": polygon,
-        "warning_age_seconds": 300,
-        "warning_age_text": "5 minutes",
-        "alert_level": "extreme",
-        "has_polygon": True,
-        "geometry_type": "MultiPolygon",
-        "status": "Active",
-    }
-    sensor_attributes: dict[str, object] = {
-        "incidents": [
-            {"id": f"SYNTHETIC-{index}", "summary": "synthetic " + "x" * 200}
-            for index in range(120)
-        ],
-        "notification_incident": {"id": "SYNTHETIC-0", "summary": "synthetic"},
-        "warning_age_seconds": 300,
-        "warning_age_text": "5 minutes",
-        "alert_level": "extreme",
-        "entity_ids": [f"geo_location.synthetic_{index}" for index in range(120)],
-    }
-    geo = State("geo_location.synthetic", "Fire", geo_attributes)
-    sensor = State("sensor.synthetic", "1", sensor_attributes)
-    geo.state_info = {"unrecorded_attributes": ABCEmergencyGeolocationEvent._unrecorded_attributes}
-    sensor.state_info = {"unrecorded_attributes": ABCEmergencySensor._unrecorded_attributes}
 
-    stored_geo = _stored_attributes(geo)
-    stored_sensor = _stored_attributes(sensor)
 
-    assert 5_000 < len(json.dumps(geo_attributes).encode()) < 16_384
-    assert len(json.dumps(sensor_attributes).encode()) > 20_000
-    old_geo = State("geo_location.synthetic", "Fire", geo_attributes)
-    old_geo.state_info = {"unrecorded_attributes": frozenset()}
-    old_stored_geo = _stored_attributes(old_geo)
-    old_geo_bytes = len(json.dumps(old_stored_geo).encode())
-    print(
-        "Recorder synthetic repeated incident list measurement: "
-        f"before={len(json.dumps(sensor_attributes).encode())} bytes/1 row; "
-        f"after={len(json.dumps(stored_sensor).encode())} bytes/1 row"
+def _entity_ids(hass: HomeAssistant) -> list[str]:
+    """Return every entity the integration publishes."""
+    return sorted(
+        state.entity_id
+        for state in hass.states.async_all()
+        if state.entity_id.split(".")[0] in EXCLUDED and "abc_emergency_home" in state.entity_id
     )
-    assert "geojson" not in stored_geo
-    assert "warning_age_seconds" not in stored_geo
-    assert "warning_age_text" not in stored_geo
-    assert stored_geo["alert_level"] == "extreme"
-    assert stored_geo["has_polygon"] is True
-    assert stored_geo["geometry_type"] == "MultiPolygon"
-    assert "incidents" not in stored_sensor
-    assert "notification_incident" not in stored_sensor
-    assert "warning_age_seconds" not in stored_sensor
-    assert "warning_age_text" not in stored_sensor
-    assert stored_sensor["alert_level"] == "extreme"
-    assert stored_sensor["entity_ids"] == sensor_attributes["entity_ids"]
-    assert stored_sensor["entity_ids"]
-    assert len(json.dumps(stored_geo).encode()) < 1000
-    new_geo_bytes = len(json.dumps(stored_geo).encode())
-    new_geo_rows = 1
-    print(
-        "Recorder synthetic geometry measurement: "
-        f"before={old_geo_bytes} bytes/1 row; "
-        f"after={new_geo_bytes} bytes/{new_geo_rows} row"
-    )
-    assert len(json.dumps(stored_sensor).encode()) < 10_000
 
-    # The state objects remain untouched for map and automation consumers.
-    assert geo.attributes["geojson"] == geo_attributes["geojson"]
-    assert sensor.attributes["incidents"] == sensor_attributes["incidents"]
-    assert sensor.attributes["notification_incident"] == sensor_attributes["notification_incident"]
+
+async def _commit(hass: HomeAssistant) -> None:
+    """Wait until Recorder has written everything queued so far."""
+    await hass.async_block_till_done()
+    await hass.async_add_executor_job(get_instance(hass).block_till_done)
+
+
+def _read_stored(hass: HomeAssistant, entity_ids: list[str]) -> Stored:
+    """Count the rows and attribute bytes actually in the database."""
+    with get_instance(hass).get_session() as session:
+        rows = session.execute(
+            select(StateAttributes.attributes_id, StateAttributes.shared_attrs)
+            .select_from(States)
+            .join(StatesMeta, States.metadata_id == StatesMeta.metadata_id)
+            .join(StateAttributes, States.attributes_id == StateAttributes.attributes_id)
+            .where(StatesMeta.entity_id.in_(entity_ids))
+        ).all()
+    unique = {attributes_id: str(attrs) for attributes_id, attrs in rows}
+    return Stored(len(rows), len(unique), sum(len(attrs.encode()) for attrs in unique.values()))
+
+
+def _assert_live_payloads(hass: HomeAssistant) -> None:
+    """Assert map and automation consumers still see the complete live attributes."""
+    for geo_id, vertices in ((SMALL_GEO, 360), (LARGE_GEO, 1200)):
+        geo = hass.states.get(geo_id)
+        assert geo is not None
+        assert len(geo.attributes["geojson"]["coordinates"][0]) == vertices + 1
+        assert "warning_age_seconds" in geo.attributes
+        assert "warning_age_text" in geo.attributes
+    inside = hass.states.get("binary_sensor.abc_emergency_home_inside_emergency_zone")
+    assert inside is not None
+    assert len(inside.attributes["incidents"]) == 2
+    assert "warning_age_text" in inside.attributes["incidents"][0]
+    assert sorted(inside.attributes["containing_entity_ids"]) == [LARGE_GEO, SMALL_GEO]
+    total = hass.states.get("sensor.abc_emergency_home_total_incidents")
+    assert total is not None
+    assert len(total.attributes["incidents"]) == 2
+
+
+async def _history(
+    hass: HomeAssistant, start: datetime, entity_ids: list[str]
+) -> dict[str, list[State]]:
+    """Query Recorder history the way the History panel does."""
+    result = await get_instance(hass).async_add_executor_job(
+        lambda: history.get_significant_states(
+            hass,
+            start,
+            None,
+            entity_ids,
+            include_start_time_state=False,
+            significant_changes_only=False,
+        )
+    )
+    return {
+        entity_id: [state for state in states if isinstance(state, State)]
+        for entity_id, states in result.items()
+    }
+
+
+@pytest.mark.parametrize("exclusions", [False, True], ids=["before", "after"])
+async def test_recorder_rows_across_polls_and_restart(
+    async_test_recorder: RecorderContext,
+    hass: HomeAssistant,
+    hass_storage: dict[str, object],
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_config_entry_data_zone: dict[str, object],
+    exclusions: bool,
+) -> None:
+    """Persist real entities while warnings age, then read them after a restart."""
+    if not exclusions:
+        for entity_class in (
+            ABCEmergencyGeolocationEvent,
+            ABCEmergencySensor,
+            ABCEmergencyBinarySensor,
+        ):
+            monkeypatch.setattr(
+                entity_class,
+                "_Entity__combined_unrecorded_attributes",
+                entity_class._entity_component_unrecorded_attributes,
+            )
+
+    freezer.move_to("2026-01-10 00:00:00+00:00")
+    start = datetime.now(UTC)
+    updated = (start - timedelta(minutes=1)).isoformat()
+    entry_data = {**mock_config_entry_data_zone, CONF_ENTITY_SOURCE: SOURCE}
+
+    def make_entry() -> MockConfigEntry:
+        return MockConfigEntry(
+            domain=DOMAIN,
+            data=entry_data,
+            title="Home",
+            unique_id="recorder-251",
+            entry_id="recorder_251",
+            version=3,
+        )
+
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_cls:
+        fetch = AsyncMock(return_value=_feed(updated, "extreme"))
+        client_cls.return_value.async_get_emergencies_by_state = fetch
+
+        async with async_test_recorder(hass):
+            entry = make_entry()
+            entry.add_to_hass(hass)
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await _commit(hass)
+            _assert_live_payloads(hass)
+
+            # The same warnings age across polls; the last poll downgrades one.
+            for level in ("extreme", "extreme", "extreme", "severe"):
+                freezer.tick(timedelta(minutes=5))
+                fetch.return_value = _feed(updated, level)
+                await hass.data[DOMAIN][entry.entry_id].async_refresh()
+                await _commit(hass)
+            _assert_live_payloads(hass)
+            entity_ids = _entity_ids(hass)
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            await _commit(hass)
+        await hass.async_stop(force=True)
+
+        # A new Home Assistant process on the same database.
+        freezer.tick(timedelta(minutes=5))
+        async with async_test_home_assistant() as restarted:
+            restarted.data.pop(loader.DATA_CUSTOM_COMPONENTS)
+            async with async_test_recorder(restarted):
+                assert restarted.states.get(SMALL_GEO) is None
+                fetch.return_value = _feed(updated, "extreme")
+                entry = make_entry()
+                entry.add_to_hass(restarted)
+                assert await restarted.config_entries.async_setup(entry.entry_id)
+                await _commit(restarted)
+                _assert_live_payloads(restarted)
+
+                stored: dict[str, Stored] = {}
+                for domain in ("all", *EXCLUDED):
+                    selected = [e for e in entity_ids if domain == "all" or e.startswith(domain)]
+                    stored[domain] = await get_instance(restarted).async_add_executor_job(
+                        _read_stored, restarted, selected
+                    )
+                recorded = await _history(restarted, start - timedelta(seconds=1), entity_ids)
+                assert await restarted.config_entries.async_unload(entry.entry_id)
+                await _commit(restarted)
+            await restarted.async_stop(force=True)
+
+    print(f"Recorder measurement exclusions={exclusions} entities={len(entity_ids)}: {stored}")
+
+    # Scalar history and warning transitions survive either way.
+    emergency = recorded["binary_sensor.abc_emergency_home_emergency_warning"]
+    inside = recorded["binary_sensor.abc_emergency_home_inside_emergency_warning_zone"]
+    states = [state.state for state in emergency if state.state in ("on", "off")]
+    assert [s for i, s in enumerate(states) if i == 0 or states[i - 1] != s] == ["on", "off", "on"]
+
+    small = [state for state in recorded[SMALL_GEO] if "alert_level" in state.attributes]
+    large = [state for state in recorded[LARGE_GEO] if state.state != "unavailable"]
+    assert small
+    assert large
+    if exclusions:
+        for states_of_entity in recorded.values():
+            for state in states_of_entity:
+                assert (
+                    not EXCLUDED[state.entity_id.split(".")[0]]
+                    & json.loads(json.dumps(dict(state.attributes))).keys()
+                )
+        assert all(state.attributes.get("has_polygon") for state in small)
+        # Without geometry the large marker stays under the size limit.
+        assert any(state.attributes.get("alert_level") == "severe" for state in large)
+        assert any(state.attributes.get("containing_entity_ids") for state in inside)
+    else:
+        assert any("geojson" in state.attributes for state in small)
+        # Core already drops every attribute of a row over 16,384 bytes.
+        assert all("alert_level" not in state.attributes for state in large)
+        ages = [
+            state.attributes["incidents"][0]["warning_age_text"]
+            for state in recorded["binary_sensor.abc_emergency_home_inside_emergency_zone"]
+            if state.attributes.get("incidents")
+        ]
+        # The changing age is what kept creating new attribute rows.
+        assert len(set(ages)) > 1
+    assert all(part.state_rows and part.attribute_bytes for part in stored.values())
+    # Exclusions shrink attribute storage; they cannot remove state rows.
+    if exclusions:
+        assert stored["all"].attribute_bytes < 20_000
+    else:
+        assert stored["all"].attribute_bytes > 80_000

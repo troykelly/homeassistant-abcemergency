@@ -104,11 +104,13 @@ Know when you're not just *near* an emergency, but **inside** the actual warning
 
 ### Advanced Polygon Mapping
 
-This integration exposes incident polygon boundaries as GeoJSON, enabling advanced map visualizations. Recorder keeps live GeoJSON and incident-list payloads out of new history rows to reduce database use; see [Recorder history](docs/recorder-history.md) for stored-field details and live access:
+This integration exposes incident polygon boundaries as GeoJSON, enabling advanced map visualizations:
 
 - **Polygon geometry data** - Full boundary coordinates available on geo-location entities
 - **Entity discovery** - Sensors expose `entity_ids` for dynamic geo-location entity filtering
 - **Companion map card** - See the [ABC Emergency Map Card](#companion-projects) for polygon rendering
+
+Home Assistant history does not keep GeoJSON or incident lists; they stay in the live state. See [Recorder history](docs/recorder-history.md).
 
 ---
 

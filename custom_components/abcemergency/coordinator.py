@@ -636,11 +636,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             [self._state]
         )
         data = self._process_state_emergencies(filtered_emergencies, features)
-        if not feed_complete:
-            data = replace(data, feed_incomplete=True)
         data = replace(
             data,
-            feed_incomplete=data.feed_incomplete or self._last_feed_incomplete,
+            feed_incomplete=data.feed_incomplete or not feed_complete or self._last_feed_incomplete,
         )
         self._last_successful_feed_check = datetime.now(UTC)
         return data

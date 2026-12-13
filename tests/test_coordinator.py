@@ -6791,6 +6791,69 @@ class TestIssue247BoundedStateFetch:
         assert coordinator._last_feed_incomplete
         mock_client.async_get_emergencies_by_state.assert_not_awaited()
 
+    async def test_partial_outside_escalation_preserves_previous_tier_until_return(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Partial outside escalation must be reported after positive return."""
+        from custom_components.abcemergency.const import ContainmentState
+
+        incident = EmergencyIncident(
+            id="return-escalation",
+            headline="Alert",
+            alert_level=AlertLevel.EMERGENCY,
+            alert_text="Emergency Warning",
+            event_type="Bushfire",
+            event_icon="fire",
+            status="Active",
+            size=None,
+            source="ABC",
+            location=Coordinate(-37.1, 144.1),
+            updated=datetime.now(UTC),
+            distance_km=3,
+            hazard_severity="extreme",
+            official_warning_tier="Emergency Warning",
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        coordinator._first_containment_check = False
+        coordinator._previous_containment_state = {
+            incident.id: ContainmentState(
+                was_containing=True, alert_level=AlertLevel.ADVICE, alert_text="Advice"
+            )
+        }
+        coordinator._previously_containing_incidents = {incident.id: incident}
+        outside_partial = CoordinatorData(
+            incidents=[incident],
+            feed_incomplete=True,
+            instance_type=INSTANCE_TYPE_ZONE,
+            location_available=True,
+            current_latitude=-37.1,
+            current_longitude=144.1,
+        )
+        coordinator._fire_containment_events(outside_partial)
+        assert (
+            coordinator._previous_containment_state[incident.id]["alert_level"] == AlertLevel.ADVICE
+        )
+        returned = replace(
+            outside_partial,
+            containing_incidents=[incident],
+            inside_polygon=True,
+            feed_incomplete=False,
+        )
+        with patch.object(coordinator, "_fire_severity_changed_event") as changed:
+            coordinator._fire_containment_events(returned)
+        changed.assert_called_once()
+        assert changed.call_args.kwargs["previous_alert_level"] == AlertLevel.ADVICE
+
     async def test_partial_outside_then_complete_outside_fires_single_exit(
         self,
         hass: HomeAssistant,

@@ -570,6 +570,42 @@ class TestContainmentBinarySensorDescriptions:
         desc = next(d for d in CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS if d.key == "inside_polygon")
         assert desc.translation_key == "inside_polygon"
 
+    async def test_partial_empty_snapshot_keeps_safety_binary_unknown(
+        self,
+    ) -> None:
+        """An incomplete initial feed must not publish false-off safety entities."""
+        from custom_components.abcemergency.binary_sensor import (
+            BINARY_SENSOR_DESCRIPTIONS,
+            ABCEmergencyBinarySensor,
+        )
+
+        coordinator = MagicMock()
+        coordinator.data = CoordinatorData(
+            feed_incomplete=True, alert_unclassified=True, highest_alert_level=AlertLevel.ADVICE
+        )
+        coordinator.last_update_success = True
+        mock_config_entry_zone = MockConfigEntry(
+            domain=DOMAIN,
+            data={
+                CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE,
+                CONF_ZONE_NAME: "Home",
+                CONF_LATITUDE: -33.8688,
+                CONF_LONGITUDE: 151.2093,
+            },
+            unique_id="abc_emergency_zone_home",
+        )
+        from custom_components.abcemergency.binary_sensor import (
+            CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS,
+        )
+
+        coordinator.data = dataclasses.replace(
+            coordinator.data, feed_incomplete=True, alert_unclassified=True, highest_alert_level=""
+        )
+        for desc in (*BINARY_SENSOR_DESCRIPTIONS, *CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS):
+            entity = ABCEmergencyBinarySensor(coordinator, mock_config_entry_zone, desc)
+            expected = False
+            assert entity.available is expected, desc.key
+
     def test_inside_emergency_warning_description(self) -> None:
         """Test inside_emergency_warning binary sensor description."""
         from custom_components.abcemergency.binary_sensor import (

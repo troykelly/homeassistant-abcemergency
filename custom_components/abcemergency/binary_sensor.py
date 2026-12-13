@@ -370,6 +370,19 @@ class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
         return f"geo_location.{slugify(unique_id)}"
 
     @property
+    def available(self) -> bool:
+        """Unknown incomplete coverage is unavailable, never a false safe state."""
+        if not super().available:
+            return False
+        if self.data.feed_incomplete:
+            # A positive individual binary remains useful; otherwise do not
+            # infer off because missing Advice/unclassified coverage can hide a
+            # higher tier. Only that same binary's positive result is decisive.
+            positive = self.entity_description.is_on_fn(self.data)
+            return bool(positive)
+        return True
+
+    @property
     def is_on(self) -> bool:
         """Return true if there is an active alert."""
         return self.entity_description.is_on_fn(self.data)

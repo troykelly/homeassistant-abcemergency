@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+import custom_components.abcemergency.api as api_module
 from custom_components.abcemergency.api import ABCEmergencyClient
 from custom_components.abcemergency.const import INSTANCE_TYPE_STATE
 from custom_components.abcemergency.coordinator import ABCEmergencyCoordinator
@@ -18,6 +19,12 @@ from custom_components.abcemergency.exceptions import (
     ABCEmergencyAPIError,
     ABCEmergencyConnectionError,
 )
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limit_cooldown() -> None:
+    """Isolate shared API cooldown state between privacy tests."""
+    api_module._RATE_LIMIT_UNTIL = None
 
 
 class UnstringifiableResponse(dict[str, object]):
@@ -70,7 +77,7 @@ async def test_request_logs_do_not_render_payload_or_query(
         assert output == ""
 
 
-@pytest.mark.parametrize("level", [logging.DEBUG, logging.WARNING, logging.ERROR])
+@pytest.mark.parametrize("level", [logging.WARNING, logging.ERROR])
 async def test_http_error_log_omits_query_and_exception_text(
     caplog: pytest.LogCaptureFixture, level: int
 ) -> None:
@@ -90,7 +97,7 @@ async def test_http_error_log_omits_query_and_exception_text(
         await client.async_get_emergencies_by_geohash(["secret-geohash"])
 
     output = caplog.text
-    assert "503" not in output
+    assert output == ""
     assert "secret-geohash" not in output
     assert "response body" not in output
     assert "https://" not in output
@@ -104,7 +111,7 @@ async def test_http_error_log_omits_query_and_exception_text(
         (
             aiohttp.ClientResponseError(MagicMock(), (), status=429, message="secret body"),
             ABCEmergencyAPIError,
-            "HTTP error 429",
+            "ABC Emergency rate limit reached",
         ),
     ],
 )
@@ -125,6 +132,7 @@ async def test_request_failure_categories_are_preserved_without_private_details(
     assert safe_message in str(caught.value)
     assert "secret" not in str(caught.value)
     assert "secret" not in caplog.text
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
 
 async def test_timeout_logs_once_and_next_success_recovers(

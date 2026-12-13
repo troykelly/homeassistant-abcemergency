@@ -97,6 +97,22 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
+# Bound the aggregate load when multiple entries refresh at the same time.
+_STATE_FETCH_TIMEOUT = 45
+_STATE_FETCH_LIMIT = asyncio.Semaphore(4)
+_STATE_FETCH_LIMIT_LOOP: asyncio.AbstractEventLoop | None = None
+
+
+def _state_fetch_limit() -> asyncio.Semaphore:
+    """Return a semaphore attached to the current event loop."""
+    global _STATE_FETCH_LIMIT, _STATE_FETCH_LIMIT_LOOP
+    loop = asyncio.get_running_loop()
+    if _STATE_FETCH_LIMIT_LOOP is not loop:
+        _STATE_FETCH_LIMIT = asyncio.Semaphore(4)
+        _STATE_FETCH_LIMIT_LOOP = loop
+    return _STATE_FETCH_LIMIT
+
+
 # Priority order for alert levels (highest to lowest)
 ALERT_LEVEL_PRIORITY: dict[str, int] = {
     AlertLevel.EMERGENCY: 4,
@@ -151,9 +167,13 @@ async def _async_fetch_state(
     key = (state.lower(), client.request_scope)
     request = requests.get(key)
     if request is None or request.task.done():
-        request = requests[key] = _StateRequest(
-            hass.async_create_task(client.async_get_emergencies_by_state(state))
-        )
+
+        async def fetch() -> EmergencySearchResponse:
+            async with asyncio.timeout(_STATE_FETCH_TIMEOUT):
+                async with _state_fetch_limit():
+                    return await client.async_get_emergencies_by_state(state)
+
+        request = requests[key] = _StateRequest(hass.async_create_task(fetch()))
 
         def release(task: asyncio.Task[EmergencySearchResponse]) -> None:
             if not task.cancelled():
@@ -819,6 +839,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             data = await self._update_person_mode()
         else:
             raise UpdateFailed("Unknown instance type")
+        if not data.feed_incomplete:
+            self._last_successful_feed_check = datetime.now(UTC)
         data = replace(
             data,
             last_successful_feed_check=self._last_successful_feed_check,
@@ -828,6 +850,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 else self._geometry_work_generation
             ),
         )
+        preserve_snapshot = self.data is not None and (
+            self._instance_type != INSTANCE_TYPE_PERSON
+            or self._person_location_matches(self.data, data)
+        )
+        if data.feed_incomplete and preserve_snapshot:
+            data = self._preserve_incomplete_snapshot(self.data, data)
+            data = self._preserve_previous_aggregates(self.data, data)
+        if data.feed_incomplete:
+            self._last_feed_incomplete = True
+            data = replace(data, alert_unclassified=True)
 
         # Ignore a refresh that completes after the entry was unloaded or removed.
         if not self._is_current_entry() or self._history_removed:
@@ -848,10 +880,150 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if not result_is_current:
             return data
 
-        # Fire containment events for zone/person modes
+        # Partial feeds can confirm positive containment and escalation events,
+        # but cannot establish an exit from coverage that may be missing.
         self._fire_containment_events(data)
 
         return data
+
+    @staticmethod
+    def _person_location_matches(
+        previous: CoordinatorData | None, current: CoordinatorData
+    ) -> bool:
+        """Treat small GPS jitter as the same monitored location."""
+        if previous is None:
+            return False
+        if (
+            previous.current_latitude is None
+            or previous.current_longitude is None
+            or current.current_latitude is None
+            or current.current_longitude is None
+        ):
+            return False
+        return (
+            calculate_distance(
+                previous.current_latitude,
+                previous.current_longitude,
+                current.current_latitude,
+                current.current_longitude,
+            )
+            <= 0.1
+        )
+
+    @staticmethod
+    def _preserve_incomplete_snapshot(
+        previous: CoordinatorData, current: CoordinatorData
+    ) -> CoordinatorData:
+        """Retain prior alerts and containment when coverage is incomplete."""
+        current_ids = {incident.id for incident in current.incidents}
+        incidents = [*current.incidents]
+        incidents.extend(
+            incident for incident in previous.incidents if incident.id not in current_ids
+        )
+        current_contained = {incident.id for incident in current.containing_incidents}
+        containing = [*current.containing_incidents]
+        containing.extend(
+            incident
+            for incident in previous.containing_incidents
+            if incident.id not in current_contained
+        )
+        return replace(
+            current,
+            incidents=incidents,
+            total_count=max(current.total_count, previous.total_count),
+            containing_incidents=containing,
+            highest_alert_level=max(
+                (previous.highest_alert_level, current.highest_alert_level),
+                key=lambda level: ALERT_LEVEL_PRIORITY.get(level, 0),
+            ),
+            highest_official_warning_tier=ABCEmergencyCoordinator._higher_official_tier(
+                previous.highest_official_warning_tier, current.highest_official_warning_tier
+            ),
+            highest_hazard_severity=ABCEmergencyCoordinator._higher_hazard_severity(
+                previous.highest_hazard_severity, current.highest_hazard_severity
+            ),
+            incidents_by_type={
+                key: max(
+                    previous.incidents_by_type.get(key, 0), current.incidents_by_type.get(key, 0)
+                )
+                for key in previous.incidents_by_type.keys() | current.incidents_by_type.keys()
+            },
+            alert_unclassified=previous.alert_unclassified or current.alert_unclassified,
+            inside_polygon=current.inside_polygon or previous.inside_polygon,
+            inside_emergency_warning=(
+                current.inside_emergency_warning or previous.inside_emergency_warning
+            ),
+            inside_watch_and_act=(current.inside_watch_and_act or previous.inside_watch_and_act),
+            inside_advice=current.inside_advice or previous.inside_advice,
+            highest_containing_alert_level=max(
+                (
+                    previous.highest_containing_alert_level,
+                    current.highest_containing_alert_level,
+                ),
+                key=lambda level: ALERT_LEVEL_PRIORITY.get(level, 0),
+            ),
+            highest_containing_official_warning_tier=ABCEmergencyCoordinator._higher_official_tier(
+                previous.highest_containing_official_warning_tier,
+                current.highest_containing_official_warning_tier,
+            ),
+        )
+
+    @staticmethod
+    def _higher_official_tier(first: str, second: str) -> str:
+        """Return the more severe explicitly issued warning tier."""
+        priorities = {"Advice": 1, "Watch and Act": 2, "Emergency Warning": 3}
+        return max((first, second), key=lambda tier: priorities.get(tier, 0))
+
+    @staticmethod
+    def _higher_hazard_severity(first: str, second: str) -> str:
+        """Return the higher recognized source hazard severity."""
+        priorities = {"minor": 1, "moderate": 2, "severe": 3, "extreme": 4}
+        return max((first, second), key=lambda severity: priorities.get(severity, 0))
+
+    @staticmethod
+    def _preserve_previous_aggregates(
+        previous: CoordinatorData, current: CoordinatorData
+    ) -> CoordinatorData:
+        """Keep totals and proximity winners from potentially missing states."""
+        incidents_by_type = {
+            key: max(previous.incidents_by_type.get(key, 0), current.incidents_by_type.get(key, 0))
+            for key in previous.incidents_by_type.keys() | current.incidents_by_type.keys()
+        }
+        return replace(
+            current,
+            total_count=max(previous.total_count, current.total_count),
+            nearby_count=max(previous.nearby_count or 0, current.nearby_count or 0),
+            nearest_distance_km=(
+                current.nearest_distance_km
+                if current.nearest_distance_km is not None
+                and (
+                    previous.nearest_distance_km is None
+                    or current.nearest_distance_km <= previous.nearest_distance_km
+                )
+                else previous.nearest_distance_km
+            ),
+            nearest_incident=(
+                current.nearest_incident
+                if current.nearest_distance_km is not None
+                and (
+                    previous.nearest_distance_km is None
+                    or current.nearest_distance_km <= previous.nearest_distance_km
+                )
+                else previous.nearest_incident
+            ),
+            highest_alert_level=max(
+                (previous.highest_alert_level, current.highest_alert_level),
+                key=lambda level: ALERT_LEVEL_PRIORITY.get(level, 0),
+            ),
+            highest_official_warning_tier=ABCEmergencyCoordinator._higher_official_tier(
+                previous.highest_official_warning_tier, current.highest_official_warning_tier
+            ),
+            highest_hazard_severity=ABCEmergencyCoordinator._higher_hazard_severity(
+                previous.highest_hazard_severity, current.highest_hazard_severity
+            ),
+            incidents_by_type=incidents_by_type,
+            alert_unclassified=previous.alert_unclassified or current.alert_unclassified,
+        )
 
     async def _handle_new_incident_detection(self, data: CoordinatorData) -> None:
         """Detect new incidents and fire events for them.
@@ -891,10 +1063,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         try:
             _LOGGER.debug("Fetching emergency data for configured state")
             response = await _async_fetch_state(self.hass, self._client, self._state)
-        except ABCEmergencyConnectionError as err:
+        except (ABCEmergencyConnectionError, TimeoutError) as err:
             category = (
                 "timeout"
-                if err.__cause__ and isinstance(err.__cause__, TimeoutError)
+                if isinstance(err, TimeoutError)
+                or (err.__cause__ and isinstance(err.__cause__, TimeoutError))
                 else "connection"
             )
             self._log_single_api_failure(category, None)
@@ -905,23 +1078,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         self._last_feed_incomplete = False
         self._logged_failure_signature = ()
-        # Filter emergencies to only include those from the configured state
-        # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
-            response["emergencies"],
-            response.get("features", []),
-            self._state,
+            response["emergencies"], response.get("features", []), self._state
         )
-
-        data = self._process_state_emergencies(
-            filtered_emergencies,
-            response.get("features", []),
-        )
-        data = replace(
-            data,
-            feed_incomplete=data.feed_incomplete or self._last_feed_incomplete,
-        )
-        self._last_successful_feed_check = datetime.now(UTC)
+        data = self._process_state_emergencies(filtered_emergencies, response.get("features", []))
+        data = replace(data, feed_incomplete=data.feed_incomplete or self._last_feed_incomplete)
+        if not data.feed_incomplete:
+            self._last_successful_feed_check = datetime.now(UTC)
         self._single_mode_error_key = None
         return data
 
@@ -939,9 +1102,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     async def _fetch_states_filtered(
         self, states: list[str]
     ) -> tuple[list[Emergency], list[Feature], bool]:
-        """Fetch each state, keep only its own incidents, and dedupe by ID (Issue #122).
+        """Fetch states concurrently with a shared cap and finite time budget.
 
-        A failed state is logged and skipped while other states still succeed, so
+        Results merge in request order, not completion order. A failed state is
+        logged and skipped while other states still succeed, so
         successful incidents are kept (issue #122 review). UpdateFailed is raised
         only when every requested state fails.
 
@@ -953,19 +1117,42 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         features_all: list[Feature] = []
         seen_ids: set[str] = set()
         failures: list[tuple[str, Exception]] = []
-        for state in states:
+
+        async def fetch(
+            state: str,
+        ) -> tuple[str, EmergencySearchResponse | None, Exception | None]:
             try:
                 response = await _async_fetch_state(self.hass, self._client, state)
-            except (ABCEmergencyConnectionError, ABCEmergencyAPIError) as err:
+                return state, response, None
+            except (ABCEmergencyConnectionError, ABCEmergencyAPIError, TimeoutError) as err:
+                return state, None, err
+
+        tasks = [asyncio.create_task(fetch(state)) for state in states]
+        try:
+            done, pending = await asyncio.wait(tasks, timeout=_STATE_FETCH_TIMEOUT)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+                self._last_feed_incomplete = True
+            if not done:
+                raise UpdateFailed("No state feeds completed within the refresh budget")
+            results = [task.result() for task in tasks if task in done]
+        except asyncio.CancelledError:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        for state, response, err in results:
+            if err is not None:
                 failures.append((state, err))
                 continue
-
+            assert response is not None
             # Filter to incidents tagged with this state (Issue #117)
             features = response.get("features", [])
             features_all.extend(features)
-            for emergency in self._filter_emergencies_by_state(
-                response["emergencies"], features, state
-            ):
+            emergencies = response["emergencies"]
+            for emergency in self._filter_emergencies_by_state(emergencies, features, state):
                 emergency_id = emergency.get("id", "")
                 if emergency_id and emergency_id in seen_ids:
                     continue
@@ -975,8 +1162,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Partial failure keeps successful incidents (issue #122), but the snapshot is
         # incomplete: an empty result must not read as No alert (issue #149).
         self._last_feed_incomplete = (
-            bool(failures) and len(failures) < len(states)
-        ) or self._last_feed_incomplete
+            (bool(failures) and len(failures) < len(states))
+            or self._last_feed_incomplete
+            or len(results) < len(states)
+        )
+        if not any(response is not None for _, response, _ in results) and len(results) < len(
+            states
+        ):
+            raise UpdateFailed("No state feeds returned data")
         failure_signature = tuple(
             sorted(
                 [
@@ -1013,7 +1206,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     "Connection error: ABC Emergency API request failed"
                 ) from first_err
             raise UpdateFailed("API error: ABC Emergency API request failed") from first_err
-        return filtered_all, features_all, not failures
+        return filtered_all, features_all, not failures and len(results) == len(states)
 
     async def _update_zone_mode(self) -> CoordinatorData:
         """Fetch data for zone mode (incidents near a fixed location)."""
@@ -1036,7 +1229,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             features,
         )
         data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
-        self._last_successful_feed_check = datetime.now(UTC)
+        if feed_complete and not data.feed_incomplete:
+            self._last_successful_feed_check = datetime.now(UTC)
         return data
 
     async def _update_person_mode(self) -> CoordinatorData:
@@ -1075,7 +1269,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Fetch every state whose box meets the largest configured radius (Issue #122)
         states = get_states_for_radius(latitude, longitude, max(self._radii.values()))
         if not states:
-            # Person might be outside Australia
+            # Coordinates are known but outside supported coverage, so absence
+            # of Australian feeds cannot establish global incident absence.
             _LOGGER.debug("Configured person is outside the supported area")
             return CoordinatorData(
                 incidents=[],
@@ -1084,6 +1279,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 instance_type=INSTANCE_TYPE_PERSON,
                 location_available=True,
                 feed_incomplete=True,
+                alert_unclassified=True,
                 current_latitude=latitude,
                 current_longitude=longitude,
             )
@@ -1099,7 +1295,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             features,
         )
         data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
-        self._last_successful_feed_check = datetime.now(UTC)
+        if not feed_complete:
+            data = replace(
+                data,
+                alert_unclassified=True,
+                feed_incomplete=True,
+            )
+        if feed_complete and not data.feed_incomplete:
+            self._last_successful_feed_check = datetime.now(UTC)
+        data = replace(data, last_successful_feed_check=self._last_successful_feed_check)
         return data
 
     def _process_state_emergencies(
@@ -1903,10 +2107,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if prev_state is None or not prev_state["was_containing"]:
                 self._fire_entered_polygon_event(incident, data, monitored_lat, monitored_lon)
 
+        # Incomplete coverage cannot prove exit. Preserve previous containment
+        # entries while still processing positive entered/inside/escalation state.
         # Detect EXITED polygons:
         # - Incident was containing and is now gone, OR
         # - Incident was containing and still exists but no longer contains (polygon shrank)
-        for incident_id, prev_state in self._previous_containment_state.items():
+        for incident_id, prev_state in (
+            () if data.feed_incomplete else self._previous_containment_state.items()
+        ):
             if not prev_state[
                 "was_containing"
             ]:  # pragma: no cover - already skipped at state update
@@ -1956,14 +2164,32 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         new_containment_state: dict[str, ContainmentState] = {}
         for incident in current_incident_map.values():
             is_containing = incident.id in current_containing_ids
+            previous_state = self._previous_containment_state.get(incident.id)
+            if (
+                data.feed_incomplete
+                and not is_containing
+                and previous_state is not None
+                and previous_state["was_containing"]
+            ):
+                new_containment_state[incident.id] = previous_state
+                continue
             new_containment_state[incident.id] = ContainmentState(
                 was_containing=is_containing,
                 alert_level=incident.alert_level,
                 alert_text=incident.alert_text,
             )
 
+        if data.feed_incomplete:
+            for incident_id, previous_state in self._previous_containment_state.items():
+                new_containment_state.setdefault(incident_id, previous_state)
         self._previous_containment_state = new_containment_state
-        self._previously_containing_incidents = {inc.id: inc for inc in data.containing_incidents}
+        previous_incidents = dict(self._previously_containing_incidents)
+        previous_incidents.update({inc.id: inc for inc in data.containing_incidents})
+        self._previously_containing_incidents = (
+            previous_incidents
+            if data.feed_incomplete
+            else {inc.id: inc for inc in data.containing_incidents}
+        )
 
     def _build_containment_event_data(
         self,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2402,8 +2403,8 @@ class TestContainmentDetection:
             "stateCount": 1,
         }
 
-    @pytest.fixture
-    def api_response_with_far_centroid_but_containing_polygon(self) -> dict:
+    @staticmethod
+    def _far_centroid_containing_response() -> dict:
         """API response where centroid is far but polygon still contains point.
 
         This tests the critical requirement from issue #73: containment must be
@@ -2649,6 +2650,11 @@ class TestContainmentDetection:
         data = await coordinator._async_update_data()
 
         assert data.inside_emergency_warning is True
+
+    @pytest.fixture
+    def api_response_with_far_centroid_but_containing_polygon(self) -> dict:
+        """Return a fresh far-centroid polygon response for tests."""
+        return self._far_centroid_containing_response()
 
     async def test_inside_watch_and_act_true_when_inside_severe(
         self,
@@ -7563,7 +7569,15 @@ class TestIssue247BoundedStateFetch:
         }
         coordinator._previously_containing_incidents = {incident.id: incident}
         outside_partial = CoordinatorData(
-            incidents=[replace(incident, alert_level=AlertLevel.ADVICE, alert_text="Advice")],
+            incidents=[],
+            containing_incidents=[
+                replace(
+                    incident,
+                    alert_level=AlertLevel.ADVICE,
+                    alert_text="Advice",
+                    distance_km=180,
+                )
+            ],
             feed_incomplete=True,
             instance_type=INSTANCE_TYPE_ZONE,
             location_available=True,
@@ -7571,7 +7585,7 @@ class TestIssue247BoundedStateFetch:
             current_longitude=144.1,
         )
         previous_data = CoordinatorData(
-            incidents=[incident],
+            incidents=[],
             containing_incidents=[incident],
             inside_polygon=True,
             inside_emergency_warning=True,
@@ -7588,8 +7602,16 @@ class TestIssue247BoundedStateFetch:
             previous_data, outside_partial
         )
         coordinator._fire_containment_events(outside_partial)
+        assert not outside_partial.incidents
         assert outside_partial.inside_emergency_warning
         assert outside_partial.containing_incidents[0].alert_level == AlertLevel.EMERGENCY
+        assert outside_partial.containing_incidents[0].distance_km == 180
+        assert (
+            ABCEmergencyCoordinator._preserve_incomplete_snapshot(
+                previous_data, replace(outside_partial, incidents=[incident])
+            ).incidents[0]
+            is not None
+        )
         assert outside_partial.highest_containing_alert_level == AlertLevel.EMERGENCY
         assert outside_partial.highest_containing_official_warning_tier == "Emergency Warning"
         assert (
@@ -7624,6 +7646,117 @@ class TestIssue247BoundedStateFetch:
         )
         coordinator.data = outside_partial
         assert emergency_sensor.is_on
+
+    async def test_partial_containment_only_downgrade_waits_for_complete_feed(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A far-centroid containing warning keeps its tier until complete coverage."""
+        api_response_with_far_centroid_but_containing_polygon = (
+            TestContainmentDetection._far_centroid_containing_response()
+        )
+        from custom_components.abcemergency.binary_sensor import (
+            CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS,
+            ABCEmergencyBinarySensor,
+        )
+
+        api_response_with_far_centroid_but_containing_polygon = (
+            TestContainmentDetection._far_centroid_containing_response()
+        )
+        initial_response = deepcopy(api_response_with_far_centroid_but_containing_polygon)
+        initial_emergency = initial_response["emergencies"][0]
+        initial_emergency["alertLevelInfoPrepared"] = {
+            "text": "Emergency",
+            "level": "extreme",
+            "style": "extreme",
+        }
+        advice_response = deepcopy(api_response_with_far_centroid_but_containing_polygon)
+        advice_emergency = advice_response["emergencies"][0]
+        advice_emergency["alertLevelInfoPrepared"] = {
+            "text": "Advice",
+            "level": "moderate",
+            "style": "moderate",
+        }
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=initial_response)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        containment_events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed",
+            lambda event: containment_events.append(event),
+        )
+        emergency_sensor_description = next(
+            description
+            for description in CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS
+            if description.key == "inside_emergency_warning"
+        )
+        emergency_sensor = ABCEmergencyBinarySensor(
+            coordinator, mock_config_entry_zone, emergency_sensor_description
+        )
+
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert not coordinator.data.incidents
+        assert len(coordinator.data.containing_incidents) == 1
+        assert emergency_sensor.is_on
+
+        previous_data = coordinator.data
+        retained_nearby = ABCEmergencyCoordinator._preserve_incomplete_snapshot(
+            previous_data,
+            replace(
+                previous_data,
+                incidents=[
+                    replace(previous_data.containing_incidents[0], alert_level=AlertLevel.ADVICE)
+                ],
+                containing_incidents=[
+                    replace(previous_data.containing_incidents[0], alert_level=AlertLevel.ADVICE)
+                ],
+                feed_incomplete=True,
+            ),
+        )
+        assert retained_nearby.incidents[0].alert_level == AlertLevel.EMERGENCY
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=advice_response)
+        original_fetch = coordinator._fetch_states_filtered
+
+        async def partial_fetch(states: list[str]) -> tuple[list[Emergency], list[Feature], bool]:
+            emergencies, features, _ = await original_fetch(states)
+            coordinator._last_feed_incomplete = True
+            return emergencies, features, False
+
+        coordinator._fetch_states_filtered = partial_fetch  # type: ignore[method-assign]
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert coordinator.data.feed_incomplete
+        assert not coordinator.data.incidents
+        assert len(coordinator.data.containing_incidents) == 1
+        assert coordinator.data.containing_incidents[0].alert_level == AlertLevel.EMERGENCY
+        assert emergency_sensor.is_on
+        assert emergency_sensor.extra_state_attributes["count"] == 1
+        assert containment_events == []
+
+        async def complete_fetch(states: list[str]) -> tuple[list[Emergency], list[Feature], bool]:
+            emergencies, features, _ = await original_fetch(states)
+            coordinator._last_feed_incomplete = False
+            return emergencies, features, True
+
+        coordinator._fetch_states_filtered = complete_fetch  # type: ignore[method-assign]
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert not coordinator.data.feed_incomplete
+        assert len(coordinator.data.containing_incidents) == 1
+        assert coordinator.data.containing_incidents[0].alert_level == AlertLevel.ADVICE
+        assert not emergency_sensor.is_on
+        assert len(containment_events) == 1
+        assert containment_events[0].data["previous_alert_level"] == AlertLevel.EMERGENCY
+        assert containment_events[0].data["new_alert_level"] == AlertLevel.ADVICE
 
     async def test_partial_outside_then_complete_outside_fires_single_exit(
         self,

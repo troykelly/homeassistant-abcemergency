@@ -240,7 +240,7 @@ class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
             self._data = None
             return self.migrated_data
 
-    async def _async_migrate_func(  # type: ignore[override]
+    async def _async_migrate_func(  # type: ignore[override, unused-ignore]
         self,
         old_major_version: int,
         old_minor_version: int,
@@ -297,7 +297,19 @@ class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
         if isinstance(stored, dict):
             data = stored.get("data")
             if isinstance(data, dict):
-                return data
+                result: dict[str, dict[str, str] | list[str]] = {}
+                for key, value in data.items():
+                    if (
+                        isinstance(value, dict)
+                        and all(
+                            isinstance(item_key, str) and isinstance(item, str)
+                            for item_key, item in value.items()
+                        )
+                    ) or (isinstance(value, list) and all(isinstance(item, str) for item in value)):
+                        result[key] = value
+                    else:
+                        raise HomeAssistantError(f"Invalid incident history storage in {self.key}")
+                return result
             if stored:
                 raise HomeAssistantError(f"Invalid incident history storage in {self.key}")
         elif stored:

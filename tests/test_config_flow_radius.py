@@ -7,6 +7,7 @@ submission is validated by the schema backend of the installed Core
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -16,7 +17,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant import config_entries
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -70,6 +71,12 @@ def suggested(result: dict[str, Any]) -> dict[str, Any]:
         for marker in result["data_schema"].schema
         if marker.description and "suggested_value" in marker.description
     }
+
+
+def act(result: dict[str, Any], action: str) -> dict[str, str]:
+    """Answer a review with the field name that this review asks for."""
+    (field,) = result["data_schema"].schema
+    return {str(field): action}
 
 
 @pytest.fixture
@@ -373,7 +380,8 @@ async def test_every_step_is_translated_and_survives_an_empty_submit(
         assert again["step_id"] == result["step_id"]
         copy = strings[section]["step"][result["step_id"]]
         fields = {str(key) for key in result["data_schema"].schema}
-        assert fields == set(copy["data"])
+        # The second name is only used by a review shown after a conflict.
+        assert fields == set(copy["data"]) - {"radius_action_latest"}
         used = set(re.findall(r"\{(\w+)\}", copy["description"]))
         assert used <= set(result.get("description_placeholders") or {})
 
@@ -463,7 +471,7 @@ async def test_stale_bulk_confirm_shows_the_newer_values_first(
     assert result["description_placeholders"]["earthquake_new"] == f"{expected_earthquake} km"
     assert entry.options == radii(50, 250, 75, 30, 10, 100, 25)
 
-    result = await manager.async_configure(first, {"radius_action": "confirm"})
+    result = await manager.async_configure(first, act(result, "confirm"))
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options == radii(40, expected_earthquake, 40, 40, 40, 40, 40)
@@ -482,7 +490,7 @@ async def test_save_before_the_review_is_shown_on_that_review(
 
     assert result["errors"] == {"base": "radius_conflict"}
     assert result["description_placeholders"]["earthquake_new"] == "250 km"
-    result = await manager.async_configure(first, {"radius_action": "confirm"})
+    result = await manager.async_configure(first, act(result, "confirm"))
     await hass.async_block_till_done()
     assert entry.options == radii(40, 250, 40, 40, 40, 40, 40)
 
@@ -501,10 +509,12 @@ async def test_edited_override_survives_a_concurrent_save(
 
     result = await manager.async_configure(first, {"radius_action": "confirm"})
     assert result["errors"] == {"base": "radius_conflict"}
-    result = await manager.async_configure(first, {"radius_action": "shared"})
+    result = await manager.async_configure(first, act(result, "shared"))
     assert suggested(result) == {"radius_all": 40, "keep_types": ["storm", "heat"]}
-    await manager.async_configure(first, {"radius_all": 40, "keep_types": ["storm", "heat"]})
-    await manager.async_configure(first, {"radius_action": "confirm"})
+    result = await manager.async_configure(
+        first, {"radius_all": 40, "keep_types": ["storm", "heat"]}
+    )
+    await manager.async_configure(first, act(result, "confirm"))
     await hass.async_block_till_done()
 
     assert entry.options == radii(40, 40, 200, 40, 40, 111, 40)
@@ -521,19 +531,120 @@ async def test_stale_separate_form_merges_only_edited_fields(
 
     result = await manager.async_configure(first, radii(60, 100, 75, 30, 10, 100, 25))
 
-    assert result["step_id"] == "radius"
+    assert result["step_id"] == "radius_review"
     assert result["errors"] == {"base": "radius_conflict"}
-    assert {str(key): key.default() for key in result["data_schema"].schema} == radii(
-        60, 250, 75, 30, 10, 100, 25
-    )
+    assert result["description_placeholders"] == {
+        "shared": "—",
+        "count": "7",
+        **km("_now", 50, 250, 75, 30, 10, 100, 25),
+        **km("_own", 60, 250, 75, 30, 10, 100, 25),
+        **km("_new", 60, 250, 75, 30, 10, 100, 25),
+    }
     assert entry.options == radii(50, 250, 75, 30, 10, 100, 25)
-    result = await manager.async_configure(first, radii(60, 250, 75, 30, 10, 100, 25))
+
+    # A later save still updates every field this flow did not change.
+    await save_separately(hass, entry, 50, 250, 75, 30, 10, 100, 99)
+    result = await manager.async_configure(first, act(result, "confirm"))
+    assert result["errors"] == {"base": "radius_conflict"}
+    result = await manager.async_configure(first, act(result, "confirm"))
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options == radii(60, 250, 75, 30, 10, 100, 25)
+    assert entry.options == radii(60, 250, 75, 30, 10, 100, 99)
+
+
+@pytest.mark.parametrize("path", ["separate", "review"])
+async def test_a_repeated_submit_never_confirms_a_conflict(
+    hass: HomeAssistant, api: AsyncMock, path: str
+) -> None:
+    """The frontend can send one Enter press twice; the second must not save.
+
+    Each round saves elsewhere and then sends the same input twice.
+    """
+    entry = await add_entry(hass)
+    manager = hass.config_entries.options
+    first = await open_options(hass, entry, "all" if path == "review" else "separate")
+    if path == "review":
+        result = await manager.async_configure(first, {"radius_all": 40})
+        submit: dict[str, Any] = act(result, "confirm")
+    else:
+        submit = radii(60, 100, 75, 30, 10, 100, 25)
+    rounds = 2 if path == "review" else 1
+
+    for other in (31, 32)[:rounds]:
+        await save_separately(hass, entry, 50, 100, 75, 30, 10, 100, other)
+        stored = dict(entry.options)
+        result, repeat = await asyncio.gather(
+            manager.async_configure(first, submit),
+            manager.async_configure(first, submit),
+            return_exceptions=True,
+        )
+        assert result["errors"] == {"base": "radius_conflict"}
+        assert isinstance(repeat, InvalidData)
+        await hass.async_block_till_done()
+        assert entry.options == stored
+        submit = act(result, "confirm")
+
+    result = await manager.async_configure(first, submit)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_typed_values_stay_ticked_after_a_separate_form_conflict(
+    hass: HomeAssistant, api: AsyncMock
+) -> None:
+    """A typed value equal to its default is still offered as one to keep."""
+    entry = await add_entry(hass, data=radii(70, 100, 75, 30, 10, 100, 25))
+    manager = hass.config_entries.options
+    first = await open_options(hass, entry, "separate")
+    await save_separately(hass, entry, 70, 100, 75, 30, 10, 100, 99)
+
+    result = await manager.async_configure(first, radii(50, 100, 75, 30, 10, 100, 25))
+    result = await manager.async_configure(first, act(result, "shared"))
+
+    assert suggested(result) == {"radius_all": 50, "keep_types": ["bushfire", "other"]}
 
 
 def test_conflict_error_is_translated() -> None:
     """Options explain why the values were shown again."""
     strings = json.loads((INTEGRATION / "strings.json").read_text())
     assert "changed" in strings["options"]["error"]["radius_conflict"]
+    labels = strings["options"]["step"]["radius_review"]["data"]
+    assert labels["radius_action_latest"] == labels["radius_action"]
+
+
+@pytest.mark.parametrize("path", ["separate", "review"])
+@pytest.mark.parametrize("radius_conflict", [False, True])
+async def test_save_keeps_the_latest_non_radius_options(
+    hass: HomeAssistant, api: AsyncMock, path: str, radius_conflict: bool
+) -> None:
+    """Home Assistant replaces all options, so a save must carry the other keys."""
+    entry = await add_entry(
+        hass, options={"changed": "old", "removed": True, "nested": {"list": [1, 2]}}
+    )
+    manager = hass.config_entries.options
+    flow_id = await open_options(hass, entry, "all" if path == "review" else "separate")
+    if path == "review":
+        await manager.async_configure(flow_id, {"radius_all": 40})
+
+    latest = {"changed": "new", "added": None, "nested": {"list": [1, 2]}}
+    stored = radii(50, 250, 75, 30, 10, 100, 25) if radius_conflict else {}
+    hass.config_entries.async_update_entry(entry, options={**latest, **stored})
+    await hass.async_block_till_done()
+
+    submit: dict[str, Any] = (
+        {"radius_action": "confirm"} if path == "review" else radii(60, 100, 75, 30, 10, 100, 25)
+    )
+    result = await manager.async_configure(flow_id, submit)
+    if radius_conflict:
+        assert result["errors"] == {"base": "radius_conflict"}
+        assert entry.options == {**latest, **stored}
+        result = await manager.async_configure(flow_id, act(result, "confirm"))
+    else:
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    if path == "review":
+        saved = radii(40, 40, 40, 40, 40, 40, 40)
+    else:
+        saved = radii(60, 250 if radius_conflict else 100, 75, 30, 10, 100, 25)
+    assert entry.options == {**latest, **saved}

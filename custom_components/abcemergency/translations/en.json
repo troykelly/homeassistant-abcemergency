@@ -259,7 +259,8 @@
         "title": "Review alert radii",
         "description": "Shared radius: **{shared}**. Types with their own value: **{count}**.\n\n| Incident type | Current | Own value | Final |\n|:--|--:|--:|--:|\n| Bushfire | {bushfire_now} | {bushfire_own} | **{bushfire_new}** |\n| Earthquake | {earthquake_now} | {earthquake_own} | **{earthquake_new}** |\n| Storm | {storm_now} | {storm_own} | **{storm_new}** |\n| Flood | {flood_now} | {flood_own} | **{flood_new}** |\n| Structure fire | {fire_now} | {fire_own} | **{fire_new}** |\n| Extreme heat | {heat_now} | {heat_own} | **{heat_new}** |\n| Other incidents | {other_now} | {other_own} | **{other_new}** |\n\nNothing has been saved yet.",
         "data": {
-          "radius_action": "What do you want to do?"
+          "radius_action": "What do you want to do?",
+          "radius_action_latest": "What do you want to do?"
         }
       },
       "radius_edit": {

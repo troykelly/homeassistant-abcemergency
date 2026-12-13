@@ -116,10 +116,11 @@ _RADII: dict[str, tuple[str, int]] = {
     "other": (CONF_RADIUS_OTHER, DEFAULT_RADIUS_OTHER),
 }
 _DEFAULT_SHARED_RADIUS = 50
-# Field names of the review action. A conflict switches to the other name, so
-# the schema of the new review rejects a repeat of the input that hit the
-# conflict. The frontend can send one Enter press twice.
-_ACTION_FIELDS = ("radius_action", "radius_action_latest")
+# Field names of the review action. Each conflict takes the next name and no
+# earlier name comes back, so the schema rejects a late duplicate of any
+# confirm that hit a conflict (the frontend can send one Enter press twice).
+# Each name needs a translated label, so the list is finite; then the flow aborts.
+_ACTION_FIELDS = ("radius_action", *(f"radius_action_{number}" for number in range(2, 11)))
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -175,7 +176,8 @@ class _RadiusSteps(_FlowBase):
     # Types whose draft value was typed by the user.
     _radius_typed: set[str]
     _radius_shared: int | None
-    _radius_action: str
+    # Number of conflicts shown; selects the review action field name.
+    _radius_conflicts: int
 
     def _radius_save(self, values: Mapping[str, float]) -> ConfigFlowResult:
         """Store the radii and finish the flow."""
@@ -193,7 +195,7 @@ class _RadiusSteps(_FlowBase):
         self._radius_keep = set()
         self._radius_typed = set()
         self._radius_shared = None
-        self._radius_action = _ACTION_FIELDS[0]
+        self._radius_conflicts = 0
         return await self._radius_mode()
 
     def _radius_list(self, options: list[str], key: str, multiple: bool = False) -> SelectSelector:
@@ -348,12 +350,14 @@ class _RadiusSteps(_FlowBase):
         self._radius_current = dict(stored)
         for name in self._radius_keep - self._radius_typed:
             self._radius_draft[name] = stored[name]
-        self._radius_action = _ACTION_FIELDS[self._radius_action == _ACTION_FIELDS[0]]
+        self._radius_conflicts += 1
         return True
 
     def _radius_review(self) -> ConfigFlowResult:
         """Show current, own and final values for every type."""
         errors = {"base": "radius_conflict"} if self._radius_rebase() else {}
+        if self._radius_conflicts >= len(_ACTION_FIELDS):
+            return self.async_abort(reason="radius_changed_too_often")
         own = [name for name in _RADII if self._radius_draft[name] != self._radius_shared]
         scope = "setup" if self._radius_prefix else "options"
         return self.async_show_form(
@@ -362,7 +366,7 @@ class _RadiusSteps(_FlowBase):
             # The frontend preselects the first option, so it must not save.
             data_schema=vol.Schema(
                 {
-                    vol.Required(self._radius_action): self._radius_list(
+                    vol.Required(_ACTION_FIELDS[self._radius_conflicts]): self._radius_list(
                         ["edit", "shared", "confirm", "cancel"], f"review_{scope}"
                     )
                 }
@@ -384,7 +388,7 @@ class _RadiusSteps(_FlowBase):
         """Run the action chosen on the review."""
         if user_input is None:
             return self._radius_review()
-        action = user_input[self._radius_action]
+        action = user_input[_ACTION_FIELDS[self._radius_conflicts]]
         # Newer stored radii must be seen on the review before anything else.
         if action != "cancel" and self._radius_stored() != self._radius_current:
             return self._radius_review()

@@ -380,8 +380,8 @@ async def test_every_step_is_translated_and_survives_an_empty_submit(
         assert again["step_id"] == result["step_id"]
         copy = strings[section]["step"][result["step_id"]]
         fields = {str(key) for key in result["data_schema"].schema}
-        # The second name is only used by a review shown after a conflict.
-        assert fields == set(copy["data"]) - {"radius_action_latest"}
+        # Later action names are only used by reviews shown after a conflict.
+        assert fields == {key for key in copy["data"] if not key.startswith("radius_action_")}
         used = set(re.findall(r"\{(\w+)\}", copy["description"]))
         assert used <= set(result.get("description_placeholders") or {})
 
@@ -607,8 +607,6 @@ def test_conflict_error_is_translated() -> None:
     """Options explain why the values were shown again."""
     strings = json.loads((INTEGRATION / "strings.json").read_text())
     assert "changed" in strings["options"]["error"]["radius_conflict"]
-    labels = strings["options"]["step"]["radius_review"]["data"]
-    assert labels["radius_action_latest"] == labels["radius_action"]
 
 
 @pytest.mark.parametrize("path", ["separate", "review"])
@@ -648,3 +646,51 @@ async def test_save_keeps_the_latest_non_radius_options(
     else:
         saved = radii(60, 250 if radius_conflict else 100, 75, 30, 10, 100, 25)
     assert entry.options == {**latest, **saved}
+
+
+@pytest.mark.parametrize("path", ["separate", "review"])
+async def test_no_earlier_submit_is_ever_accepted_again(
+    hass: HomeAssistant, api: AsyncMock, path: str
+) -> None:
+    """A delayed duplicate of any earlier input cannot save after later conflicts.
+
+    After too many concurrent saves the flow aborts instead of reusing a name.
+    """
+    entry = await add_entry(hass, options={"other": "kept"})
+    manager = hass.config_entries.options
+    first = await open_options(hass, entry, "all" if path == "review" else "separate")
+    if path == "review":
+        result = await manager.async_configure(first, {"radius_all": 40})
+        submit: dict[str, Any] = act(result, "confirm")
+    else:
+        submit = radii(60, 100, 75, 30, 10, 100, 25)
+
+    earlier: list[dict[str, Any]] = []
+    for other in range(31, 41):
+        await save_separately(hass, entry, 50, 100, 75, 30, 10, 100, other)
+        stored = dict(entry.options)
+        result = await manager.async_configure(first, submit)
+        if result["type"] is FlowResultType.ABORT:
+            break
+        assert result["errors"] == {"base": "radius_conflict"}
+        earlier.append(submit)
+        for stale in earlier:
+            with pytest.raises(InvalidData):
+                await manager.async_configure(first, stale)
+        assert entry.options == stored
+        submit = act(result, "confirm")
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "radius_changed_too_often"
+    assert len(earlier) == 9
+    assert entry.options == stored
+    assert entry.options["other"] == "kept"
+
+
+def test_every_review_action_name_is_translated() -> None:
+    """Each name a review can ask for has the same label; the abort is explained."""
+    strings = json.loads((INTEGRATION / "strings.json").read_text())
+    data = strings["options"]["step"]["radius_review"]["data"]
+    names = ["radius_action", *(f"radius_action_{number}" for number in range(2, 11))]
+    assert data == dict.fromkeys(names, data["radius_action"])
+    assert "Nothing was saved" in strings["options"]["abort"]["radius_changed_too_often"]

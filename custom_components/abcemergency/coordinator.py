@@ -317,14 +317,13 @@ class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
             if isinstance(data, dict):
                 result: dict[str, dict[str, str] | list[str]] = {}
                 for key, value in data.items():
-                    if (
-                        isinstance(value, dict)
-                        and all(
-                            isinstance(item_key, str) and isinstance(item, str)
-                            for item_key, item in value.items()
-                        )
-                    ) or (isinstance(value, list) and all(isinstance(item, str) for item in value)):
-                        result[key] = value
+                    if isinstance(value, dict) and all(
+                        isinstance(item_key, str) and isinstance(item, str)
+                        for item_key, item in value.items()
+                    ):
+                        result[key] = dict(value.items())
+                    elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+                        result[key] = list(value)
                     else:
                         raise HomeAssistantError(f"Invalid incident history storage in {self.key}")
                 return result

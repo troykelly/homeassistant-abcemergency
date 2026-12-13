@@ -121,6 +121,10 @@ def test_declared_minimum_core_agrees_everywhere() -> None:
     assert "--hash=sha256:" in floor_lock
     assert "requirements_min_core.lock" in workflow
     assert "tests/test_min_core_acceptance.py" in workflow
+    # Only the minimum Core lets refreshes overlap, so its lane must run these (#260).
+    assert "pytest tests/test_min_core_acceptance.py tests/test_availability_refresh_race.py" in (
+        workflow
+    )
     assert ".homeassistant" in workflow and "hacs.json" in workflow
 
 

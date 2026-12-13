@@ -17,6 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Entities no longer keep an old all-clear after overlapping refreshes** - Refreshes of one entry now run one at a time on every supported Core. On Home Assistant 2024.12, a failure that followed an overlapping success could leave entities available, and an older response could replace a newer warning (#260)
+  - A cancelled refresh that marks the feed as failed now updates the entities
+
 - **Overlapping state reads make one upstream request** - State, zone and person entries that need the same state at the same time share one ABC request. Finished responses are not cached, each entry keeps its own alert state, and the request is cancelled when no entry still waits for it (#246)
 
 - **Notifications no longer describe the previous refresh** - Binary sensors now update after the sensors, so an automation that triggers on a binary sensor reads the current incident instead of an old one or "Incident unknown" (#245)

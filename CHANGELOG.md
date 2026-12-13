@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **Overlapping state reads make one upstream request** - State, zone and person entries that need the same state at the same time share one ABC request. Finished responses are not cached, each entry keeps its own alert state, and the request is cancelled when no entry still waits for it (#246)
 
+- **Notifications no longer describe the previous refresh** - Binary sensors now update after the sensors, so an automation that triggers on a binary sensor reads the current incident instead of an old one or "Incident unknown" (#245)
+
 - **Incident history is written only when it changes** - Polls with unchanged history no longer rewrite the store, and a person with no GPS fix no longer renews the last-seen time of old incidents (#252)
   - A failed write is retried by the next poll
   - An empty first poll is recorded, so a restart announces the next new incident

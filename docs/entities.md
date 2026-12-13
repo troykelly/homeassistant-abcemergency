@@ -797,6 +797,8 @@ Fired when an emergency's **alert level changes** while you're inside its polygo
 ```yaml
 automation:
   - alias: "Emergency Escalated While Inside"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:

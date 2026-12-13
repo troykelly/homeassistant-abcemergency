@@ -27,7 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
-- **Documented event automations no longer drop simultaneous warnings** - The examples and the four event blueprints used the default `single` mode. They now use `mode: queued` with `max: 100`. Re-import the blueprints, and add both lines to automations that you copied from the examples (#151)
+- **Documented event automations queue simultaneous warnings** - The examples and the four event blueprints used the default `single` mode, which ran only the first. They now use `mode: queued` with `max: 100`. This is not a delivery guarantee: Home Assistant refuses runs above the limit, and waiting runs are lost at a restart or reload. Re-import the blueprints, and add both lines to automations that you copied from the examples. See [Several events at once](docs/automations.md#several-events-at-once) (#151)
 
 - **Map references name the real markers** - `entity_ids` and `containing_entity_ids` now use the entity ID that Home Assistant assigned to each marker, also after a collision suffix or a rename. An incident with no live marker (disabled or deleted) stays in `incidents` but has no entry in these lists (#255)
 

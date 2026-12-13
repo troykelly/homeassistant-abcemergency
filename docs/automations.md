@@ -811,6 +811,8 @@ automation:
   - id: abc_emergency_entered_polygon
     alias: "Entered Emergency Zone"
     description: "Alert when entering any emergency polygon"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -832,6 +834,8 @@ automation:
   - id: abc_emergency_exited_polygon
     alias: "Exited Emergency Zone"
     description: "Notify when leaving an emergency zone"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -854,6 +858,8 @@ Only trigger for specific warning levels:
 automation:
   - id: abc_emergency_entered_watch_and_act
     alias: "Entered Watch and Act Zone"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -948,6 +954,8 @@ The `abc_emergency_inside_polygon` event fires on each update while inside a zon
 automation:
   - id: abc_emergency_periodic_inside_reminder
     alias: "Periodic Reminder While Inside Zone"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -975,6 +983,8 @@ automation:
     description: >
       Critical alert when an emergency you're inside escalates.
       For example, Advice -> Watch and Act or Watch and Act -> Emergency Warning.
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -1000,6 +1010,8 @@ automation:
   - id: abc_emergency_severity_deescalation
     alias: "ABC Emergency - Severity De-escalation"
     description: "Notify when an emergency you're inside de-escalates"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -1028,6 +1040,8 @@ automation:
   - id: abc_emergency_containment_comprehensive
     alias: "ABC Emergency - Comprehensive Containment Handler"
     description: "Handle all containment events: enter, exit, severity change"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -1093,6 +1107,8 @@ automation:
   - id: abc_emergency_new_incident
     alias: "ABC Emergency - New Incident Detected"
     description: "Alert when any new emergency incident is detected"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -1123,6 +1139,8 @@ automation:
   # Bushfire-specific alert
   - id: abc_emergency_new_bushfire
     alias: "ABC Emergency - New Bushfire"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -1143,6 +1161,8 @@ automation:
   # Flood-specific alert
   - id: abc_emergency_new_flood
     alias: "ABC Emergency - New Flood"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -1157,6 +1177,8 @@ automation:
   # Storm-specific alert
   - id: abc_emergency_new_storm
     alias: "ABC Emergency - New Storm"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -1177,6 +1199,8 @@ If you have multiple integration instances (e.g., home, office, beach house), fi
 automation:
   - id: abc_emergency_new_incident_home_only
     alias: "ABC Emergency - New Incident (Home Only)"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -1195,18 +1219,31 @@ automation:
 ### Several events at once
 
 One check can fire an event for each warning. Home Assistant's default automation mode, `single`,
-runs for the first and drops the others while it is busy. Keep `mode: queued` and `max: 100` in
-event automations. If you copied an earlier example, add both lines.
+runs for the first and drops the others while it is busy. The examples use `mode: queued` and
+`max: 100` so that simultaneous events wait their turn. If you copied an earlier example, add both
+lines.
+
+**The queue is not a delivery guarantee. Do not rely on a notification as your only warning.**
+
+- Home Assistant refuses each new run while 100 are running or waiting, and logs a warning.
+- Waiting runs are held in memory. A restart of Home Assistant, a reload, or the automation being
+  turned off discards them, and they are not run later.
+- An action can fail, for example when the notify service or the phone cannot be reached.
+
+To see current warnings, check the entry's entities, such as its `inside_emergency_zone` and
+`active_alert` binary sensors, and the official ABC Emergency and state emergency service warnings.
 
 ### Filter by Distance
 
 Only alert for incidents within a certain distance. A person entry's event gives
-[no distance](activity-timeline.md#location-privacy), so this example alerts for all of them:
+[no distance](activity-timeline.md#location-privacy), so this example's condition passes all of them:
 
 ```yaml
 automation:
   - id: abc_emergency_new_incident_close
     alias: "ABC Emergency - New Incident Within 25km"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -1241,6 +1278,8 @@ Only trigger for serious warnings:
 automation:
   - id: abc_emergency_serious_incident
     alias: "ABC Emergency - Serious New Incident"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:

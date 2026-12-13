@@ -785,7 +785,7 @@ _AnyTagLoader.add_multi_constructor("!", lambda loader, suffix, node: None)
 
 
 def test_documented_event_automations_queue_simultaneous_events() -> None:
-    """The default "single" mode drops all but one warning of a poll."""
+    """The default "single" mode runs only the first warning of a poll."""
     automations = _documented_event_automations()
 
     assert len(automations) >= 20
@@ -801,7 +801,7 @@ def test_documented_event_automations_queue_simultaneous_events() -> None:
 async def test_documented_distance_automation_notifies_each_warning(
     hass: HomeAssistant, feed: Feed, instance_type: str
 ) -> None:
-    """Twelve warnings in one poll make twelve notifications, even slow ones."""
+    """Twelve warnings, well within the queue limit, make twelve notifications."""
     if instance_type == INSTANCE_TYPE_PERSON:
         hass.states.async_set(
             "person.alex", "not_home", {"latitude": SYDNEY[0], "longitude": SYDNEY[1]}
@@ -847,7 +847,7 @@ async def test_documented_distance_automation_notifies_each_warning(
 
 
 def test_event_blueprints_queue_simultaneous_events() -> None:
-    """Shipped blueprints must not drop all but one warning of a poll."""
+    """Shipped blueprints queue the warnings of a poll, up to the limit."""
     blueprints = Path(__file__).parents[1] / "blueprints" / "automation"
     triggered = {
         path.name: yaml.load(path.read_text(), Loader=_AnyTagLoader)
@@ -862,3 +862,89 @@ def test_event_blueprints_queue_simultaneous_events() -> None:
         if item.get("mode") != "queued" or item.get("max", 10) < 100
     ]
     assert unsafe == []
+
+
+# The limit must travel with each copied example, so it sits inside the YAML.
+QUEUE_WARNING = (
+    "# Not every warning is certain to run: Home Assistant refuses runs above max,\n"
+    "# and waiting runs are lost at a restart. Check the warning entities too."
+)
+
+
+def test_each_queued_example_states_the_queue_limits() -> None:
+    """A copied example or blueprint must not read as lossless."""
+    root = Path(__file__).parents[1]
+    texts = [
+        (root / name).read_text()
+        for name in (
+            "README.md",
+            "docs/automations.md",
+            "docs/containment-safety.md",
+            "docs/entities.md",
+        )
+    ]
+    blocks = [block for text in texts for block in re.findall(r"```yaml\n(.*?)```", text, re.S)]
+    blocks += [path.read_text() for path in (root / "blueprints" / "automation").glob("*.yaml")]
+    queued = [
+        block
+        for block in blocks
+        if "event_type: abc_emergency_" in block and "mode: queued" in block
+    ]
+
+    assert len(queued) >= 24
+    for block in queued:
+        lines = "\n".join(line.strip() for line in block.splitlines())
+        assert QUEUE_WARNING in lines, block[:300]
+
+
+def test_queue_guidance_makes_no_delivery_promise() -> None:
+    """The guide names both ways a queued warning is lost."""
+    root = Path(__file__).parents[1]
+    guide = (root / "docs" / "automations.md").read_text()
+    section = " ".join(
+        guide.split("### Several events at once", 1)[1].split("\n### ", 1)[0].split()
+    )
+
+    assert "not a delivery guarantee" in section
+    assert "refuses each new run while 100 are running or waiting" in section
+    assert "restart" in section and "turned off" in section and "reload" in section
+    assert "no longer drop" not in (root / "CHANGELOG.md").read_text()
+
+
+@pytest.mark.parametrize(("turn_off", "expected"), [(False, 100), (True, 0)])
+async def test_queued_example_is_not_lossless(
+    hass: HomeAssistant, turn_off: bool, expected: int
+) -> None:
+    """The documented queue refuses overflow and loses what waits when stopped."""
+    release = asyncio.Event()
+    sent: list[str] = []
+
+    async def notify(call: ServiceCall) -> None:
+        await release.wait()
+        sent.append(call.data["message"])
+
+    hass.services.async_register("notify", "mobile_app_your_phone", notify)
+    example = next(
+        item
+        for _label, item in _documented_event_automations()
+        if item.get("id") == "abc_emergency_new_incident_close"
+    )
+    assert await async_setup_component(hass, "automation", {"automation": [example]})
+    await hass.async_block_till_done()
+
+    for number in range(105):
+        hass.bus.async_fire(
+            "abc_emergency_new_incident",
+            {"instance_type": "person", "distance_km": None, "headline": str(number)},
+        )
+    # Let every trigger join the queue while the first notification is still busy
+    for _ in range(10):
+        await asyncio.sleep(0)
+    if turn_off:
+        await hass.services.async_call(
+            "automation", "turn_off", {"entity_id": "all"}, blocking=True
+        )
+    release.set()
+    await hass.async_block_till_done()
+
+    assert len(sent) == expected

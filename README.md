@@ -302,6 +302,8 @@ Get notified for each new incident as it appears:
 ```yaml
 automation:
   - alias: "New Emergency Incident"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:

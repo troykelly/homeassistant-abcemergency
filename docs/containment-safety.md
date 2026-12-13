@@ -226,6 +226,8 @@ Get notified immediately when you enter any emergency polygon:
 automation:
   - id: abc_emergency_entered_zone
     alias: "Entered Emergency Zone"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -265,6 +267,8 @@ Let people know when they've left a danger zone:
 automation:
   - id: abc_emergency_exited_zone
     alias: "Exited Emergency Zone"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -290,6 +294,8 @@ automation:
     description: >
       Critical alert when an emergency escalates (e.g., Advice -> Watch and Act
       or Watch and Act -> Emergency Warning) while you're inside its polygon.
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -329,6 +335,8 @@ Let people know when conditions are improving:
 automation:
   - id: abc_emergency_severity_deescalated
     alias: "Emergency De-escalated"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -359,6 +367,8 @@ For Person mode instances tracking family members:
 automation:
   - id: abc_emergency_dad_entered_zone
     alias: "Dad Entered Emergency Zone"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -445,6 +455,8 @@ automation:
   - id: abc_emergency_periodic_reminder
     alias: "Periodic Inside Zone Reminder"
     description: "Remind every 15 minutes while inside an Emergency Warning zone"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -477,6 +489,8 @@ automation:
   - id: abc_emergency_containment_handler
     alias: "ABC Emergency - Containment Handler"
     description: "Comprehensive handler for all containment state changes"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:
@@ -634,6 +648,8 @@ Shut down HVAC to prevent smoke inhalation during bushfires:
 automation:
   - id: abc_emergency_hvac_shutdown
     alias: "HVAC Shutdown for Bushfire Zone"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
     mode: queued
     max: 100
     trigger:

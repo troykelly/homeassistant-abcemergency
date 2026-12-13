@@ -52,12 +52,12 @@ class _BinaryIncidentGroups:
     nearby_by_level: dict[str, tuple[EmergencyIncident, ...]]
     combined_by_level: dict[str, tuple[EmergencyIncident, ...]]
     containing_by_level: dict[str, tuple[EmergencyIncident, ...]]
-    combined_ordered: tuple[EmergencyIncident, ...]
     containing_ordered: tuple[EmergencyIncident, ...]
     nearby_ordered: tuple[EmergencyIncident, ...]
     nearby_rank: dict[str, int]
     combined_rank: dict[str, int]
-    combined_ordered_by_level: dict[str, tuple[EmergencyIncident, ...]]
+    combined_ordered: tuple[EmergencyIncident, ...]
+    filtered_by_levels: dict[tuple[str, ...], tuple[EmergencyIncident, ...]]
     containing_attrs_by_incident: tuple[tuple[str, dict[str, Any]], ...]
     inside_polygon_attrs: tuple[dict[str, Any], ...]
 
@@ -71,10 +71,8 @@ def _binary_incident_groups(data: CoordinatorData) -> _BinaryIncidentGroups:
     for incident in [*data.incidents, *data.containing_incidents]:
         unique[incident.id] = incident
     by_level: dict[str, list[EmergencyIncident]] = {}
-    combined_ordered_by_level: dict[str, dict[str, EmergencyIncident]] = {}
     for incident in unique.values():
         by_level.setdefault(incident.alert_level, []).append(incident)
-        combined_ordered_by_level.setdefault(incident.alert_level, {})[incident.id] = incident
     nearby_by_level: dict[str, list[EmergencyIncident]] = {}
     for incident in data.incidents:
         nearby_by_level.setdefault(incident.alert_level, []).append(incident)
@@ -117,20 +115,18 @@ def _binary_incident_groups(data: CoordinatorData) -> _BinaryIncidentGroups:
                 "warning_url": incident.warning_url,
             }
         )
-    ordered_by_level = {
-        level: tuple(incidents.values()) for level, incidents in combined_ordered_by_level.items()
-    }
+    combined_ordered = (*data.incidents, *data.containing_incidents)
     groups = _BinaryIncidentGroups(
         by_level={key: tuple(items) for key, items in by_level.items()},
         nearby_by_level={key: tuple(items) for key, items in nearby_by_level.items()},
         combined_by_level={key: tuple(items) for key, items in combined_by_level.items()},
         containing_by_level={key: tuple(items) for key, items in containing_by_level.items()},
-        combined_ordered=tuple(unique.values()),
+        combined_ordered=combined_ordered,
         containing_ordered=tuple(data.containing_incidents),
         nearby_ordered=tuple(data.incidents),
         nearby_rank={incident.id: index for index, incident in enumerate(data.incidents)},
         combined_rank={incident.id: index for index, incident in enumerate(unique.values())},
-        combined_ordered_by_level=ordered_by_level,
+        filtered_by_levels={},
         containing_attrs_by_incident=tuple(containing_attrs_by_incident),
         inside_polygon_attrs=tuple(inside_polygon_attrs),
     )
@@ -145,11 +141,15 @@ def _get_location_emergency_attrs(
     if isinstance(levels, str):
         levels = (levels,)
     groups = _binary_incident_groups(data)
-    matching_by_id: dict[str, EmergencyIncident] = {}
-    for level in levels:
-        for incident in groups.combined_ordered_by_level.get(level, ()):
-            matching_by_id[incident.id] = incident
-    matching = list(matching_by_id.values())
+    selected_levels = tuple(levels)
+    matching = groups.filtered_by_levels.get(selected_levels)
+    if matching is None:
+        matching_by_id: dict[str, EmergencyIncident] = {}
+        for incident in groups.combined_ordered:
+            if incident.alert_level in selected_levels:
+                matching_by_id[incident.id] = incident
+        matching = tuple(matching_by_id.values())
+        groups.filtered_by_levels[selected_levels] = matching
     if not matching:
         return {}
     nearest = min(

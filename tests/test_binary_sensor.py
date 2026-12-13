@@ -156,7 +156,40 @@ class TestGetLocationEmergencyAttrs:
         )
         data = CoordinatorData(instance_type=INSTANCE_TYPE_ZONE, incidents=[first, second])
         attrs = _get_location_emergency_attrs(data, (AlertLevel.EMERGENCY, AlertLevel.ADVICE))
-        assert attrs["nearest_headline"] == "Emergency second"
+        assert attrs["nearest_headline"] == "Advice first"
+
+    def test_level_combinations_match_filter_then_dedup_reference(self) -> None:
+        """Every level filter matches legacy ordered filtering before dedup."""
+        incidents = [
+            MagicMock(id="a", alert_level=AlertLevel.ADVICE, distance_km=1.0, headline="A1"),
+            MagicMock(id="b", alert_level=AlertLevel.EMERGENCY, distance_km=1.0, headline="B1"),
+            MagicMock(id="a", alert_level=AlertLevel.EMERGENCY, distance_km=1.0, headline="A2"),
+            MagicMock(id="c", alert_level=AlertLevel.WATCH_AND_ACT, distance_km=1.0, headline="C"),
+            MagicMock(id="b", alert_level=AlertLevel.ADVICE, distance_km=1.0, headline="B2"),
+        ]
+        containing = [
+            MagicMock(id="a", alert_level=AlertLevel.ADVICE, distance_km=1.0, headline="A3")
+        ]
+        data = CoordinatorData(
+            instance_type=INSTANCE_TYPE_ZONE,
+            incidents=incidents,
+            containing_incidents=containing,
+        )
+        all_levels = (AlertLevel.ADVICE, AlertLevel.WATCH_AND_ACT, AlertLevel.EMERGENCY)
+        for mask in range(1 << len(all_levels)):
+            levels = tuple(level for index, level in enumerate(all_levels) if mask & (1 << index))
+            reference: dict[str, MagicMock] = {}
+            for incident in [*incidents, *containing]:
+                if incident.alert_level in levels:
+                    reference[incident.id] = incident
+            expected = list(reference.values())
+            attrs = _get_location_emergency_attrs(data, levels)
+            if not expected:
+                assert attrs == {}
+                continue
+            assert attrs["count"] == len(expected)
+            nearest = min(expected, key=lambda incident: incident.distance_km)
+            assert attrs["nearest_headline"] == nearest.headline
 
     def test_duplicate_ids_keep_last_occurrence_and_its_feed_position(self) -> None:
         """Duplicate incident IDs retain legacy dict overwrite semantics."""
@@ -661,7 +694,7 @@ class TestGetLocationEmergencyAttrs:
                 _get_location_emergency_attrs(data, (AlertLevel.ADVICE, AlertLevel.EMERGENCY))
                 _get_containment_attributes_for_level(data, (AlertLevel.EMERGENCY,))
         assert lookup.call_count == 15
-        assert incidents.iterations == 5
+        assert incidents.iterations == 6
         assert len(data._binary_projection.by_level[AlertLevel.EMERGENCY]) == 20
 
 

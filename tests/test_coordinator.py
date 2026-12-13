@@ -7081,6 +7081,12 @@ class TestIssue247BoundedStateFetch:
         assert merged.containing_incidents[0].alert_level == "extreme"
         assert merged.incidents[0].alert_level == "moderate"
         assert [incident.id for incident in merged.incidents] == ["same", "other"]
+        # Model what a containing duplicate does in the full concatenated feed: its later
+        # occurrence wins the value but retains the initial key position.
+        legacy_order = {
+            incident.id: incident for incident in [*merged.incidents, *merged.containing_incidents]
+        }
+        assert list(legacy_order.values()) == [prior_incident, emergency_tie]
         assert emergency_binary.attr_fn is not None
         assert emergency_binary.attr_fn(merged) == {
             "count": 2,

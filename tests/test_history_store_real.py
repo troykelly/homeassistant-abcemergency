@@ -545,11 +545,14 @@ async def test_history_store_does_not_swallow_non_migration_write_error(
         await store.async_load()
 
 
-async def test_history_store_rejects_non_object_readback(hass: HomeAssistant) -> None:
-    """A saved JSON array cannot be treated as incident history."""
+@pytest.mark.parametrize("stored", [["invalid"], {"version": 2, "data": None}])
+async def test_history_store_rejects_non_object_readback(
+    hass: HomeAssistant, stored: object
+) -> None:
+    """Invalid top-level or payload JSON cannot become incident history."""
     store = _HistoryStore(hass, 2, KEY)
     with (
-        patch.object(hass, "async_add_executor_job", AsyncMock(return_value=[])),
+        patch.object(hass, "async_add_executor_job", AsyncMock(return_value=stored)),
         pytest.raises(HomeAssistantError, match="Invalid incident history storage"),
     ):
         await store._async_read_saved_data()

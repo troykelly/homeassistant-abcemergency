@@ -221,17 +221,24 @@ class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
             self.migrated_data = None
 
     async def _async_read_saved_data(self) -> dict[str, dict[str, str] | list[str]] | None:
-        """Read the written file without applying Store version migration."""
+        """Read saved history without rerunning a failed file migration."""
         try:
             stored = await self.hass.async_add_executor_job(load_json, self.path)
         except HomeAssistantError:
             raise
-        if not isinstance(stored, dict):
+        if isinstance(stored, dict):
+            data = stored.get("data")
+            if isinstance(data, dict):
+                return data
+            if stored:
+                raise HomeAssistantError(f"Invalid incident history storage in {self.key}")
+        elif stored:
             raise HomeAssistantError(f"Invalid incident history storage in {self.key}")
-        data = stored.get("data")
-        if isinstance(data, dict):
-            return data
-        return None
+
+        reader: Store[dict[str, dict[str, str] | list[str]]] = Store(
+            self.hass, self.version, self.key
+        )
+        return await reader.async_load()
 
 
 class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):

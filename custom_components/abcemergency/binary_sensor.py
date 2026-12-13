@@ -179,10 +179,15 @@ def _get_emergency_attrs(
 
     # For location-based instances, filter by distance
     groups = _binary_incident_groups(data)
-    matching = sorted(
-        (incident for level in levels for incident in groups.nearby_by_level.get(level, ())),
-        key=lambda incident: groups.nearby_rank[incident.id],
-    )
+    if data.instance_type == INSTANCE_TYPE_STATE:
+        matching = sorted(
+            (incident for level in levels for incident in groups.nearby_by_level.get(level, ())),
+            key=lambda incident: groups.nearby_rank[incident.id],
+        )
+    else:
+        matching = [
+            incident for level in levels for incident in groups.nearby_by_level.get(level, ())
+        ]
     if data.instance_type != INSTANCE_TYPE_STATE:
         matching = [incident for incident in matching if incident.distance_km is not None]
 

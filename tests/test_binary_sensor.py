@@ -211,20 +211,30 @@ class TestGetLocationEmergencyAttrs:
         """Repeated counter and containment reads retain one cached index."""
         from unittest.mock import patch
 
-        incidents = [
-            MagicMock(id=str(i), alert_level=AlertLevel.EMERGENCY, distance_km=float(i))
-            for i in range(20)
-        ]
-        data = CoordinatorData(incidents=incidents, containing_incidents=incidents)
+        class CountedIncidents(list[MagicMock]):
+            iterations = 0
+
+            def __iter__(self):
+                self.iterations += 1
+                return super().__iter__()
+
+        incidents = CountedIncidents(
+            [
+                MagicMock(id=str(i), alert_level=AlertLevel.EMERGENCY, distance_km=float(i))
+                for i in range(20)
+            ]
+        )
+        data = CoordinatorData(incidents=incidents, containing_incidents=list(incidents))
         with patch(
             "custom_components.abcemergency.binary_sensor._binary_incident_groups",
             wraps=_binary_incident_groups,
-        ) as build:
+        ) as lookup:
             for _ in range(5):
                 _get_emergency_attrs(data, (AlertLevel.ADVICE, AlertLevel.EMERGENCY))
                 _get_location_emergency_attrs(data, (AlertLevel.ADVICE, AlertLevel.EMERGENCY))
                 _get_containment_attributes_for_level(data, (AlertLevel.EMERGENCY,))
-        assert build.call_count == 15
+        assert lookup.call_count == 15
+        assert incidents.iterations == 5
 
 
 class TestGetEmergencyAttrs:
@@ -259,7 +269,6 @@ class TestGetEmergencyAttrs:
             (AlertLevel.EMERGENCY, AlertLevel.WATCH_AND_ACT),
         )
         assert result["count"] == 2
-        # Location output preserves the combined feed order for nearest ties.
         assert result["nearest_headline"] == "Bushfire at Test Location"
         assert result["nearest_distance_km"] == 10.5
 

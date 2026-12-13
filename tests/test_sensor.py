@@ -21,7 +21,7 @@ from custom_components.abcemergency.const import (
     INSTANCE_TYPE_ZONE,
     AlertLevel,
 )
-from custom_components.abcemergency.models import CoordinatorData
+from custom_components.abcemergency.models import CoordinatorData, EmergencyIncident
 from custom_components.abcemergency.sensor import (
     COMMON_SENSOR_DESCRIPTIONS,
     LOCATION_SENSOR_DESCRIPTIONS,
@@ -388,13 +388,43 @@ class TestPerSnapshotIncidentProjection:
             for description in COMMON_SENSOR_DESCRIPTIONS
             if description.key in {"emergency_warnings", "watch_and_acts", "advices"}
         }
-        with patch(
-            "custom_components.abcemergency.sensor._incident_to_dict", wraps=_incident_to_dict
-        ) as convert:
+        with (
+            patch(
+                "custom_components.abcemergency.sensor._incident_to_dict",
+                wraps=_incident_to_dict,
+            ) as convert,
+            patch.object(
+                mock_coordinator_data,
+                "incidents",
+                wraps=mock_coordinator_data.incidents,
+            ) as incident_reads,
+        ):
             for _ in range(4):
                 for description in descriptions.values():
                     description.value_fn(mock_coordinator_data)
-        assert convert.call_count == len(mock_coordinator_data.incidents)
+        assert convert.call_count == 0
+        assert incident_reads.__iter__.call_count <= 2
+
+    def test_replacement_snapshot_recomputes_warning_age_and_metadata(
+        self, mock_incident_bushfire: EmergencyIncident
+    ) -> None:
+        """A new snapshot serializes updated warning age and authority metadata."""
+        from dataclasses import replace
+
+        old = replace(
+            mock_incident_bushfire,
+            warning_age_seconds=60,
+            warning_freshness="current",
+            source="Old agency",
+        )
+        data = CoordinatorData(incidents=[old])
+        assert _get_incidents_list_attrs(data)["incidents"][0]["warning_age_seconds"] == 60
+        new = replace(old, headline="New", warning_age_seconds=3600, source="New agency")
+        updated = replace(data, incidents=[new])
+        entry = _get_incidents_list_attrs(updated)["incidents"][0]
+        assert entry["headline"] == "New"
+        assert entry["warning_age_seconds"] == 3600
+        assert entry["source"] == "New agency"
 
     def test_same_snapshot_mutation_does_not_change_group_output(
         self, mock_coordinator_data: CoordinatorData

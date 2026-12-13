@@ -797,6 +797,8 @@ Fired when an emergency's **alert level changes** while you're inside its polygo
 ```yaml
 automation:
   - alias: "Emergency Escalated While Inside"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_containment_severity_changed

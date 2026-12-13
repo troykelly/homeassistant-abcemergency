@@ -15,6 +15,10 @@ blueprint:
           filter:
             - integration: mobile_app
 
+# Queue every warning of a check; the default "single" mode drops all but one
+mode: queued
+max: 100
+
 trigger:
   - platform: event
     event_type: abc_emergency_entered_polygon

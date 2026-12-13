@@ -226,6 +226,8 @@ Get notified immediately when you enter any emergency polygon:
 automation:
   - id: abc_emergency_entered_zone
     alias: "Entered Emergency Zone"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_entered_polygon
@@ -263,6 +265,8 @@ Let people know when they've left a danger zone:
 automation:
   - id: abc_emergency_exited_zone
     alias: "Exited Emergency Zone"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_exited_polygon
@@ -286,6 +290,8 @@ automation:
     description: >
       Critical alert when an emergency escalates (e.g., Advice -> Watch and Act
       or Watch and Act -> Emergency Warning) while you're inside its polygon.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_containment_severity_changed
@@ -323,6 +329,8 @@ Let people know when conditions are improving:
 automation:
   - id: abc_emergency_severity_deescalated
     alias: "Emergency De-escalated"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_containment_severity_changed
@@ -351,6 +359,8 @@ For Person mode instances tracking family members:
 automation:
   - id: abc_emergency_dad_entered_zone
     alias: "Dad Entered Emergency Zone"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_entered_polygon
@@ -435,6 +445,8 @@ automation:
   - id: abc_emergency_periodic_reminder
     alias: "Periodic Inside Zone Reminder"
     description: "Remind every 15 minutes while inside an Emergency Warning zone"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_inside_polygon
@@ -465,6 +477,8 @@ automation:
   - id: abc_emergency_containment_handler
     alias: "ABC Emergency - Containment Handler"
     description: "Comprehensive handler for all containment state changes"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_entered_polygon
@@ -620,6 +634,8 @@ Shut down HVAC to prevent smoke inhalation during bushfires:
 automation:
   - id: abc_emergency_hvac_shutdown
     alias: "HVAC Shutdown for Bushfire Zone"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_entered_polygon

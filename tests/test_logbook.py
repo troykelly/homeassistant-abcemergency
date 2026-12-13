@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Awaitable, Callable, Generator
 from datetime import timedelta
 from pathlib import Path
@@ -20,7 +21,7 @@ from homeassistant.components.recorder import Recorder
 from homeassistant.components.recorder.db_schema import EventData, Events, EventTypes
 from homeassistant.components.recorder.util import session_scope
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.template import Template
@@ -383,6 +384,15 @@ async def _run_transitions(hass: HomeAssistant, feed: Feed, entry: MockConfigEnt
     return live
 
 
+def _documented_position_fields() -> dict[str, set[str]]:
+    """Return the position fields that the privacy table names per event kind."""
+    text = (Path(__file__).parents[1] / "docs" / "activity-timeline.md").read_text()
+    return {
+        kind: set(re.findall(r"`(\w+)`", fields))
+        for kind, fields in re.findall(r"^\| (New incident|Containment) \| (.*) \|$", text, re.M)
+    }
+
+
 def _comparable(payload: dict[str, object]) -> str:
     return json.dumps(payload, sort_keys=True, default=str)
 
@@ -426,9 +436,11 @@ async def test_person_events_do_not_depend_on_the_position(
         await async_wait_recording_done(hass)
 
         assert len({event.event_type for event in live}) == 6
+        documented = _documented_position_fields()
         for event in live:
             present = {key: event.data[key] for key in POSITION_FIELDS if key in event.data}
-            assert present
+            kind = "New incident" if "_new_" in event.event_type else "Containment"
+            assert set(present) == documented[kind], event.event_type
             assert set(present.values()) == {None}, (event.event_type, present)
         runs.append([f"{event.event_type} {_comparable(dict(event.data))}" for event in live])
         stored = await recorder_mock.async_add_executor_job(_stored_events, hass)
@@ -742,3 +754,111 @@ async def test_documented_distance_filter_never_drops_an_unknown_person_distance
     rendered = Template(condition, hass).async_render({"trigger": {"event": {"data": data}}})
 
     assert rendered is expected
+
+
+def _documented_event_automations() -> list[tuple[str, dict[str, object]]]:
+    """Return each published automation that triggers on an integration event."""
+    root = Path(__file__).parents[1]
+    found: list[tuple[str, dict[str, object]]] = []
+    for name in (
+        "README.md",
+        "docs/automations.md",
+        "docs/containment-safety.md",
+        "docs/entities.md",
+    ):
+        for block in re.findall(r"```yaml\n(.*?)```", (root / name).read_text(), re.S):
+            if "event_type: abc_emergency_" not in block or "action:" not in block:
+                continue
+            parsed = yaml.load(block, Loader=_AnyTagLoader)
+            if isinstance(parsed, dict):
+                parsed = parsed.get("automation", parsed)
+            for item in parsed if isinstance(parsed, list) else [parsed]:
+                found.append((f"{name}: {item.get('alias')}", item))
+    return found
+
+
+class _AnyTagLoader(yaml.SafeLoader):
+    """Read examples that use Home Assistant tags such as !input."""
+
+
+_AnyTagLoader.add_multi_constructor("!", lambda loader, suffix, node: None)
+
+
+def test_documented_event_automations_queue_simultaneous_events() -> None:
+    """The default "single" mode drops all but one warning of a poll."""
+    automations = _documented_event_automations()
+
+    assert len(automations) >= 20
+    unsafe = [
+        label
+        for label, item in automations
+        if item.get("mode") != "queued" or item.get("max", 10) < 100
+    ]
+    assert unsafe == []
+
+
+@pytest.mark.parametrize("instance_type", [INSTANCE_TYPE_PERSON, INSTANCE_TYPE_ZONE])
+async def test_documented_distance_automation_notifies_each_warning(
+    hass: HomeAssistant, feed: Feed, instance_type: str
+) -> None:
+    """Twelve warnings in one poll make twelve notifications, even slow ones."""
+    if instance_type == INSTANCE_TYPE_PERSON:
+        hass.states.async_set(
+            "person.alex", "not_home", {"latitude": SYDNEY[0], "longitude": SYDNEY[1]}
+        )
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            version=3,
+            title="ABC Emergency (Alex)",
+            unique_id="abc_emergency_person_alex",
+            data={
+                CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+                CONF_PERSON_ENTITY_ID: "person.alex",
+                CONF_PERSON_NAME: "Alex",
+            },
+        )
+        entry.add_to_hass(hass)
+    else:
+        entry = _zone_entry(hass)
+    sent: list[str] = []
+
+    async def notify(call: ServiceCall) -> None:
+        # A real notification takes time; events keep arriving meanwhile
+        await asyncio.sleep(0.01)
+        sent.append(call.data["message"])
+
+    hass.services.async_register("notify", "mobile_app_your_phone", notify)
+    await _setup(hass, entry)
+    example = next(
+        item
+        for _label, item in _documented_event_automations()
+        if item.get("id") == "abc_emergency_new_incident_close"
+    )
+    assert await async_setup_component(hass, "automation", {"automation": [example]})
+    await hass.async_block_till_done()
+
+    feed.incidents = [
+        _nearby(_incident(f"W{number:02}", ADVICE, f"Road {number:02}")) for number in range(12)
+    ]
+    await _poll(hass, entry)
+    await hass.async_block_till_done()
+
+    assert sorted(message.split()[1] for message in sent) == [f"{n:02}" for n in range(12)]
+
+
+def test_event_blueprints_queue_simultaneous_events() -> None:
+    """Shipped blueprints must not drop all but one warning of a poll."""
+    blueprints = Path(__file__).parents[1] / "blueprints" / "automation"
+    triggered = {
+        path.name: yaml.load(path.read_text(), Loader=_AnyTagLoader)
+        for path in blueprints.glob("*.yaml")
+        if "event_type: abc_emergency_" in path.read_text()
+    }
+
+    assert len(triggered) >= 4
+    unsafe = [
+        name
+        for name, item in triggered.items()
+        if item.get("mode") != "queued" or item.get("max", 10) < 100
+    ]
+    assert unsafe == []

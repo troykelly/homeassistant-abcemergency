@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Changed
 
 - **Diagnostics report leftover map markers** - The diagnostics download now counts this entry's `geo_location` registry rows in `marker_registry`, without names or IDs. It is read-only and removes nothing. See [Troubleshooting](docs/troubleshooting.md#marker-registry-counts) (#124)
-- **Events of person entries no longer give any position** - `monitored_latitude`, `monitored_longitude`, `latitude`, `longitude`, `distance_km`, `direction` and `bearing` are none in all their new-incident and containment events, and several events fire in incident ID order. A person automation that filters on `distance_km` stops passing until you change it; read live values from the entry's sensors instead. Zone and state entries do not change. Events already in the Recorder keep the old values until they expire. See [Activity timeline](docs/activity-timeline.md#location-privacy) (#151)
+- **Events of person entries no longer give any position** - new-incident events set `latitude`, `longitude`, `distance_km`, `direction` and `bearing` to none; containment events set `latitude`, `longitude`, `monitored_latitude` and `monitored_longitude` to none, and several events fire in incident ID order. A person automation that filters on `distance_km` stops passing until you change it; read live values from the entry's sensors instead. Zone and state entries do not change. Events already in the Recorder keep the old values until they expire. See [Activity timeline](docs/activity-timeline.md#location-privacy) (#151)
 
 - **History no longer keeps bulky live attributes** - Recorder stops storing marker `geojson` and warning ages, sensor incident lists and notification payloads, and binary sensor incident lists. Live attributes and existing history do not change. History queries for these attributes return nothing for new rows. See [Recorder history](docs/recorder-history.md) (#251)
 
@@ -26,6 +26,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - The incident keeps `hazard_severity: extreme` and `official_warning_tier: null` so the raw severity remains visible
 
 ### Fixed
+
+- **Documented event automations no longer drop simultaneous warnings** - The examples and the four event blueprints used the default `single` mode. They now use `mode: queued` with `max: 100`. Re-import the blueprints, and add both lines to automations that you copied from the examples (#151)
 
 - **Map references name the real markers** - `entity_ids` and `containing_entity_ids` now use the entity ID that Home Assistant assigned to each marker, also after a collision suffix or a rename. An incident with no live marker (disabled or deleted) stays in `incidents` but has no entry in these lists (#255)
 

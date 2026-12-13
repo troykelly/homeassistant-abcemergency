@@ -811,6 +811,8 @@ automation:
   - id: abc_emergency_entered_polygon
     alias: "Entered Emergency Zone"
     description: "Alert when entering any emergency polygon"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_entered_polygon
@@ -830,6 +832,8 @@ automation:
   - id: abc_emergency_exited_polygon
     alias: "Exited Emergency Zone"
     description: "Notify when leaving an emergency zone"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_exited_polygon
@@ -850,6 +854,8 @@ Only trigger for specific warning levels:
 automation:
   - id: abc_emergency_entered_watch_and_act
     alias: "Entered Watch and Act Zone"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_entered_polygon
@@ -942,6 +948,8 @@ The `abc_emergency_inside_polygon` event fires on each update while inside a zon
 automation:
   - id: abc_emergency_periodic_inside_reminder
     alias: "Periodic Reminder While Inside Zone"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_inside_polygon
@@ -967,6 +975,8 @@ automation:
     description: >
       Critical alert when an emergency you're inside escalates.
       For example, Advice -> Watch and Act or Watch and Act -> Emergency Warning.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_containment_severity_changed
@@ -990,6 +1000,8 @@ automation:
   - id: abc_emergency_severity_deescalation
     alias: "ABC Emergency - Severity De-escalation"
     description: "Notify when an emergency you're inside de-escalates"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_containment_severity_changed
@@ -1016,6 +1028,8 @@ automation:
   - id: abc_emergency_containment_comprehensive
     alias: "ABC Emergency - Comprehensive Containment Handler"
     description: "Handle all containment events: enter, exit, severity change"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_entered_polygon
@@ -1079,6 +1093,8 @@ automation:
   - id: abc_emergency_new_incident
     alias: "ABC Emergency - New Incident Detected"
     description: "Alert when any new emergency incident is detected"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_new_incident
@@ -1107,6 +1123,8 @@ automation:
   # Bushfire-specific alert
   - id: abc_emergency_new_bushfire
     alias: "ABC Emergency - New Bushfire"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_new_bushfire
@@ -1125,6 +1143,8 @@ automation:
   # Flood-specific alert
   - id: abc_emergency_new_flood
     alias: "ABC Emergency - New Flood"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_new_flood
@@ -1137,6 +1157,8 @@ automation:
   # Storm-specific alert
   - id: abc_emergency_new_storm
     alias: "ABC Emergency - New Storm"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_new_storm
@@ -1155,6 +1177,8 @@ If you have multiple integration instances (e.g., home, office, beach house), fi
 automation:
   - id: abc_emergency_new_incident_home_only
     alias: "ABC Emergency - New Incident (Home Only)"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_new_incident
@@ -1168,6 +1192,12 @@ automation:
           message: "{{ trigger.event.data.headline }}"
 ```
 
+### Several events at once
+
+One check can fire an event for each warning. Home Assistant's default automation mode, `single`,
+runs for the first and drops the others while it is busy. Keep `mode: queued` and `max: 100` in
+event automations. If you copied an earlier example, add both lines.
+
 ### Filter by Distance
 
 Only alert for incidents within a certain distance. A person entry's event gives
@@ -1177,6 +1207,8 @@ Only alert for incidents within a certain distance. A person entry's event gives
 automation:
   - id: abc_emergency_new_incident_close
     alias: "ABC Emergency - New Incident Within 25km"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_new_incident
@@ -1209,6 +1241,8 @@ Only trigger for serious warnings:
 automation:
   - id: abc_emergency_serious_incident
     alias: "ABC Emergency - Serious New Incident"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_new_incident

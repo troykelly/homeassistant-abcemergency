@@ -13,10 +13,15 @@ Polls with no change add no row. A state-wide entry has no monitored point, so i
 
 Home Assistant's Recorder stores integration events. Removing an entry or running
 `recorder.purge_entities` does not delete them. So every event of a person entry, new-incident and
-containment alike, gives no position. These fields are present and none:
+containment alike, gives no position. The two kinds of event carry different position fields, and
+each is none:
 
-`monitored_latitude`, `monitored_longitude`, `latitude`, `longitude`, `distance_km`, `direction`
-and `bearing`.
+| Events | Fields present and none |
+|--------|-------------------------|
+| New incident | `latitude`, `longitude`, `distance_km`, `direction`, `bearing` |
+| Containment | `latitude`, `longitude`, `monitored_latitude`, `monitored_longitude` |
+
+A field that is not listed for a kind of event is not in its data at all.
 
 None means unknown. It does not mean far away or safe. For automations on a person entry:
 

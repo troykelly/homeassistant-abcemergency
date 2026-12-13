@@ -302,6 +302,8 @@ Get notified for each new incident as it appears:
 ```yaml
 automation:
   - alias: "New Emergency Incident"
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_new_incident

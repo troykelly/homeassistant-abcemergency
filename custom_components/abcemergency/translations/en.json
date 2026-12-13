@@ -290,7 +290,8 @@
       "radius_discarded": "No changes were saved. Your radii are unchanged."
     },
     "error": {
-      "whole_km": "Enter a whole number of kilometres from 1 to 500."
+      "whole_km": "Enter a whole number of kilometres from 1 to 500.",
+      "radius_conflict": "The saved radii changed while this form was open. The latest values are shown, and the values you typed are kept. Check them, then continue."
     }
   },
   "entity": {

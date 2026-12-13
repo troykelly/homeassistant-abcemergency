@@ -154,6 +154,11 @@ class _RadiusSteps(_FlowBase):
 
     All edits stay in a draft held by the flow. Nothing is written until the
     user confirms the review, or submits the separate seven-field form.
+
+    A save writes all seven values, so before each review and save the draft is
+    compared with what is stored now. If another flow saved in the meantime the
+    draft is rebased and shown again: typed values stay, everything the user
+    did not choose follows the newer values.
     """
 
     # Step id prefix: "zone_", "person_" or "" for options.
@@ -162,17 +167,26 @@ class _RadiusSteps(_FlowBase):
     _radius_current: dict[str, float]
     _radius_draft: dict[str, float]
     _radius_edited: dict[str, float]
+    _radius_keep: set[str]
+    # Types whose draft value was typed by the user.
+    _radius_typed: set[str]
     _radius_shared: int | None
 
     def _radius_save(self, values: Mapping[str, float]) -> ConfigFlowResult:
         """Store the radii and finish the flow."""
         raise NotImplementedError
 
+    def _radius_stored(self) -> Mapping[str, float]:
+        """Return the radii stored now. Setup has nothing stored to change."""
+        return self._radius_current
+
     async def _radius_start(self, current: Mapping[str, float]) -> ConfigFlowResult:
         """Begin a draft from the current (or default) radii."""
         self._radius_current = dict(current)
         self._radius_draft = dict(current)
         self._radius_edited = {}
+        self._radius_keep = set()
+        self._radius_typed = set()
         self._radius_shared = None
         return await self._radius_mode()
 
@@ -215,33 +229,54 @@ class _RadiusSteps(_FlowBase):
             }
             if not errors:
                 return None, {name: int(user_input[key]) for name, (key, _) in _RADII.items()}
+        return self._radius_form(step, errors, user_input), {}
+
+    def _radius_form(
+        self,
+        step: str,
+        errors: dict[str, str],
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Show the seven-field form, prefilled from the draft or the last input."""
         schema = vol.Schema(
             {
                 vol.Required(key, default=self._radius_draft[name]): _number_selector()
                 for name, (key, _) in _RADII.items()
             }
         )
-        form = self.async_show_form(
+        return self.async_show_form(
             step_id=f"{self._radius_prefix}{step}",
             data_schema=self.add_suggested_values_to_schema(schema, user_input),
             errors=errors,
             last_step=step == "radius",
         )
-        return form, {}
 
     async def _radius_separate(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Set each radius separately; submit saves."""
         form, values = self._radius_fields("radius", user_input)
-        return form or self._radius_save(values)
+        if form is not None:
+            return form
+        stored = self._radius_stored()
+        if stored != self._radius_current:
+            # Keep only the fields the user changed; take the rest as stored now.
+            self._radius_draft = {
+                name: stored[name] if value == self._radius_current[name] else value
+                for name, value in values.items()
+            }
+            self._radius_current = dict(stored)
+            return self._radius_form("radius", {"base": "radius_conflict"})
+        return self._radius_save(values)
 
     async def _radius_edit(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Edit individual values of the draft, then return to the review."""
         form, values = self._radius_fields("radius_edit", user_input)
         if form is not None:
             return form
-        self._radius_edited.update(
-            {name: value for name, value in values.items() if value != self._radius_draft[name]}
-        )
+        changed = {
+            name: value for name, value in values.items() if value != self._radius_draft[name]
+        }
+        self._radius_edited.update(changed)
+        self._radius_typed.update(changed)
         self._radius_draft = values
         return self._radius_review()
 
@@ -254,6 +289,8 @@ class _RadiusSteps(_FlowBase):
                 keep = user_input.get("keep_types", [])
                 own = {**self._radius_current, **self._radius_edited}
                 self._radius_shared = shared
+                self._radius_keep = set(keep)
+                self._radius_typed = self._radius_keep & set(self._radius_edited)
                 self._radius_draft = {
                     name: own[name] if name in keep else shared for name in _RADII
                 }
@@ -289,7 +326,9 @@ class _RadiusSteps(_FlowBase):
             return {
                 "radius_all": self._radius_shared,
                 "keep_types": [
-                    name for name in _RADII if self._radius_draft[name] != self._radius_shared
+                    name
+                    for name in _RADII
+                    if name in self._radius_keep or self._radius_draft[name] != self._radius_shared
                 ],
             }
         values = list(self._radius_current.values())
@@ -303,12 +342,24 @@ class _RadiusSteps(_FlowBase):
             ],
         }
 
+    def _radius_rebase(self) -> bool:
+        """Move the draft onto newer stored radii. Return True if they had changed."""
+        stored = self._radius_stored()
+        if stored == self._radius_current:
+            return False
+        self._radius_current = dict(stored)
+        for name in self._radius_keep - self._radius_typed:
+            self._radius_draft[name] = stored[name]
+        return True
+
     def _radius_review(self) -> ConfigFlowResult:
         """Show current, own and final values for every type."""
+        errors = {"base": "radius_conflict"} if self._radius_rebase() else {}
         own = [name for name in _RADII if self._radius_draft[name] != self._radius_shared]
         scope = "setup" if self._radius_prefix else "options"
         return self.async_show_form(
             step_id=f"{self._radius_prefix}radius_review",
+            errors=errors,
             # The frontend preselects the first option, so it must not save.
             data_schema=vol.Schema(
                 {
@@ -335,6 +386,9 @@ class _RadiusSteps(_FlowBase):
         if user_input is None:
             return self._radius_review()
         action = user_input["radius_action"]
+        # Newer stored radii must be seen on the review before anything else.
+        if action != "cancel" and self._radius_stored() != self._radius_current:
+            return self._radius_review()
         if action == "confirm":
             return self._radius_save(self._radius_draft)
         if action == "edit":
@@ -858,14 +912,18 @@ class ABCEmergencyOptionsFlow(_RadiusSteps, OptionsFlow):
         if instance_type == INSTANCE_TYPE_STATE:
             return self.async_abort(reason="no_options_state")
 
+        # Zone and person instances can modify radii
+        return await self._radius_start(self._radius_stored())
+
+    def _radius_stored(self) -> dict[str, float]:
+        """Return the radii in force: options first, then data, then defaults."""
+        entry = self.config_entry
+
         def get_radius(key: str, default: int) -> float:
-            value = self.config_entry.options.get(key, self.config_entry.data.get(key, default))
+            value = entry.options.get(key, entry.data.get(key, default))
             return float(value) if value is not None else default
 
-        # Zone and person instances can modify radii
-        return await self._radius_start(
-            {name: get_radius(key, default) for name, (key, default) in _RADII.items()}
-        )
+        return {name: get_radius(key, default) for name, (key, default) in _RADII.items()}
 
     def _radius_save(self, values: Mapping[str, float]) -> ConfigFlowResult:
         """Store the radii as options under the existing per-type keys."""

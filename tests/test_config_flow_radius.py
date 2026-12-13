@@ -422,3 +422,118 @@ def test_translations_offer_the_same_labels_for_setup_and_options() -> None:
     assert set(selector["radius_mode"]["options"]) == {"all", "separate"}
     for scope in ("review_setup", "review_options"):
         assert set(selector[scope]["options"]) == {"edit", "shared", "confirm", "cancel"}
+
+
+async def open_options(hass: HomeAssistant, entry: MockConfigEntry, mode: str) -> str:
+    """Open an options flow and choose a radius mode."""
+    manager = hass.config_entries.options
+    result = await manager.async_init(entry.entry_id)
+    await manager.async_configure(result["flow_id"], {"radius_mode": mode})
+    return str(result["flow_id"])
+
+
+async def save_separately(hass: HomeAssistant, entry: MockConfigEntry, *values: int) -> None:
+    """Save radii through a second, independent options flow."""
+    manager = hass.config_entries.options
+    flow_id = await open_options(hass, entry, "separate")
+    result = await manager.async_configure(flow_id, radii(*values))
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize(
+    ("keep", "expected_earthquake"),
+    [(["earthquake"], 250), ([], 40)],
+)
+async def test_stale_bulk_confirm_shows_the_newer_values_first(
+    hass: HomeAssistant, api: AsyncMock, keep: list[str], expected_earthquake: int
+) -> None:
+    """A concurrent save is shown on a refreshed review before A can overwrite it."""
+    entry = await add_entry(hass)
+    manager = hass.config_entries.options
+    first = await open_options(hass, entry, "all")
+    await manager.async_configure(first, {"radius_all": 40, "keep_types": keep})
+    await save_separately(hass, entry, 50, 250, 75, 30, 10, 100, 25)
+
+    result = await manager.async_configure(first, {"radius_action": "confirm"})
+
+    assert result["step_id"] == "radius_review"
+    assert result["errors"] == {"base": "radius_conflict"}
+    assert result["description_placeholders"]["earthquake_now"] == "250 km"
+    assert result["description_placeholders"]["earthquake_new"] == f"{expected_earthquake} km"
+    assert entry.options == radii(50, 250, 75, 30, 10, 100, 25)
+
+    result = await manager.async_configure(first, {"radius_action": "confirm"})
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options == radii(40, expected_earthquake, 40, 40, 40, 40, 40)
+
+
+async def test_save_before_the_review_is_shown_on_that_review(
+    hass: HomeAssistant, api: AsyncMock
+) -> None:
+    """A change made while A enters the shared radius is flagged at once."""
+    entry = await add_entry(hass)
+    manager = hass.config_entries.options
+    first = await open_options(hass, entry, "all")
+    await save_separately(hass, entry, 50, 250, 75, 30, 10, 100, 25)
+
+    result = await manager.async_configure(first, {"radius_all": 40, "keep_types": ["earthquake"]})
+
+    assert result["errors"] == {"base": "radius_conflict"}
+    assert result["description_placeholders"]["earthquake_new"] == "250 km"
+    result = await manager.async_configure(first, {"radius_action": "confirm"})
+    await hass.async_block_till_done()
+    assert entry.options == radii(40, 250, 40, 40, 40, 40, 40)
+
+
+async def test_edited_override_survives_a_concurrent_save(
+    hass: HomeAssistant, api: AsyncMock
+) -> None:
+    """A keeps what was typed; kept types that were not typed follow the newer save."""
+    entry = await add_entry(hass)
+    manager = hass.config_entries.options
+    first = await open_options(hass, entry, "all")
+    await manager.async_configure(first, {"radius_all": 40, "keep_types": ["storm", "heat"]})
+    await manager.async_configure(first, {"radius_action": "edit"})
+    await manager.async_configure(first, radii(40, 40, 75, 40, 40, 111, 40))
+    await save_separately(hass, entry, 50, 100, 200, 30, 10, 300, 25)
+
+    result = await manager.async_configure(first, {"radius_action": "confirm"})
+    assert result["errors"] == {"base": "radius_conflict"}
+    result = await manager.async_configure(first, {"radius_action": "shared"})
+    assert suggested(result) == {"radius_all": 40, "keep_types": ["storm", "heat"]}
+    await manager.async_configure(first, {"radius_all": 40, "keep_types": ["storm", "heat"]})
+    await manager.async_configure(first, {"radius_action": "confirm"})
+    await hass.async_block_till_done()
+
+    assert entry.options == radii(40, 40, 200, 40, 40, 111, 40)
+
+
+async def test_stale_separate_form_merges_only_edited_fields(
+    hass: HomeAssistant, api: AsyncMock
+) -> None:
+    """The seven-field form cannot silently undo a concurrent save."""
+    entry = await add_entry(hass)
+    manager = hass.config_entries.options
+    first = await open_options(hass, entry, "separate")
+    await save_separately(hass, entry, 50, 250, 75, 30, 10, 100, 25)
+
+    result = await manager.async_configure(first, radii(60, 100, 75, 30, 10, 100, 25))
+
+    assert result["step_id"] == "radius"
+    assert result["errors"] == {"base": "radius_conflict"}
+    assert {str(key): key.default() for key in result["data_schema"].schema} == radii(
+        60, 250, 75, 30, 10, 100, 25
+    )
+    assert entry.options == radii(50, 250, 75, 30, 10, 100, 25)
+    result = await manager.async_configure(first, radii(60, 250, 75, 30, 10, 100, 25))
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options == radii(60, 250, 75, 30, 10, 100, 25)
+
+
+def test_conflict_error_is_translated() -> None:
+    """Options explain why the values were shown again."""
+    strings = json.loads((INTEGRATION / "strings.json").read_text())
+    assert "changed" in strings["options"]["error"]["radius_conflict"]

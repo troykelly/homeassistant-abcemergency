@@ -155,6 +155,8 @@ Setup and **Configure** first ask how you want to set the radii. Person Mode wor
 - **Set each type separately** shows the seven fields. **Submit** saves them.
 - **Use one radius for all types** takes one value. You can tick types that keep their own value. A review shows the current (or default) value, the own value and the final value of each type. Nothing is saved until you select **Confirm**. You can also edit single values, change the shared radius, or cancel.
 
+If the radii are saved somewhere else while your **Configure** dialog is open, nothing is overwritten. The dialog shows the latest values again, keeps the values you typed, and asks you to continue.
+
 The form ticks some types for you. It ticks a value that differs from the default and from a value that four or more types share. This is only a suggestion. Home Assistant does not store which values you chose yourself, so check the review.
 
 A radius sets which incidents count as nearby. It does not change warning-area coverage: the **Inside** sensors turn on when a warning area contains the location, whatever the radius.

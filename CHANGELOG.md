@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
-- **Set all alert radii together and keep individual values** - Zone and person setup and options can apply one radius to all incident types, keep selected types at their own value, and show a review before anything is saved. Cancel leaves the entry unchanged. Radii are whole kilometres from 1 to 500; stored keys and entity IDs do not change (#254)
+- **Set all alert radii together and keep individual values** - Zone and person setup and options can apply one radius to all incident types, keep selected types at their own value, and show a review before anything is saved. Cancel leaves the entry unchanged. Radii are whole kilometres from 1 to 500; stored keys and entity IDs do not change. If radii are saved elsewhere while an options dialog is open, it shows the newer values before it can save (#254)
 
 ### Changed
 

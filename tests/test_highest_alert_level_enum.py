@@ -106,6 +106,10 @@ def test_flagged_unclassified_or_incomplete_data_reports_unknown() -> None:
     assert desc.value_fn(known) == "unknown"
     severe = CoordinatorData(highest_alert_level=AlertLevel.WATCH_AND_ACT, feed_incomplete=True)
     assert desc.value_fn(severe) == "severe"
+    assert (
+        desc.value_fn(CoordinatorData(highest_alert_level=AlertLevel.ADVICE, feed_incomplete=True))
+        == "unknown"
+    )
     known_with_unclassified = CoordinatorData(
         highest_alert_level=AlertLevel.EMERGENCY, alert_unclassified=True
     )

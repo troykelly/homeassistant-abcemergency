@@ -284,6 +284,66 @@ class TestIssue247RateLimit:
         assert await api_client._async_request("probe") == {}
         assert api_client._cooldown_until < datetime.now(UTC)
 
+    async def test_429_cooldown_uses_fake_clock_and_expires_globally(
+        self,
+        api_client: ABCEmergencyClient,
+        mock_session: MagicMock,
+        freezer,
+    ) -> None:
+        """A shared 429 deadline rejects peers then expires at the fake time."""
+        import custom_components.abcemergency.api as api_module
+
+        freezer.move_to("2026-12-13T00:00:00+00:00")
+        response = AsyncMock()
+        response.raise_for_status = MagicMock(
+            side_effect=ClientResponseError(
+                request_info=MagicMock(),
+                history=(),
+                status=429,
+                message="Too Many Requests",
+                headers={"Retry-After": "30"},
+            )
+        )
+        mock_session.get = MagicMock(return_value=AsyncContextManager(response))
+        with pytest.raises(ABCEmergencyRateLimitError):
+            await api_client.async_get_emergencies_by_state("nsw")
+        other_session = MagicMock(spec=aiohttp.ClientSession)
+        other = ABCEmergencyClient(other_session)
+        with pytest.raises(ABCEmergencyRateLimitError):
+            await other.async_get_emergencies_by_state("vic")
+        other_session.get.assert_not_called()
+        freezer.move_to("2026-12-13T00:00:31+00:00")
+        successful = AsyncMock()
+        successful.raise_for_status = MagicMock()
+        successful.json = AsyncMock(return_value={})
+        other_session.get = MagicMock(return_value=AsyncContextManager(successful))
+        assert await other._async_request("probe") == {}
+        assert api_module._RATE_LIMIT_UNTIL is None
+
+    async def test_429_cooldown_is_shared_between_client_instances(
+        self, api_client: ABCEmergencyClient, mock_session: MagicMock
+    ) -> None:
+        """A client receiving 429 blocks another client without network traffic."""
+        import custom_components.abcemergency.api as api_module
+
+        response = AsyncMock()
+        response.raise_for_status = MagicMock(
+            side_effect=ClientResponseError(
+                request_info=MagicMock(),
+                history=(),
+                status=429,
+                message="Too Many Requests",
+                headers={"Retry-After": "30"},
+            )
+        )
+        mock_session.get = MagicMock(return_value=AsyncContextManager(response))
+        with pytest.raises(ABCEmergencyRateLimitError):
+            await api_client.async_get_emergencies_by_state("nsw")
+        other = ABCEmergencyClient(MagicMock(spec=aiohttp.ClientSession))
+        with pytest.raises(ABCEmergencyRateLimitError):
+            await other.async_get_emergencies_by_state("vic")
+        assert api_module._RATE_LIMIT_UNTIL is not None
+
     async def test_429_preserves_header_and_blocks_followup_requests(
         self, api_client: ABCEmergencyClient, mock_session: MagicMock
     ) -> None:

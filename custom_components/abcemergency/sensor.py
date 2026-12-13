@@ -291,7 +291,8 @@ def _highest_alert_level_value(data: CoordinatorData) -> str:
         AlertLevel.WATCH_AND_ACT: 2,
         AlertLevel.EMERGENCY: 3,
     }
-    # A person without a location cannot prove any cached tier is still current.
+    # Incomplete coverage cannot establish a current warning state, even when
+    # retaining the last known positive tier to prevent a false clearance.
     if not data.location_available:
         return "unknown"
     known_levels = [
@@ -301,16 +302,16 @@ def _highest_alert_level_value(data: CoordinatorData) -> str:
     ]
     if known_levels:
         highest = max(known_levels, key=priorities.__getitem__)
-        if data.alert_unclassified and highest in (AlertLevel.INFORMATION, AlertLevel.ADVICE):
-            return "unknown"
         if data.feed_incomplete and highest in (AlertLevel.INFORMATION, AlertLevel.ADVICE):
+            return "unknown"
+        if data.alert_unclassified and highest in (AlertLevel.INFORMATION, AlertLevel.ADVICE):
             return "unknown"
         return _highest_alert_level_state(highest)
     if data.alert_unclassified or (
         data.inside_polygon and data.highest_containing_alert_level not in _KNOWN_ALERT_STATES
     ):
         return "unknown"
-    if data.feed_incomplete or not data.location_available:
+    if data.feed_incomplete:
         return "unknown"
     return _highest_alert_level_state(data.highest_alert_level)
 
@@ -523,7 +524,11 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         data = self.data
         reports_own_unknown = self.entity_description.reports_own_unknown
         if reports_own_unknown and not self.coordinator.last_update_success:
-            return replace(data, location_available=False, nearby_count=None)
+            return replace(
+                data,
+                location_available=False,
+                nearby_count=None,
+            )
         return data
 
     @property

@@ -368,6 +368,23 @@ class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
         return f"geo_location.{slugify(unique_id)}"
 
     @property
+    def available(self) -> bool:
+        """Unknown incomplete coverage is unavailable, never a false safe state."""
+        if not super().available:
+            return False
+        if self.data.feed_incomplete:
+            # Retained positive warning/containment values remain visible; an
+            # empty or low-level partial snapshot cannot prove these sensors off.
+            return (
+                self.data.highest_alert_level in (AlertLevel.WATCH_AND_ACT, AlertLevel.EMERGENCY)
+                or self.data.highest_containing_alert_level
+                in (AlertLevel.WATCH_AND_ACT, AlertLevel.EMERGENCY)
+                or self.data.inside_polygon
+                or (self.data.nearby_count is not None and self.data.nearby_count > 0)
+            )
+        return True
+
+    @property
     def is_on(self) -> bool:
         """Return true if there is an active alert."""
         return self.entity_description.is_on_fn(self.data)

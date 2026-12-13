@@ -335,10 +335,13 @@ class ABCEmergencyGeoLocationManager:
         if self._coordinator.data is None:
             return
 
-        by_id = self._index.lookup(self._coordinator.data)
-        current_ids = set(by_id)
+        data = self._coordinator.data
+        by_id = self._index.lookup(data)
         existing_ids = set(self._entities.keys())
+        current_ids = set(by_id)
 
+        # Absence is not proof of clearance. A feed without an explicit
+        # authoritative tombstone must retain old markers and registry rows.
         # Add new incidents
         new_ids = current_ids - existing_ids
         if new_ids:

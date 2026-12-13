@@ -110,6 +110,8 @@ This integration exposes incident polygon boundaries as GeoJSON, enabling advanc
 - **Entity discovery** - Sensors expose `entity_ids` for dynamic geo-location entity filtering
 - **Companion map card** - See the [ABC Emergency Map Card](#companion-projects) for polygon rendering
 
+Home Assistant history does not keep GeoJSON or incident lists; they stay in the live state. See [Recorder history](docs/recorder-history.md).
+
 ---
 
 ## Companion Projects

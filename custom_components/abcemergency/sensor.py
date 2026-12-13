@@ -450,6 +450,10 @@ LOCATION_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = 
 class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
     """Sensor entity for ABC Emergency."""
 
+    _unrecorded_attributes = frozenset(
+        {"incidents", "notification_incident", "warning_age_seconds", "warning_age_text"}
+    )
+
     entity_description: ABCEmergencySensorEntityDescription
 
     def __init__(

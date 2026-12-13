@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **History no longer keeps bulky live attributes** - Recorder stops storing marker `geojson` and warning ages, sensor incident lists and notification payloads, and binary sensor incident lists. Live attributes and existing history do not change. History queries for these attributes return nothing for new rows. See [Recorder history](docs/recorder-history.md) (#251)
+
 - **Minimum Home Assistant Core raised to 2024.12.0** - The previously declared 2024.1.0 could not load the config flow (`ConfigFlowResult` arrived in 2024.4.0) and the options flow relies on `OptionsFlow.config_entry`, which Core provides only from 2024.12.0. HACS metadata, README and docs now declare 2024.12.0, and CI installs the release zip on that Core and on the current pinned Core (#133)
 
 - **`emergency_warning` no longer fires from raw hazard severity alone** - An incident with hazard severity `extreme` but no explicit Australian Warning System tier (empty prepared text, no matched AWS level) now leaves `binary_sensor.*_emergency_warning` off (#145)
@@ -16,6 +18,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - The incident keeps `hazard_severity: extreme` and `official_warning_tier: null` so the raw severity remains visible
 
 ### Fixed
+
+- **Entities no longer keep an old all-clear after overlapping refreshes** - Refreshes of one entry now run one at a time on every supported Core. On Home Assistant 2024.12, a failure that followed an overlapping success could leave entities available, and an older response could replace a newer warning (#260)
+  - A cancelled refresh that marks the feed as failed now updates the entities
+
+- **Overlapping state reads make one upstream request** - State, zone and person entries that need the same state at the same time share one ABC request. Finished responses are not cached, each entry keeps its own alert state, and the request is cancelled when no entry still waits for it (#246)
+
+- **Notifications no longer describe the previous refresh** - Binary sensors now update after the sensors, so an automation that triggers on a binary sensor reads the current incident instead of an old one or "Incident unknown" (#245)
+
+- **Incident history is written only when it changes** - Polls with unchanged history no longer rewrite the store, and a person with no GPS fix no longer renews the last-seen time of old incidents (#252)
+  - A failed write is retried by the next poll
+  - An empty first poll is recorded, so a restart announces the next new incident
+  - A refresh that finishes after an entry is unloaded or removed no longer writes history or fires new-incident events
 
 - **Incomplete incident feeds never publish a false clear warning state** - Partial state-fetch failures, emergency cards without IDs, cards without matching features, and cards that fail parsing mark warning data incomplete (#226)
   - Keep known severe and extreme warnings visible as conservative lower bounds while incomplete feed data remains flagged

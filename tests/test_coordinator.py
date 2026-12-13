@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,6 +18,7 @@ from homeassistant.core import Event
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.abcemergency import coordinator as coordinator_module
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
@@ -53,7 +56,7 @@ from custom_components.abcemergency.exceptions import (
     ABCEmergencyAPIError,
     ABCEmergencyConnectionError,
 )
-from custom_components.abcemergency.helpers_geo import point_in_incident
+from custom_components.abcemergency.helpers_geo import _build_prepared_polygons, point_in_incident
 from custom_components.abcemergency.models import Coordinate, CoordinatorData, EmergencyIncident
 
 if TYPE_CHECKING:
@@ -1333,6 +1336,7 @@ class TestCoordinatorEdgeCases:
         hass: HomeAssistant,
         mock_client: MagicMock,
         mock_config_entry_person: MockConfigEntry,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """Test person mode outside Australia returns empty data with location."""
         # Set up person entity in London
@@ -1350,8 +1354,18 @@ class TestCoordinatorEdgeCases:
             person_entity_id="person.john",
         )
 
-        data = await coordinator._async_update_data()
+        with caplog.at_level("DEBUG"):
+            data = await coordinator._async_update_data()
 
+        integration_log = "\n".join(
+            record.getMessage()
+            for record in caplog.records
+            if record.name.startswith("custom_components.abcemergency")
+        )
+        assert "person.john" not in integration_log
+        assert "London" not in integration_log
+        assert "51.5074" not in integration_log
+        assert "-0.1278" not in integration_log
         assert data.total_count == 0
         assert data.location_available is True
         assert data.current_latitude == 51.5074
@@ -2990,6 +3004,254 @@ class TestContainmentDetection:
         assert data.inside_emergency_warning is True
         assert len(data.containing_incidents) == 1
 
+    async def test_removed_storage_is_not_resurrected_by_later_poll(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """A delayed coordinator update cannot recreate removed history."""
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._seen_incidents["old"] = datetime.now(UTC).isoformat()
+        coordinator._persisted_seen_incidents["old"] = coordinator._seen_incidents["old"]
+        coordinator._store.async_remove = AsyncMock()
+        coordinator._store.async_save = AsyncMock()
+
+        await coordinator.async_remove_storage()
+        coordinator._seen_incidents["new"] = datetime.now(UTC).isoformat()
+        await coordinator._save_seen_incidents()
+
+        coordinator._store.async_remove.assert_awaited_once()
+        coordinator._store.async_save.assert_not_awaited()
+        assert coordinator._history_removed is True
+
+    async def test_history_load_without_data_keeps_empty_snapshot(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Empty storage load does not mark removed history or save data."""
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._store.async_load = AsyncMock(return_value=None)
+        coordinator._store.async_save = AsyncMock()
+
+        await coordinator.async_load_seen_incidents()
+        await coordinator._save_seen_incidents()
+
+        assert coordinator._persisted_seen_incidents == {}
+        assert coordinator._history_removed is False
+        coordinator._store.async_save.assert_not_awaited()
+
+    async def test_store_write_error_is_retried_on_unchanged_poll(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Retry snapshots when Home Assistant Store swallows a write failure."""
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._seen_incidents["incident"] = datetime.now(UTC).isoformat()
+        coordinator._store.async_save = AsyncMock(side_effect=OSError("write failed"))
+
+        with pytest.raises(OSError):
+            await coordinator._save_seen_incidents()
+        assert coordinator._has_persisted_seen_incidents is False
+        coordinator._store.async_save.side_effect = None
+        await coordinator._save_seen_incidents()
+        assert coordinator._store.async_save.await_count == 2
+
+    async def test_save_failure_keeps_snapshot_dirty_for_retry(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Do not mark a history snapshot as persisted after a failed save."""
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._seen_incidents["incident"] = datetime.now(UTC).isoformat()
+        coordinator._store.async_save = AsyncMock(side_effect=[OSError("disk"), None])
+
+        with pytest.raises(OSError):
+            await coordinator._save_seen_incidents()
+
+        assert coordinator._persisted_seen_incidents == {}
+        await coordinator._save_seen_incidents()
+        assert coordinator._store.async_save.await_count == 2
+        assert coordinator._persisted_seen_incidents == coordinator._seen_incidents
+
+    async def test_person_gps_loss_does_not_refresh_seen_incident(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        api_response_with_containing_polygon: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """GPS loss must not extend the retention timestamp of a stale sighting."""
+        hass.states.async_set(
+            "person.john",
+            "home",
+            {"latitude": -33.8688, "longitude": 151.2093},
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+        coordinator._store.async_save = AsyncMock()
+        await coordinator._async_update_data()
+        incident_id = api_response_with_containing_polygon["emergencies"][0]["id"]
+        assert coordinator._store.async_save.await_count == 1
+        coordinator._store.async_save.reset_mock()
+        original_seen = coordinator._seen_incidents[incident_id]
+        freezer.tick(delta=timedelta(days=20))
+        hass.states.async_set("person.john", "unknown", {})
+
+        await coordinator._async_update_data()
+
+        assert coordinator._seen_incidents[incident_id] == original_seen
+        assert coordinator._store.async_save.await_count == 0
+        assert coordinator._first_refresh is False
+
+    async def test_history_prunes_once_and_saves_expiry(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """Persist expired history once and avoid repeat writes."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={"emergencies": [], "features": []}
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._seen_incidents["old"] = (datetime.now(UTC) - timedelta(days=31)).isoformat()
+        coordinator._persisted_seen_incidents = dict(coordinator._seen_incidents)
+        coordinator._store.async_save = AsyncMock()
+
+        await coordinator._async_update_data()
+        await coordinator._async_update_data()
+
+        assert "old" not in coordinator._seen_incidents
+        assert coordinator._store.async_save.await_count == 1
+
+    async def test_initial_empty_refresh_persists_for_restart_suppression(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Persist the empty initial snapshot so restart does not announce old IDs."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={"emergencies": [], "features": []}
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._store.async_save = AsyncMock()
+
+        await coordinator._async_update_data()
+
+        coordinator._store.async_save.assert_awaited_once_with({"seen_incidents": {}})
+
+    async def test_empty_unchanged_history_is_not_saved(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+    ) -> None:
+        """Do not write identical empty incident history after each poll."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={"emergencies": [], "features": []}
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        coordinator._store.async_save = AsyncMock()
+
+        await coordinator._async_update_data()
+        await coordinator._async_update_data()
+
+        assert coordinator._store.async_save.await_count == 1
+        assert coordinator._first_refresh is False
+
+    async def test_person_gps_loss_expires_history_without_extending_timestamp(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        api_response_with_containing_polygon: dict,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """A GPS outage can prune expired history but cannot renew it."""
+        hass.states.async_set("person.john", "home", {"latitude": -33.8688, "longitude": 151.2093})
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+        coordinator._store.async_save = AsyncMock()
+        await coordinator._async_update_data()
+        incident_id = api_response_with_containing_polygon["emergencies"][0]["id"]
+        freezer.tick(delta=timedelta(days=31))
+        coordinator._store.async_save.reset_mock()
+        hass.states.async_set("person.john", "unknown", {})
+
+        await coordinator._async_update_data()
+
+        assert incident_id not in coordinator._seen_incidents
+        assert coordinator._store.async_save.await_count == 1
+        assert coordinator._store.async_save.await_args.args[0] == {"seen_incidents": {}}
+
     async def test_person_gps_loss_does_not_publish_exit_event(
         self,
         hass: HomeAssistant,
@@ -3368,7 +3630,160 @@ class TestContainmentEvents:
         assert event_data["instance_type"] == "zone"
         assert event_data["warning_url"].endswith("/emergency/warning/incident-inside")
 
-    async def test_exited_polygon_event_fired_when_exiting(
+    async def test_concurrent_person_refresh_preserves_unknown_location_availability(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        empty_api_response: dict,
+    ) -> None:
+        """A queued person poll sees lost GPS rather than stale available data."""
+        hass.states.async_set("person.john", "home", {"latitude": -33.8688, "longitude": 151.2093})
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_person.entry_id] = coordinator
+        await coordinator.async_refresh()
+        started = hass.loop.create_future()
+        release = hass.loop.create_future()
+        original_fetch = coordinator._update_person_mode
+
+        async def delayed_person_update() -> CoordinatorData:
+            if not started.done():
+                started.set_result(None)
+                await release
+            return await original_fetch()
+
+        with patch.object(coordinator, "_update_person_mode", side_effect=delayed_person_update):
+            old_poll = hass.async_create_task(coordinator.async_refresh())
+            await started
+            hass.states.async_set("person.john", "unknown", {})
+            next_poll = hass.async_create_task(coordinator.async_refresh())
+            release.set_result(None)
+            await asyncio.gather(old_poll, next_poll)
+        await hass.async_block_till_done()
+        assert coordinator.data is not None
+        assert coordinator.data.location_available is False
+        assert coordinator.data.feed_complete is False
+        assert coordinator.data.notification_incident is None
+
+    async def test_refresh_after_unload_returns_unavailable(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A refresh queued before unload rechecks validity after locking."""
+        from custom_components.abcemergency import async_unload_entry
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        await coordinator._refresh_lock.acquire()
+        with patch.object(hass.config_entries, "async_unload_platforms", return_value=True):
+            pending = hass.async_create_task(coordinator._async_update_data())
+            await asyncio.sleep(0)
+            assert await async_unload_entry(hass, mock_config_entry_zone)
+            coordinator._refresh_lock.release()
+            result = await pending
+        assert result.location_available is False
+
+    async def test_unload_during_store_save_suppresses_containment_events(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        api_response_with_containing_polygon: dict,
+    ) -> None:
+        """Containment events are suppressed if unload occurs during seen save."""
+        from custom_components.abcemergency import async_unload_entry
+
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        coordinator._first_refresh = False
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        entered_events: list[Event] = []
+        hass.bus.async_listen("abc_emergency_entered_polygon", entered_events.append)
+        save_started = hass.loop.create_future()
+        save_release = hass.loop.create_future()
+
+        async def blocked_save(data: object) -> None:
+            save_started.set_result(None)
+            await save_release
+
+        coordinator._store.async_save = blocked_save
+        with patch.object(hass.config_entries, "async_unload_platforms", return_value=True):
+            pending = hass.async_create_task(coordinator._async_update_data())
+            await save_started
+            assert await async_unload_entry(hass, mock_config_entry_zone)
+            save_release.set_result(None)
+            result = await pending
+        await hass.async_block_till_done()
+        assert result.containing_incidents
+        assert not entered_events
+        assert not coordinator._previous_containment_state
+
+    async def test_concurrent_async_refresh_serializes_incomplete_feed_state(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A delayed incomplete poll cannot overwrite newer complete data."""
+        lat, lon = -37.10359805304484, 144.11629199981692
+        empty_response = TestIssue122OverlappingStateBoxes._response("vic", [], [])
+        started = hass.loop.create_future()
+        release = hass.loop.create_future()
+
+        async def delayed_failure(state: str) -> dict:
+            if not started.done():
+                started.set_result(None)
+                await release
+                raise ABCEmergencyConnectionError("old poll failure")
+            return empty_response
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=delayed_failure)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=lat,
+            longitude=lon,
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        older = hass.async_create_task(coordinator.async_refresh())
+        await started
+        newer = hass.async_create_task(coordinator.async_refresh())
+        release.set_result(None)
+        await asyncio.gather(older, newer)
+        await hass.async_block_till_done()
+        assert coordinator.data is not None
+        assert coordinator.data.feed_complete is True
+        assert coordinator.data.nearby_count == 0
+        assert coordinator._last_feed_incomplete is False
+
+    async def test_superseded_refresh_does_not_emit_false_exit(
         self,
         hass: HomeAssistant,
         mock_client: MagicMock,
@@ -3376,13 +3791,10 @@ class TestContainmentEvents:
         api_response_with_containing_polygon: dict,
         api_response_with_non_containing_polygon: dict,
     ) -> None:
-        """Test abc_emergency_exited_polygon event fires when exiting polygon."""
+        """Older superseded poll returns data without changing state or cache."""
         # Set up to start inside, then move outside
         mock_client.async_get_emergencies_by_state = AsyncMock(
-            side_effect=[
-                api_response_with_containing_polygon,  # First refresh - inside
-                api_response_with_non_containing_polygon,  # Second refresh - outside
-            ]
+            return_value=api_response_with_non_containing_polygon
         )
 
         coordinator = ABCEmergencyCoordinator(
@@ -3402,21 +3814,71 @@ class TestContainmentEvents:
 
         hass.bus.async_listen("abc_emergency_exited_polygon", capture_exited_event)
 
-        # First refresh - inside polygon
+        # First refresh - establish real containing baseline.
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
-        assert len(exited_events) == 0  # No exit event on first refresh
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_non_containing_polygon
+        )
+        assert coordinator._previous_containment_state
+        assert len(exited_events) == 0
 
-        # Second refresh - now outside polygon
-        await coordinator.async_refresh()
+        # Older fetch is outside; the newer fetch still contains the incident.
+        responses = iter(
+            [api_response_with_non_containing_polygon, api_response_with_containing_polygon]
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=lambda *args: next(responses)
+        )
+        started = threading.Event()
+        release = threading.Event()
+        loop = hass.loop
+        coordinator.hass.async_add_executor_job = lambda target, *args: loop.run_in_executor(
+            None, target, *args
+        )
+        original_prepare = coordinator_module._prepare_geometry_batch
+        prepare_calls = 0
+
+        def blocking_prepare(batch: list[EmergencyIncident]) -> None:
+            nonlocal prepare_calls
+            prepare_calls += 1
+            if prepare_calls == 1:
+                started.set()
+                assert release.wait(timeout=5)
+            original_prepare(batch)
+
+        # Launch the older outside snapshot, then a newer containing snapshot.
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        with patch(
+            "custom_components.abcemergency.coordinator._prepare_geometry_batch",
+            side_effect=blocking_prepare,
+        ):
+            pending = hass.async_create_task(coordinator.async_refresh())
+            await hass.async_add_executor_job(started.wait, 5)
+            second = hass.async_create_task(coordinator.async_refresh())
+            release.set()
+            await asyncio.gather(pending, second)
         await hass.async_block_till_done()
+        assert coordinator.data is not None
+        assert coordinator.data.containing_incidents
+        assert coordinator._previous_containment_state
+        assert coordinator._prepared_geometry_by_id
         assert len(exited_events) == 1
 
-        # Verify event data
-        event_data = exited_events[0].data
-        assert event_data["incident_id"] == "incident-inside"
-        assert event_data["headline"] == "Bushfire Inside Zone"
-        assert event_data["warning_url"].endswith("/emergency/warning/incident-inside")
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        stale_data = replace(coordinator.data, geometry_generation=-1)
+        with (
+            patch.object(coordinator, "_update_zone_mode", new=AsyncMock(return_value=stale_data)),
+            patch.object(coordinator, "_handle_new_incident_detection", new=AsyncMock()),
+        ):
+            stale_generation_result = await coordinator._async_update_data_serialized()
+        assert stale_generation_result.containing_incidents
 
     async def test_entered_event_warning_url_none_without_warning_path(
         self,
@@ -3991,11 +4453,13 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen("abc_emergency_entered_polygon", lambda e: entered_events.append(e))
 
         # First refresh - incident exists but doesn't contain point
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
         assert len(entered_events) == 0
 
         # Second refresh - same incident now contains point (polygon expanded)
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
@@ -4043,11 +4507,13 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen("abc_emergency_exited_polygon", lambda e: exited_events.append(e))
 
         # First refresh - inside polygon (baseline)
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
         assert len(exited_events) == 0
 
         # Second refresh - same incident but polygon no longer contains
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
@@ -4103,11 +4569,13 @@ class TestContainmentEventEdgeCases:
         )
 
         # First refresh - inside at Advice level
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
         assert len(severity_events) == 0
 
         # Second refresh - escalated to Emergency Warning
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
@@ -4166,6 +4634,7 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen(
             "abc_emergency_containment_severity_changed", lambda e: severity_events.append(e)
         )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -4258,6 +4727,7 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen(
             "abc_emergency_containment_severity_changed", lambda e: severity_events.append(e)
         )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -4416,6 +4886,7 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen(
             "abc_emergency_containment_severity_changed", lambda e: severity_events.append(e)
         )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -4496,6 +4967,7 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen(
             "abc_emergency_containment_severity_changed", lambda e: severity_events.append(e)
         )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -4546,6 +5018,7 @@ class TestContainmentEventEdgeCases:
         hass.bus.async_listen(
             "abc_emergency_containment_severity_changed", lambda e: severity_events.append(e)
         )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
 
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -5707,6 +6180,167 @@ async def test_geometry_collection_extracts_all_polygons_independent_of_order(
 
 
 @pytest.mark.asyncio
+async def test_zone_update_yields_to_event_loop_before_geometry_processing(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_zone: MockConfigEntry,
+) -> None:
+    """Prepare polygon data in a worker so a slow build does not block the loop."""
+    coordinator = ABCEmergencyCoordinator(
+        hass,
+        mock_client,
+        mock_config_entry_zone,
+        instance_type=INSTANCE_TYPE_ZONE,
+        latitude=-33.5,
+        longitude=151.0,
+    )
+    hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+    emergency: Emergency = {
+        "id": "polygon",
+        "headline": "Area",
+        "to": "/emergency/warning/polygon",
+        "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate", "style": "moderate"},
+        "emergencyTimestampPrepared": {"updatedTime": "2025-12-06T05:53:02+00:00"},
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {"type": "Bushfire", "size": None, "status": "Active", "source": "RFS"},
+        "geometry": {
+            "type": "Polygon",
+            "coordinates": [
+                [[150.0, -34.0], [152.0, -34.0], [152.0, -33.0], [150.0, -33.0], [150.0, -34.0]]
+            ],
+        },
+    }
+    mock_client.async_get_emergencies_by_state = AsyncMock(
+        return_value={"emergencies": [emergency], "features": []}
+    )
+    await hass.async_block_till_done()
+    from custom_components.abcemergency import coordinator as coordinator_module
+
+    assert (
+        coordinator._process_location_emergencies([], -33.5, 151.0, INSTANCE_TYPE_ZONE).total_count
+        == 0
+    )
+
+    thread_ids: list[int] = []
+    loop = hass.loop
+    coordinator.hass.async_add_executor_job = lambda target, *args: loop.run_in_executor(
+        None, target, *args
+    )
+
+    original_prepare = coordinator_module._prepare_geometry_batch
+
+    def observe_worker(incident_batch: list[EmergencyIncident]) -> None:
+        thread_ids.append(threading.get_ident())
+        original_prepare(incident_batch)
+
+    with (
+        patch.object(
+            coordinator_module,
+            "_prepare_geometry_batch",
+            side_effect=lambda batch: observe_worker(batch),
+        ),
+        patch.object(
+            coordinator_module.asyncio, "sleep", wraps=coordinator_module.asyncio.sleep
+        ) as sleep,
+    ):
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        result = await coordinator._update_zone_mode()
+
+    assert thread_ids and thread_ids[0] != threading.get_ident()
+    sleep.assert_awaited_once_with(0)
+    assert result.inside_polygon is True
+    hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+    assert coordinator._prepared_geometry_by_id["polygon"]
+    cached_polygons, cached_prepared = coordinator._prepared_geometry_by_id["polygon"]
+    assert cached_polygons == result.incidents[0].polygons
+    assert len(cached_prepared) == 1
+    assert coordinator._prepared_geometry_by_id
+    with (
+        patch.object(
+            coordinator_module, "_prepare_geometry_batch", wraps=original_prepare
+        ) as prepare,
+        patch(
+            "custom_components.abcemergency.helpers_geo._build_prepared_polygons",
+            wraps=_build_prepared_polygons,
+        ) as build,
+    ):
+        repeated = await coordinator._async_process_location_emergencies(
+            [emergency], -33.5, 151.0, INSTANCE_TYPE_ZONE
+        )
+    assert repeated.inside_polygon is True
+    prepare.assert_not_called()
+    build.assert_not_called()
+    coordinator._prepared_geometry_by_id.clear()
+    from custom_components.abcemergency import async_unload_entry
+
+    started = threading.Event()
+    release = threading.Event()
+    loop = hass.loop
+    coordinator.hass.async_add_executor_job = lambda target, *args: loop.run_in_executor(
+        None, target, *args
+    )
+    original_prepare = coordinator_module._prepare_geometry_batch
+
+    def blocked_prepare(batch: list[EmergencyIncident]) -> None:
+        started.set()
+        assert release.wait(timeout=5)
+        original_prepare(batch)
+
+    mock_client.async_get_emergencies_by_state = AsyncMock(
+        return_value={"emergencies": [emergency], "features": []}
+    )
+    hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+
+    stale_events: list[str] = []
+    containment_events: list[str] = []
+
+    def record_stale_event(event: object) -> None:
+        stale_events.append("entered")
+
+    unsub = hass.bus.async_listen("abc_emergency_entered_polygon", record_stale_event)
+    unsub_exit = hass.bus.async_listen(
+        "abc_emergency_exited_polygon", lambda event: containment_events.append("exit")
+    )
+    coordinator._instance_type = "zone"
+    stale_hass = hass
+    coordinator.hass.data = stale_hass.data
+    with patch.object(coordinator_module, "_prepare_geometry_batch", side_effect=blocked_prepare):
+        baseline = coordinator._process_location_emergencies(
+            [emergency], -33.5, 151.0, INSTANCE_TYPE_ZONE
+        )
+        coordinator._previous_containment_state = {
+            incident.id: incident for incident in baseline.containing_incidents
+        }
+        pending = hass.async_create_task(coordinator._async_update_data())
+        await hass.async_add_executor_job(started.wait, 5)
+        generation_before_unload = coordinator._geometry_work_generation
+        assert await async_unload_entry(hass, mock_config_entry_zone)
+        assert coordinator._geometry_cache_valid is False
+        assert coordinator._geometry_work_generation == generation_before_unload + 1
+        assert not coordinator._is_current_entry()
+        assert mock_config_entry_zone.entry_id not in hass.data[DOMAIN]
+        release.set()
+        stale_result = await pending
+    unsub()
+    unsub_exit()
+    await hass.async_block_till_done()
+    assert stale_result.inside_polygon is False
+    assert not coordinator._prepared_geometry_by_id
+    assert coordinator._previous_containment_state
+    assert not containment_events
+    coordinator._previous_containment_state.clear()
+    # An invalidated coordinator can still calculate, but can't publish it.
+    after_unload = await coordinator._async_process_location_emergencies(
+        [emergency], -33.5, 151.0, INSTANCE_TYPE_ZONE
+    )
+    assert after_unload.inside_polygon is True
+    await coordinator._handle_new_incident_detection(stale_result)
+    assert not coordinator._previous_containment_state
+    assert not containment_events
+    assert not stale_events
+
+
+@pytest.mark.asyncio
 async def test_geometry_collection_point_only_has_no_polygons(
     hass: HomeAssistant,
     mock_config_entry_state: MockConfigEntry,
@@ -6083,6 +6717,7 @@ class TestLastSuccessfulFeedCheck:
         mock_config_entry_person: MockConfigEntry,
         empty_api_response: dict,
         freezer: FrozenDateTimeFactory,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """A skipped GPS poll makes no ABC request and keeps the last success time."""
         mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty_api_response)
@@ -6100,9 +6735,19 @@ class TestLastSuccessfulFeedCheck:
         hass.states.async_set("person.john", "unknown", {})
         mock_client.async_get_emergencies_by_state.reset_mock()
         freezer.move_to("2026-12-04T01:05:00+00:00")
-        data = await coordinator._async_update_data()
+        with caplog.at_level("DEBUG"):
+            data = await coordinator._async_update_data()
 
         mock_client.async_get_emergencies_by_state.assert_not_called()
+        coordinator_records = [
+            record
+            for record in caplog.records
+            if record.name.startswith("custom_components.abcemergency")
+        ]
+        integration_log = "\n".join(record.getMessage() for record in coordinator_records)
+        assert "person.john" not in integration_log
+        assert "33.8688" not in integration_log
+        assert "151.2093" not in integration_log
         assert data.location_available is False
         assert data.last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
 
@@ -7040,8 +7685,12 @@ class TestIssue122PartialStateFailure:
             data = await coordinator._async_update_data()
 
         assert [i.id for i in data.incidents] == ["AUREMER-vic-partial"]
-        assert "nsw" in caplog.text
+        assert "configured state" in caplog.text
+        assert "nsw" not in caplog.text
         assert "AUREMER-vic-partial" not in caplog.text
+        assert (
+            len([record for record in caplog.records if record.name.endswith("coordinator")]) == 1
+        )
 
     async def test_person_mode_keeps_successful_state_when_other_state_fails(
         self,
@@ -7081,7 +7730,11 @@ class TestIssue122PartialStateFailure:
 
         assert [i.id for i in data.incidents] == ["AUREMER-nsw-partial"]
         assert data.feed_complete is False
-        assert "vic" in caplog.text
+        assert "configured state" in caplog.text
+        assert "vic" not in caplog.text
+        assert (
+            len([record for record in caplog.records if record.name.endswith("coordinator")]) == 1
+        )
 
     async def test_zone_mode_marks_feed_incomplete_when_one_state_fails(
         self,

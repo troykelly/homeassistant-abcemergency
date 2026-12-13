@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import tomllib
 from pathlib import Path
 
@@ -120,6 +121,10 @@ def test_declared_minimum_core_agrees_everywhere() -> None:
     assert "--hash=sha256:" in floor_lock
     assert "requirements_min_core.lock" in workflow
     assert "tests/test_min_core_acceptance.py" in workflow
+    # Only the minimum Core lets refreshes overlap, so its lane must run these (#260).
+    assert "pytest tests/test_min_core_acceptance.py tests/test_availability_refresh_race.py" in (
+        workflow
+    )
     assert ".homeassistant" in workflow and "hacs.json" in workflow
 
 
@@ -171,6 +176,18 @@ def test_ai_workflows_route_model_calls_through_llap() -> None:
             assert inputs["github_token"] == "${{ secrets.GITHUB_TOKEN }}"
             # The comment classifier calls the vendor API directly.
             assert inputs.get("classify_inline_comments") == "false"
+
+
+def test_ai_review_can_finish_within_its_turn_budget() -> None:
+    """A finished review must not fail the check for running out of turns (#246)."""
+    (review,) = _claude_steps("pr-review.yml")
+    inputs = review["with"]
+    assert isinstance(inputs, dict)
+    budget = re.search(r"--max-turns (\d+)", str(inputs["claude_args"]))
+    # Real reviews took 9 to 16 turns, so 10 failed them after they were posted.
+    assert budget is not None and int(budget.group(1)) >= 30
+    # GitHub refuses approval from the workflow token; each try wastes turns.
+    assert "--approve" not in str(inputs["prompt"])
 
 
 def test_issue_triage_limits_untrusted_input_to_narrow_tools() -> None:

@@ -35,13 +35,16 @@ jobs:
           python -m pip install --require-hashes -r "$LOCK_FILE"
 
       - name: Run ruff check
-        run: ruff check custom_components/abcemergency tests
+        run: ruff check custom_components/abcemergency tests scripts
 
       - name: Run ruff format check
-        run: ruff format --check custom_components/abcemergency tests
+        run: ruff format --check custom_components/abcemergency tests scripts
 
       - name: Run mypy
         run: mypy --python-version "${{ matrix.python-version }}" custom_components/abcemergency
+
+      - name: Run mypy on developer scripts
+        run: MYPYPATH=. mypy --python-version "${{ matrix.python-version }}" --explicit-package-bases scripts/refresh_benchmark.py
 
       - name: Run tests
         run: pytest tests/ --cov=custom_components.abcemergency --cov-report=xml --cov-fail-under=100
@@ -92,7 +95,8 @@ jobs:
           mkdir -p "$ROOT/custom_components/abcemergency" "$ROOT/tests"
           unzip -q "$RUNNER_TEMP/abcemergency.zip" -d "$ROOT/custom_components/abcemergency"
           touch "$ROOT/custom_components/__init__.py"
-          cp tests/__init__.py tests/conftest.py tests/test_min_core_acceptance.py "$ROOT/tests/"
+          cp tests/__init__.py tests/conftest.py tests/test_min_core_acceptance.py \
+            tests/test_availability_refresh_race.py "$ROOT/tests/"
           cp pyproject.toml "$ROOT/"
 
       - name: Check installed Core against hacs.json minimum
@@ -105,4 +109,4 @@ jobs:
 
       - name: Import flow, create entry, first refresh, unload
         working-directory: ${{ runner.temp }}/artefact
-        run: pytest tests/test_min_core_acceptance.py -p no:cacheprovider
+        run: pytest tests/test_min_core_acceptance.py tests/test_availability_refresh_race.py -p no:cacheprovider

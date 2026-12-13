@@ -931,7 +931,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         current_ids = {incident.id for incident in current.incidents}
         incidents = [*current.incidents]
         incidents.extend(
-            incident for incident in previous.incidents if incident.id not in current_ids
+            incident
+            for incident in previous.incidents
+            if incident.id not in current_ids and incident.id not in observed_by_id
         )
         current_contained = {incident.id for incident in current.containing_incidents}
         containing = [*current.containing_incidents]
@@ -944,25 +946,54 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         current_containing_by_id = {incident.id: incident for incident in containing}
         for previous_incident in previous.containing_incidents:
             current_incident = observed_by_id.get(previous_incident.id)
-            if current_incident is None or ALERT_LEVEL_PRIORITY.get(
-                current_incident.alert_level, 0
-            ) >= ALERT_LEVEL_PRIORITY.get(previous_incident.alert_level, 0):
+            if current_incident is None:
                 continue
-            retained = replace(
-                previous_incident,
-                distance_km=current_incident.distance_km,
-                bearing=current_incident.bearing,
-                direction=current_incident.direction,
-            )
+            previous_priority = ALERT_LEVEL_PRIORITY.get(previous_incident.alert_level, 0)
+            current_priority = ALERT_LEVEL_PRIORITY.get(current_incident.alert_level, 0)
+            if current_priority == previous_priority:
+                continue
+            if current_priority > previous_priority:
+                retained = current_incident
+                if previous_incident.id not in current_ids:
+                    retained = replace(
+                        current_incident,
+                        distance_km=previous_incident.distance_km,
+                        bearing=previous_incident.bearing,
+                        direction=previous_incident.direction,
+                    )
+            else:
+                retained = replace(
+                    previous_incident,
+                    distance_km=current_incident.distance_km,
+                    bearing=current_incident.bearing,
+                    direction=current_incident.direction,
+                )
             current_containing_by_id[previous_incident.id] = retained
             containing = [
                 retained if incident.id == previous_incident.id else incident
                 for incident in containing
             ]
-            if previous_incident.id in current_by_id:
+            if previous_incident.id in current_ids:
                 current_by_id[previous_incident.id] = retained
         incidents = list(current_by_id.values())
         retained_containing_levels = [incident.alert_level for incident in containing]
+        if current.feed_incomplete:
+            current = replace(
+                current,
+                inside_polygon=bool(containing),
+                inside_emergency_warning=any(
+                    incident.alert_level == AlertLevel.EMERGENCY for incident in containing
+                ),
+                inside_watch_and_act=any(
+                    incident.alert_level in (AlertLevel.EMERGENCY, AlertLevel.WATCH_AND_ACT)
+                    for incident in containing
+                ),
+                inside_advice=any(
+                    incident.alert_level
+                    in (AlertLevel.EMERGENCY, AlertLevel.WATCH_AND_ACT, AlertLevel.ADVICE)
+                    for incident in containing
+                ),
+            )
         retained_containing_official_tiers = [
             incident.official_warning_tier
             for incident in containing
@@ -2116,7 +2147,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # data.incidents (nearby) is left untouched so counts keep their meaning.
         current_incident_map = {inc.id: inc for inc in data.incidents}
         for inc in data.containing_incidents:
-            current_incident_map.setdefault(inc.id, inc)
+            current_incident_map[inc.id] = inc
 
         # Build set of currently containing incident IDs
         current_containing_ids = {inc.id for inc in data.containing_incidents}

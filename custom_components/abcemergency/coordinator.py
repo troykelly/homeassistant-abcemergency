@@ -233,6 +233,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
+        self._logged_failure_signature: tuple[tuple[str, int | None], ...] = ()
+        self._single_mode_error_key: tuple[str, int | None] | None = None
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
@@ -406,10 +408,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         if excluded_count > 0:
             _LOGGER.debug(
-                "Filtered out %d incidents from other states (keeping %d for %s)",
+                "Filtered out %d incidents from other states (keeping %d)",
                 excluded_count,
                 len(filtered),
-                target_state,
             )
 
         return filtered
@@ -561,7 +562,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         elif self._instance_type == INSTANCE_TYPE_PERSON:
             data = await self._update_person_mode()
         else:
-            raise UpdateFailed(f"Unknown instance type: {self._instance_type}")
+            raise UpdateFailed("Unknown instance type")
         data = replace(
             data,
             last_successful_feed_check=self._last_successful_feed_check,
@@ -615,14 +616,22 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             raise UpdateFailed("No state configured")
 
         try:
-            _LOGGER.debug("Fetching emergency data for state: %s", self._state)
+            _LOGGER.debug("Fetching emergency data for configured state")
             response = await self._client.async_get_emergencies_by_state(self._state)
         except ABCEmergencyConnectionError as err:
-            raise UpdateFailed(f"Connection error: {err}") from err
+            category = (
+                "timeout"
+                if err.__cause__ and isinstance(err.__cause__, TimeoutError)
+                else "connection"
+            )
+            self._log_single_api_failure(category, None)
+            raise UpdateFailed("Connection error: ABC Emergency API request failed") from err
         except ABCEmergencyAPIError as err:
-            raise UpdateFailed(f"API error: {err}") from err
+            self._log_single_api_failure("api", err.status)
+            raise UpdateFailed("API error: ABC Emergency API request failed") from err
 
         self._last_feed_incomplete = False
+        self._logged_failure_signature = ()
         # Filter emergencies to only include those from the configured state
         # The ABC API returns incidents from neighboring states (Issue #117)
         filtered_emergencies = self._filter_emergencies_by_state(
@@ -640,7 +649,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             feed_incomplete=data.feed_incomplete or self._last_feed_incomplete,
         )
         self._last_successful_feed_check = datetime.now(UTC)
+        self._single_mode_error_key = None
         return data
+
+    def _log_single_api_failure(self, category: str, status: int | None) -> None:
+        """Log a single-state API failure once until a successful request."""
+        key = (category, status)
+        if key == self._single_mode_error_key:
+            return
+        self._single_mode_error_key = key
+        if status is None:
+            _LOGGER.error("ABC Emergency %s request failed", category)
+        else:
+            _LOGGER.error("ABC Emergency API request failed: HTTP %s", status)
 
     async def _fetch_states_filtered(
         self, states: list[str]
@@ -663,7 +684,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             try:
                 response = await self._client.async_get_emergencies_by_state(state)
             except (ABCEmergencyConnectionError, ABCEmergencyAPIError) as err:
-                _LOGGER.warning("Failed to fetch emergencies for state %s: %s", state, err)
                 failures.append((state, err))
                 continue
 
@@ -684,11 +704,42 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_feed_incomplete = (
             bool(failures) and len(failures) < len(states)
         ) or self._last_feed_incomplete
+        failure_signature = tuple(
+            sorted(
+                [
+                    (
+                        type(err).__name__,
+                        err.status if isinstance(err, ABCEmergencyAPIError) else None,
+                    )
+                    for _, err in failures
+                ],
+                key=lambda item: (item[0], item[1] is not None, item[1] or 0),
+            )
+        )
+        if failure_signature != self._logged_failure_signature:
+            self._logged_failure_signature = failure_signature
+            if failure_signature:
+                category, status = failure_signature[0]
+                if status is None:
+                    _LOGGER.warning(
+                        "ABC Emergency request failed for %d configured state(s) (%s)",
+                        len(failures),
+                        category,
+                    )
+                else:
+                    _LOGGER.warning(
+                        "ABC Emergency request failed for %d configured state(s) (%s, HTTP %s)",
+                        len(failures),
+                        category,
+                        status,
+                    )
         if failures and len(failures) == len(states):
             _, first_err = failures[0]
             if isinstance(first_err, ABCEmergencyConnectionError):
-                raise UpdateFailed(f"Connection error: {first_err}") from first_err
-            raise UpdateFailed(f"API error: {first_err}") from first_err
+                raise UpdateFailed(
+                    "Connection error: ABC Emergency API request failed"
+                ) from first_err
+            raise UpdateFailed("API error: ABC Emergency API request failed") from first_err
         return filtered_all, features_all, not failures
 
     async def _update_zone_mode(self) -> CoordinatorData:
@@ -701,7 +752,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if not states:
             raise UpdateFailed("Could not determine state from coordinates")
 
-        _LOGGER.debug("Fetching emergency data for zone at %s, %s", self._latitude, self._longitude)
+        _LOGGER.debug("Fetching emergency data for configured zone")
         filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
         data = self._process_location_emergencies(
@@ -723,7 +774,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Get person's current location
         person_state = self.hass.states.get(self._person_entity_id)
         if person_state is None:
-            raise UpdateFailed(f"Person entity {self._person_entity_id} not found")
+            raise UpdateFailed("Configured person entity was not found")
 
         latitude = person_state.attributes.get("latitude")
         longitude = person_state.attributes.get("longitude")
@@ -731,7 +782,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if latitude is None or longitude is None:
             # Unknown location cannot prove that any previously known alert cleared.
             # Keep last known snapshot; entity availability communicates stale data.
-            _LOGGER.debug("Person %s has no location data", self._person_entity_id)
+            _LOGGER.debug("Configured person has no location data")
             if self.data is not None:
                 return replace(
                     self.data,
@@ -752,7 +803,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         states = get_states_for_radius(latitude, longitude, max(self._radii.values()))
         if not states:
             # Person might be outside Australia
-            _LOGGER.debug("Person %s is outside tracked area", self._person_entity_id)
+            _LOGGER.debug("Configured person is outside the supported area")
             return CoordinatorData(
                 incidents=[],
                 total_count=0,
@@ -764,7 +815,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 current_longitude=longitude,
             )
 
-        _LOGGER.debug("Fetching emergency data for person at %s, %s", latitude, longitude)
+        _LOGGER.debug("Fetching emergency data for configured person")
         filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
         data = self._process_location_emergencies(
@@ -1062,7 +1113,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Cards without a stable id cannot be tracked or de-duplicated (issue #146).
         # Skip them rather than merge unidentified warnings under one entity.
         if not emergency.get("id"):
-            _LOGGER.warning("Skipping emergency card without an id: %s", emergency.get("headline"))
+            _LOGGER.warning("Skipping emergency card without an id")
             return None
 
         # Extract coordinates and geometry from raw geometry
@@ -1070,10 +1121,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             emergency["geometry"]
         )
         if location is None:
-            _LOGGER.warning(
-                "Could not extract location for emergency: %s",
-                emergency["id"],
-            )
+            _LOGGER.warning("Could not extract location for emergency")
             return None
 
         # Calculate distance and bearing if reference location provided
@@ -1434,11 +1482,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 event_data,
             )
 
-            _LOGGER.info(
-                "New %s incident detected: %s",
-                incident.event_type,
-                incident.headline,
-            )
+            _LOGGER.info("New emergency incident detected")
 
     def _fire_containment_events(self, data: CoordinatorData) -> None:
         """Fire events for containment state changes.
@@ -1631,11 +1675,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             incident, data, monitored_lat, monitored_lon
         )
         self.hass.bus.async_fire("abc_emergency_entered_polygon", event_data)
-        _LOGGER.info(
-            "Entered polygon: %s (%s)",
-            incident.headline,
-            incident.alert_text,
-        )
+        _LOGGER.info("Monitored location entered an emergency polygon")
 
     def _fire_exited_polygon_event(
         self,
@@ -1656,7 +1696,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             incident, data, monitored_lat, monitored_lon
         )
         self.hass.bus.async_fire("abc_emergency_exited_polygon", event_data)
-        _LOGGER.info("Exited polygon: %s", incident.headline)
+        _LOGGER.info("Monitored location exited an emergency polygon")
 
     def _fire_inside_polygon_event(
         self,
@@ -1724,10 +1764,4 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self.hass.bus.async_fire("abc_emergency_containment_severity_changed", event_data)
 
         direction = "escalated" if escalated else "de-escalated"
-        _LOGGER.info(
-            "Severity %s for %s: %s -> %s",
-            direction,
-            incident.headline,
-            previous_alert_text or previous_alert_level,
-            incident.alert_text or incident.alert_level,
-        )
+        _LOGGER.info("Emergency warning severity %s", direction)

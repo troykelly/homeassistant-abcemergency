@@ -84,7 +84,7 @@ class ABCEmergencyClient:
             "Accept": "application/json",
         }
 
-        _LOGGER.debug("Requesting %s", url)
+        _LOGGER.debug("Requesting ABC Emergency endpoint")
 
         try:
             async with self._session.get(
@@ -94,30 +94,20 @@ class ABCEmergencyClient:
             ) as response:
                 response.raise_for_status()
                 data: dict[str, object] = await response.json()
-                _LOGGER.debug("Received response with %d bytes", len(str(data)))
+                _LOGGER.debug("Received successful ABC Emergency response")
                 return data
 
         except TimeoutError as err:
-            _LOGGER.error("Timeout connecting to ABC Emergency API: %s", err)
-            raise ABCEmergencyConnectionError(
-                f"Timeout connecting to ABC Emergency API: {err}"
-            ) from err
+            raise ABCEmergencyConnectionError("Timeout connecting to ABC Emergency API") from err
 
         except ClientResponseError as err:
-            _LOGGER.error("HTTP error from ABC Emergency API: %s %s", err.status, err.message)
-            raise ABCEmergencyAPIError(f"HTTP error {err.status}: {err.message}") from err
+            raise ABCEmergencyAPIError(f"HTTP error {err.status}", status=err.status) from err
 
         except ClientError as err:
-            _LOGGER.error("Connection error to ABC Emergency API: %s", err)
-            raise ABCEmergencyConnectionError(
-                f"Connection error to ABC Emergency API: {err}"
-            ) from err
+            raise ABCEmergencyConnectionError("Connection error to ABC Emergency API") from err
 
         except json.JSONDecodeError as err:
-            _LOGGER.error("Invalid JSON response from ABC Emergency API: %s", err)
-            raise ABCEmergencyAPIError(
-                f"Invalid JSON response from ABC Emergency API: {err}"
-            ) from err
+            raise ABCEmergencyAPIError("Invalid JSON response from ABC Emergency API") from err
 
     async def async_get_emergencies_by_state(
         self,
@@ -135,7 +125,7 @@ class ABCEmergencyClient:
             ABCEmergencyConnectionError: If a connection error occurs.
             ABCEmergencyAPIError: If the API returns an error.
         """
-        _LOGGER.debug("Fetching emergencies for state: %s", state)
+        _LOGGER.debug("Fetching emergencies for configured state")
 
         result = await self._async_request(
             "emergencySearch",
@@ -164,7 +154,7 @@ class ABCEmergencyClient:
             ABCEmergencyConnectionError: If a connection error occurs.
             ABCEmergencyAPIError: If the API returns an error.
         """
-        _LOGGER.debug("Fetching emergencies for geohashes: %s", geohashes)
+        _LOGGER.debug("Fetching emergencies for configured geohash area")
 
         # Format geohashes as JSON array string
         geohash_param = json.dumps(geohashes)

@@ -11,8 +11,8 @@ blueprint:
   source_url: https://github.com/troykelly/homeassistant-abcemergency/blob/main/blueprints/automation/abc_emergency_family_safety.yaml
   input:
     family_member_alert_sensor:
-      name: Family Member Alert Sensor
-      description: The active alert binary sensor for the family member (e.g., binary_sensor.abc_emergency_dad_active_alert)
+      name: Family Member Alert Sensor (Compatibility)
+      description: Retained for existing blueprint configurations. Notifications are driven by the selected incident sensor to avoid stale or duplicate alerts.
       selector:
         entity:
           filter:
@@ -67,38 +67,35 @@ trigger_variables:
   nearest_sensor: !input family_member_nearest_sensor
 
 trigger:
+  # Watch the selected incident entity rather than the aggregate alert sensor:
+  # the selected record can change between tiered and untiered while the alert
+  # sensor remains on, and coordinator entity updates are asynchronous.
   - platform: state
-    entity_id: !input family_member_alert_sensor
-    to: "on"
-    id: any_incident
-  # Fires once when the selected record reaches each official tier, including
-  # an escalation while an alert is already active.
-  - platform: template
-    value_template: >-
-      {{ (state_attr(nearest_sensor, 'notification_incident') or {}).get('official_warning_tier')
-         == 'Emergency Warning' }}
-    id: tier
-  - platform: template
-    value_template: >-
-      {{ (state_attr(nearest_sensor, 'notification_incident') or {}).get('official_warning_tier')
-         == 'Watch and Act' }}
-    id: tier
-  - platform: template
-    value_template: >-
-      {{ (state_attr(nearest_sensor, 'notification_incident') or {}).get('official_warning_tier')
-         == 'Advice' }}
-    id: tier
+    entity_id: !input family_member_nearest_sensor
+    id: selected_incident
+  # A new selection or tier change triggers from the nearest-incident entity.
 
 variables:
   member_name: !input family_member_name
   check_warnings: !input only_warn_for_warnings
-  incident: "{{ state_attr(nearest_sensor, 'notification_incident') or {} }}"
+  incident: "{{ (trigger.to_state.attributes.get('notification_incident') or {}) if trigger.id == 'selected_incident' and trigger.to_state else (state_attr(nearest_sensor, 'notification_incident') or {}) }}"
+  previous_incident: >-
+    {{ (trigger.from_state.attributes.get('notification_incident') or {}) if trigger.id == 'selected_incident' and trigger.from_state else {} }}
   tier: "{{ incident.get('official_warning_tier') or '' }}"
 
 condition:
-  # Tiered incidents notify from their tier trigger only (never twice);
-  # an untiered incident notifies on any_incident unless official-only is set.
-  - "{{ (trigger.id == 'tier' and tier != '') or (trigger.id == 'any_incident' and tier == '' and not check_warnings) }}"
+  # Tiered incidents notify from their tier trigger only (never twice).
+  # State-trigger attribute refreshes are common (for example warning age), so
+  # only notify when a real selected incident id or tier changes. Empty/newly
+  # unavailable selection is a clear/outage, not an incident notification.
+  - >-
+    {{ trigger.id == 'selected_incident'
+       and incident.get('id')
+       and (
+         incident.get('id') != previous_incident.get('id')
+         or tier != (previous_incident.get('official_warning_tier') or '')
+       )
+       and (tier != '' or not check_warnings) }}
 
 action:
   - device_id: !input notify_device

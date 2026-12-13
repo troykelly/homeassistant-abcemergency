@@ -924,10 +924,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         previous: CoordinatorData, current: CoordinatorData
     ) -> CoordinatorData:
         """Retain prior alerts and containment when coverage is incomplete."""
-        observed_by_id = {
-            incident.id: incident
-            for incident in (*current.incidents, *current.containing_incidents)
+        observed_nearby_by_id = {incident.id: incident for incident in current.incidents}
+        observed_containing_by_id = {
+            incident.id: incident for incident in current.containing_incidents
         }
+        observed_by_id = {**observed_nearby_by_id, **observed_containing_by_id}
         current_ids = {incident.id for incident in current.incidents}
         incidents = [*current.incidents]
         incidents.extend(
@@ -952,29 +953,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             current_priority = ALERT_LEVEL_PRIORITY.get(current_incident.alert_level, 0)
             if current_priority == previous_priority:
                 continue
-            if current_priority > previous_priority:
-                retained = current_incident
-                if previous_incident.id not in current_ids:
-                    retained = replace(
-                        current_incident,
-                        distance_km=previous_incident.distance_km,
-                        bearing=previous_incident.bearing,
-                        direction=previous_incident.direction,
-                    )
-            else:
-                retained = replace(
-                    previous_incident,
-                    distance_km=current_incident.distance_km,
-                    bearing=current_incident.bearing,
-                    direction=current_incident.direction,
-                )
+            retained = (
+                current_incident if current_priority > previous_priority else previous_incident
+            )
             current_containing_by_id[previous_incident.id] = retained
             containing = [
                 retained if incident.id == previous_incident.id else incident
                 for incident in containing
             ]
-            if previous_incident.id in current_ids:
-                current_by_id[previous_incident.id] = retained
         incidents = list(current_by_id.values())
         retained_containing_levels = [incident.alert_level for incident in containing]
         if current.feed_incomplete:

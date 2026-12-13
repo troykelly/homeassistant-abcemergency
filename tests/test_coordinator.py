@@ -7588,6 +7588,69 @@ class TestIssue247BoundedStateFetch:
         mock_client: MagicMock,
         mock_config_entry_zone: MockConfigEntry,
     ) -> None:
+        """Partial outside escalation must be reported after positive return."""
+        from custom_components.abcemergency.const import ContainmentState
+
+        incident = EmergencyIncident(
+            id="return-escalation",
+            headline="Alert",
+            alert_level=AlertLevel.EMERGENCY,
+            alert_text="Emergency Warning",
+            event_type="Bushfire",
+            event_icon="fire",
+            status="Active",
+            size=None,
+            source="ABC",
+            location=Coordinate(-37.1, 144.1),
+            updated=datetime.now(UTC),
+            distance_km=3,
+            hazard_severity="extreme",
+            official_warning_tier="Emergency Warning",
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        coordinator._first_containment_check = False
+        coordinator._previous_containment_state = {
+            incident.id: ContainmentState(
+                was_containing=True, alert_level=AlertLevel.ADVICE, alert_text="Advice"
+            )
+        }
+        coordinator._previously_containing_incidents = {incident.id: incident}
+        outside_partial = CoordinatorData(
+            incidents=[incident],
+            feed_incomplete=True,
+            instance_type=INSTANCE_TYPE_ZONE,
+            location_available=True,
+            current_latitude=-37.1,
+            current_longitude=144.1,
+        )
+        coordinator._fire_containment_events(outside_partial)
+        assert (
+            coordinator._previous_containment_state[incident.id]["alert_level"] == AlertLevel.ADVICE
+        )
+        returned = replace(
+            outside_partial,
+            containing_incidents=[incident],
+            inside_polygon=True,
+            feed_incomplete=False,
+        )
+        with patch.object(coordinator, "_fire_severity_changed_event") as changed:
+            coordinator._fire_containment_events(returned)
+        changed.assert_called_once()
+        assert changed.call_args.kwargs["previous_alert_level"] == AlertLevel.ADVICE
+
+    async def test_partial_outside_upgrade_keeps_containment_tiers_consistent(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
         """A partial outside emergency upgrade does not split sensor/event state."""
         from custom_components.abcemergency.binary_sensor import (
             CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS,
@@ -7615,7 +7678,7 @@ class TestIssue247BoundedStateFetch:
             alert_level=AlertLevel.EMERGENCY,
             alert_text="Emergency Warning",
             official_warning_tier="Emergency Warning",
-            distance_km=180,
+            distance_km=157.8,
         )
         coordinator = ABCEmergencyCoordinator(
             hass,
@@ -7653,13 +7716,6 @@ class TestIssue247BoundedStateFetch:
             current_latitude=-37.1,
             current_longitude=144.1,
         )
-        downgraded = replace(observed, alert_level=AlertLevel.ADVICE)
-        downgrade_retained = ABCEmergencyCoordinator._preserve_incomplete_snapshot(
-            previous, replace(partial, incidents=[downgraded])
-        )
-        assert downgrade_retained.incidents[0].alert_level == AlertLevel.ADVICE
-        assert downgrade_retained.containing_incidents[0].alert_level == AlertLevel.ADVICE
-        assert downgrade_retained.containing_incidents[0].distance_km == 3
         retained = ABCEmergencyCoordinator._preserve_incomplete_snapshot(previous, partial)
         coordinator.data = retained
         emergency_description = next(
@@ -7681,8 +7737,9 @@ class TestIssue247BoundedStateFetch:
         assert retained.containing_incidents[0].alert_level == AlertLevel.EMERGENCY
         assert retained.incidents[0].alert_level == AlertLevel.EMERGENCY
         assert retained.inside_emergency_warning
-        assert retained.containing_incidents[0].distance_km == 180
-        assert retained.incidents[0].distance_km == 180
+        assert retained.containing_incidents[0].distance_km == 157.8
+        assert retained.incidents[0].distance_km == 157.8
+        assert retained.containing_incidents[0].distance_km == observed.distance_km
         current_containing_emergency = replace(observed, distance_km=277)
         moved_out = replace(current_containing_emergency, alert_level=AlertLevel.ADVICE)
         current_by_id_emergency = replace(current_containing_emergency, distance_km=180)
@@ -7703,7 +7760,7 @@ class TestIssue247BoundedStateFetch:
             ),
         )
         assert containing_only_upgrade.containing_incidents[0].alert_level == AlertLevel.EMERGENCY
-        assert containing_only_upgrade.containing_incidents[0].distance_km == 3
+        assert containing_only_upgrade.containing_incidents[0].distance_km == 157.8
         current_by_id_snapshot = ABCEmergencyCoordinator._preserve_incomplete_snapshot(
             previous,
             replace(
@@ -7799,7 +7856,7 @@ class TestIssue247BoundedStateFetch:
             previous_data, outside_partial
         )
         coordinator._fire_containment_events(outside_partial)
-        assert outside_partial.incidents[0].alert_level == AlertLevel.EMERGENCY
+        assert outside_partial.incidents[0].alert_level == AlertLevel.ADVICE
         assert outside_partial.inside_emergency_warning
         assert outside_partial.containing_incidents[0].alert_level == AlertLevel.EMERGENCY
         assert outside_partial.highest_containing_alert_level == AlertLevel.EMERGENCY
@@ -7909,7 +7966,7 @@ class TestIssue247BoundedStateFetch:
                 feed_incomplete=True,
             ),
         )
-        assert retained_nearby.incidents[0].alert_level == AlertLevel.EMERGENCY
+        assert retained_nearby.incidents[0].alert_level == AlertLevel.ADVICE
         mock_client.async_get_emergencies_by_state = AsyncMock(return_value=advice_response)
         original_fetch = coordinator._fetch_states_filtered
 

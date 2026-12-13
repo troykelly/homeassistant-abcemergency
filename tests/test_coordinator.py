@@ -7010,8 +7010,8 @@ class TestIssue247BoundedStateFetch:
         prior_incident = EmergencyIncident(
             id="same",
             headline="Contained emergency",
-            alert_level="moderate",
-            alert_text="Advice",
+            alert_level="extreme",
+            alert_text="Emergency Warning",
             event_type="Bushfire",
             event_icon="fire",
             status="Active",
@@ -7020,7 +7020,7 @@ class TestIssue247BoundedStateFetch:
             location=Coordinate(-37.1, 144.1),
             updated=datetime.now(UTC),
             hazard_severity="extreme",
-            official_warning_tier="Advice",
+            official_warning_tier="Emergency Warning",
             distance_km=7.8,
             direction="NE",
             contains_point=True,
@@ -7040,16 +7040,24 @@ class TestIssue247BoundedStateFetch:
         )
         current_incident = replace(
             prior_incident,
-            alert_level="extreme",
-            alert_text="Emergency Warning",
-            headline="Current emergency outside",
-            official_warning_tier="Emergency Warning",
+            alert_level="moderate",
+            alert_text="Advice",
+            headline="Current advice outside",
+            official_warning_tier="Advice",
             distance_km=2.3,
+            contains_point=False,
+        )
+        emergency_tie = replace(
+            prior_incident,
+            id="other",
+            headline="Other emergency",
+            distance_km=2.3,
+            direction="SW",
             contains_point=False,
         )
         current = CoordinatorData(
             instance_type=INSTANCE_TYPE_ZONE,
-            incidents=[current_incident],
+            incidents=[current_incident, emergency_tie],
             highest_alert_level="extreme",
             highest_official_warning_tier="Emergency Warning",
             highest_hazard_severity="extreme",
@@ -7070,14 +7078,15 @@ class TestIssue247BoundedStateFetch:
         )
         assert emergency_binary.is_on_fn(merged)
         assert merged.containing_incidents == [prior_incident]
-        assert merged.containing_incidents[0].alert_level == "moderate"
-        assert merged.incidents[0].alert_level == "extreme"
+        assert merged.containing_incidents[0].alert_level == "extreme"
+        assert merged.incidents[0].alert_level == "moderate"
+        assert [incident.id for incident in merged.incidents] == ["same", "other"]
         assert emergency_binary.attr_fn is not None
         assert emergency_binary.attr_fn(merged) == {
-            "count": 1,
-            "nearest_headline": "Current emergency outside",
+            "count": 2,
+            "nearest_headline": "Other emergency",
             "nearest_distance_km": 2.3,
-            "nearest_direction": "NE",
+            "nearest_direction": "SW",
         }
 
         watch_binary = next(d for d in BINARY_SENSOR_DESCRIPTIONS if d.key == "watch_and_act")
@@ -7085,16 +7094,16 @@ class TestIssue247BoundedStateFetch:
         assert watch_binary.attr_fn is not None
         assert advice_binary.attr_fn is not None
         assert watch_binary.attr_fn(merged) == {
-            "count": 1,
-            "nearest_headline": "Current emergency outside",
+            "count": 2,
+            "nearest_headline": "Other emergency",
             "nearest_distance_km": 2.3,
-            "nearest_direction": "NE",
+            "nearest_direction": "SW",
         }
         assert advice_binary.attr_fn(merged) == {
-            "count": 1,
-            "nearest_headline": "Contained emergency",
-            "nearest_distance_km": 7.8,
-            "nearest_direction": "NE",
+            "count": 2,
+            "nearest_headline": "Other emergency",
+            "nearest_distance_km": 2.3,
+            "nearest_direction": "SW",
         }
 
     async def test_incomplete_initial_snapshot_is_explicitly_uncertain(

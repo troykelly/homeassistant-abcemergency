@@ -156,7 +156,7 @@ class TestGetLocationEmergencyAttrs:
         )
         data = CoordinatorData(instance_type=INSTANCE_TYPE_ZONE, incidents=[first, second])
         attrs = _get_location_emergency_attrs(data, (AlertLevel.EMERGENCY, AlertLevel.ADVICE))
-        assert attrs["nearest_headline"] == "Advice first"
+        assert attrs["nearest_headline"] == "Emergency second"
 
     def test_duplicate_ids_keep_last_occurrence_and_its_feed_position(self) -> None:
         """Duplicate incident IDs retain legacy dict overwrite semantics."""

@@ -57,6 +57,7 @@ class _BinaryIncidentGroups:
     nearby_ordered: tuple[EmergencyIncident, ...]
     nearby_rank: dict[str, int]
     combined_rank: dict[str, int]
+    combined_ordered_by_level: dict[str, tuple[EmergencyIncident, ...]]
     containing_attrs_by_incident: tuple[tuple[str, dict[str, Any]], ...]
     inside_polygon_attrs: tuple[dict[str, Any], ...]
 
@@ -70,8 +71,10 @@ def _binary_incident_groups(data: CoordinatorData) -> _BinaryIncidentGroups:
     for incident in [*data.incidents, *data.containing_incidents]:
         unique[incident.id] = incident
     by_level: dict[str, list[EmergencyIncident]] = {}
+    combined_ordered_by_level: dict[str, dict[str, EmergencyIncident]] = {}
     for incident in unique.values():
         by_level.setdefault(incident.alert_level, []).append(incident)
+        combined_ordered_by_level.setdefault(incident.alert_level, {})[incident.id] = incident
     nearby_by_level: dict[str, list[EmergencyIncident]] = {}
     for incident in data.incidents:
         nearby_by_level.setdefault(incident.alert_level, []).append(incident)
@@ -114,6 +117,9 @@ def _binary_incident_groups(data: CoordinatorData) -> _BinaryIncidentGroups:
                 "warning_url": incident.warning_url,
             }
         )
+    ordered_by_level = {
+        level: tuple(incidents.values()) for level, incidents in combined_ordered_by_level.items()
+    }
     groups = _BinaryIncidentGroups(
         by_level={key: tuple(items) for key, items in by_level.items()},
         nearby_by_level={key: tuple(items) for key, items in nearby_by_level.items()},
@@ -124,6 +130,7 @@ def _binary_incident_groups(data: CoordinatorData) -> _BinaryIncidentGroups:
         nearby_ordered=tuple(data.incidents),
         nearby_rank={incident.id: index for index, incident in enumerate(data.incidents)},
         combined_rank={incident.id: index for index, incident in enumerate(unique.values())},
+        combined_ordered_by_level=ordered_by_level,
         containing_attrs_by_incident=tuple(containing_attrs_by_incident),
         inside_polygon_attrs=tuple(inside_polygon_attrs),
     )
@@ -138,21 +145,11 @@ def _get_location_emergency_attrs(
     if isinstance(levels, str):
         levels = (levels,)
     groups = _binary_incident_groups(data)
-    # Preserve an incident in every reported level before deduplicating across levels.
-    matching = [
-        incident
-        for level in levels
-        for incident in (
-            *groups.nearby_by_level.get(level, ()),
-            *groups.containing_by_level.get(level, ()),
-        )
-    ]
-    unique_matching: dict[str, EmergencyIncident] = {}
-    for incident in matching:
-        unique_matching[incident.id] = incident
-    matching = sorted(
-        unique_matching.values(), key=lambda incident: groups.combined_rank[incident.id]
-    )
+    matching_by_id: dict[str, EmergencyIncident] = {}
+    for level in levels:
+        for incident in groups.combined_ordered_by_level.get(level, ()):
+            matching_by_id[incident.id] = incident
+    matching = list(matching_by_id.values())
     if not matching:
         return {}
     nearest = min(

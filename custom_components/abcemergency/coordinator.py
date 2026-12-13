@@ -2073,7 +2073,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Args:
             new_incidents: List of newly detected incidents.
         """
+        # The Recorder keeps events after an entry is removed. An exact distance
+        # and bearing to a known incident point would give a person's position,
+        # so a person gets the lower edge of a 5 km band (1 below 5 km, which
+        # stays truthy in templates). "< 5n" thresholds give the same result.
+        is_person = self._instance_type == INSTANCE_TYPE_PERSON
         for incident in new_incidents:
+            distance = incident.distance_km
+            if is_person and distance is not None:
+                distance = max(1.0, 5.0 * (distance // 5))
             event_data = {
                 "config_entry_id": self._entry.entry_id,
                 "instance_name": self._entry.title or "ABC Emergency",
@@ -2085,9 +2093,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 "alert_level": incident.alert_level,
                 "alert_text": incident.alert_text,
                 "hazard_severity": incident.hazard_severity,
-                "distance_km": incident.distance_km,
+                "distance_km": distance,
                 "direction": incident.direction,
-                "bearing": incident.bearing,
+                "bearing": None if is_person else incident.bearing,
                 "latitude": incident.location.latitude,
                 "longitude": incident.location.longitude,
                 "status": incident.status,
@@ -2284,6 +2292,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Returns:
             Dictionary of event data.
         """
+        # A person's position is never published: the Recorder keeps events
+        # after the entry is removed and after purge_entities.
+        if self._instance_type == INSTANCE_TYPE_PERSON:
+            monitored_lat = monitored_lon = None
         event_data: dict[str, str | float | None] = {
             "config_entry_id": self._entry.entry_id,
             "instance_name": self._entry.title or "ABC Emergency",

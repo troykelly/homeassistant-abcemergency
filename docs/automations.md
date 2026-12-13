@@ -1257,9 +1257,9 @@ All events include the following data fields:
 | `hazard_severity` | string \| null | Raw hazard severity (e.g. `"extreme"`). May be set while no AWS tier is confirmed; not an all-clear |
 | `latitude` | float | Incident latitude |
 | `longitude` | float | Incident longitude |
-| `distance_km` | float \| null | Distance from monitored location (zone/person mode only) |
+| `distance_km` | float \| null | Distance from monitored location (zone/person mode only). Person entries report a [5 km band](activity-timeline.md#location-privacy) |
 | `direction` | string \| null | Compass direction (zone/person mode only) |
-| `bearing` | float \| null | Bearing in degrees (zone/person mode only) |
+| `bearing` | float \| null | Bearing in degrees (zone mode only) |
 | `status` | string \| null | Incident status (e.g., "Out of control") |
 | `size` | string \| null | Incident size (e.g., "500 ha") |
 | `source` | string \| null | Data source agency (e.g., "NSW Rural Fire Service") |

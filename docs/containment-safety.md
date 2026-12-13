@@ -111,8 +111,8 @@ All containment events include:
 | `event_type` | string | "Bushfire", "Flood", "Storm", etc. |
 | `alert_level` | string | "extreme", "severe", "moderate", "minor" |
 | `alert_text` | string | "Emergency Warning", "Watch and Act", "Advice" |
-| `monitored_latitude` | float | Your monitored location latitude |
-| `monitored_longitude` | float | Your monitored location longitude |
+| `monitored_latitude` | float or none | Zone latitude. Always none for a person entry |
+| `monitored_longitude` | float or none | Zone longitude. Always none for a person entry |
 | `latitude` | float | Incident centroid latitude |
 | `longitude` | float | Incident centroid longitude |
 

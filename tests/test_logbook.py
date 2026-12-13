@@ -8,6 +8,7 @@ logbook, feeds it synthetic API responses, and reads the rows back through the
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable, Generator
 from datetime import timedelta
 from pathlib import Path
@@ -15,6 +16,9 @@ from unittest.mock import patch
 
 import pytest
 import yaml
+from homeassistant.components.recorder import Recorder
+from homeassistant.components.recorder.db_schema import EventData, Events, EventTypes
+from homeassistant.components.recorder.util import session_scope
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.core import Event, HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -76,6 +80,12 @@ def _incident(incident_id: str, level: tuple[str, str], headline: str) -> dict[s
             "coordinates": [[[148, -33], [152, -33], [152, -36], [148, -36], [148, -33]]],
         },
     }
+
+
+def _nearby(incident: dict[str, object]) -> dict[str, object]:
+    """Shrink the polygon so that its centre is inside every alert radius."""
+    ring = [[151.1, -33.8], [151.3, -33.8], [151.3, -33.9], [151.1, -33.9], [151.1, -33.8]]
+    return {**incident, "geometry": {"type": "Polygon", "coordinates": [ring]}}
 
 
 class Feed:
@@ -162,12 +172,14 @@ def rows(hass: HomeAssistant, hass_ws_client: Callable[..., Awaitable[object]]) 
     """Read Activity rows exactly as the frontend does."""
     start = (dt_util.utcnow() - timedelta(minutes=5)).isoformat()
 
-    async def read(*entity_ids: str) -> list[dict[str, object]]:
+    async def read(*entity_ids: str, device_id: str | None = None) -> list[dict[str, object]]:
         await async_wait_recording_done(hass)
         client = await hass_ws_client(hass)
         message: dict[str, object] = {"type": "logbook/get_events", "start_time": start}
         if entity_ids:
             message["entity_ids"] = list(entity_ids)
+        if device_id:
+            message["device_ids"] = [device_id]
         await client.send_json_auto_id(message)
         response = await client.receive_json()
         assert response["success"], response
@@ -301,6 +313,91 @@ async def test_gps_loss_makes_no_exit_row(hass: HomeAssistant, feed: Feed, rows:
     assert str(PERTH[0]) not in " ".join(found)
 
 
+def _stored_events(hass: HomeAssistant) -> list[tuple[str, str]]:
+    """Return every integration event exactly as the Recorder database holds it."""
+    with session_scope(hass=hass, read_only=True) as session:
+        query = (
+            session.query(EventTypes.event_type, EventData.shared_data)
+            .select_from(Events)
+            .join(EventTypes, Events.event_type_id == EventTypes.event_type_id)
+            .join(EventData, Events.data_id == EventData.data_id)
+            .filter(EventTypes.event_type.like("abc_emergency_%"))
+        )
+        return [(event_type, data) for event_type, data in query]
+
+
+@pytest.mark.parametrize("instance_type", [INSTANCE_TYPE_PERSON, INSTANCE_TYPE_ZONE])
+async def test_recorder_never_holds_person_coordinates(
+    hass: HomeAssistant, recorder_mock: Recorder, feed: Feed, instance_type: str
+) -> None:
+    """A stored event outlives entity purge and entry removal, so it must be safe."""
+    # Digits that no synthetic incident shares
+    position = (-33.8712345, 151.2054321)
+    if instance_type == INSTANCE_TYPE_PERSON:
+        hass.states.async_set(
+            "person.alex", "not_home", {"latitude": position[0], "longitude": position[1]}
+        )
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            version=3,
+            title="ABC Emergency (Alex)",
+            unique_id="abc_emergency_person_alex",
+            data={
+                CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+                CONF_PERSON_ENTITY_ID: "person.alex",
+                CONF_PERSON_NAME: "Alex",
+            },
+        )
+        entry.add_to_hass(hass)
+    else:
+        entry = _zone_entry(hass, position=position)
+    live: list[Event] = []
+    for name in ("entered", "inside", "exited"):
+        hass.bus.async_listen(f"abc_emergency_{name}_polygon", live.append)
+    hass.bus.async_listen("abc_emergency_containment_severity_changed", live.append)
+    new: list[Event] = []
+    hass.bus.async_listen("abc_emergency_new_incident", new.append)
+    await _setup(hass, entry)
+    for incidents in (
+        [_nearby(_incident("A", ADVICE, "Lane Cove Road"))],
+        [_nearby(_incident("A", WATCH, "Lane Cove Road"))],
+        [],
+    ):
+        feed.incidents = incidents
+        await _poll(hass, entry)
+
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    await hass.services.async_call(
+        "recorder",
+        "purge_entities",
+        {"entity_globs": ["*.*"], "keep_days": 0},
+        blocking=True,
+    )
+    await async_wait_recording_done(hass)
+    stored = await recorder_mock.async_add_executor_job(_stored_events, hass)
+
+    transitions = {event.event_type for event in live}
+    assert len(transitions) == 4
+    assert transitions <= {event_type for event_type, _data in stored}
+    expected = (None, None) if instance_type == INSTANCE_TYPE_PERSON else position
+    for event in live:
+        assert (event.data["monitored_latitude"], event.data["monitored_longitude"]) == expected
+    if instance_type == INSTANCE_TYPE_PERSON:
+        recorded = " ".join(data for _event_type, data in stored)
+        assert "8712345" not in recorded
+        assert "2054321" not in recorded
+    # Exact distance and bearing to a known incident point give the position back.
+    assert len(new) == 1
+    for event_type, data in stored:
+        if event_type.startswith("abc_emergency_new_"):
+            payload = json.loads(data)
+            exact = instance_type == INSTANCE_TYPE_ZONE
+            assert (payload["bearing"] is not None) is exact
+            # The incident is 2 to 8 km away; a person gets only its band.
+            assert (payload["distance_km"] in (1.0, 5.0)) is not exact
+            assert payload["direction"]
+
+
 async def test_reload_and_unload_add_no_rows(hass: HomeAssistant, feed: Feed, rows: Rows) -> None:
     """Restarting the entry neither repeats a transition nor records the anchor."""
     entry = _zone_entry(hass)
@@ -368,6 +465,10 @@ async def test_entity_rename_moves_the_anchor_and_new_rows(
     everything = await rows()
     assert len(everything) == 2
     assert {row["entity_id"] for row in everything} == {renamed}
+    # Documented limit: no filter lists the row recorded before the rename
+    assert await rows(HOME_ROWS) == []
+    device_id = er.async_get(hass).async_get(renamed).device_id
+    assert "now covers" not in " ".join(_messages(await rows(device_id=device_id)))
 
 
 async def test_reconfigured_zone_name_keeps_the_anchor(
@@ -510,11 +611,16 @@ async def test_feed_text_is_plain_and_urls_are_left_out(hass: HomeAssistant) -> 
     }
 
 
-async def test_dashboard_recipe_uses_the_created_entities(hass: HomeAssistant, feed: Feed) -> None:
-    """The documented cards target real entities and never claim an all-clear."""
+def _recipe_cards() -> list[dict[str, object]]:
+    """Return the cards exactly as the documentation publishes them."""
     text = (Path(__file__).parents[1] / "docs" / "activity-timeline.md").read_text()
     cards = yaml.safe_load(text.split("```yaml\n", 1)[1].split("```", 1)[0])["cards"]
-    covering, history, _caveat = cards
+    return cards
+
+
+async def test_dashboard_recipe_uses_the_created_entities(hass: HomeAssistant, feed: Feed) -> None:
+    """The documented cards target real entities and never claim an all-clear."""
+    covering, history, _caveat = _recipe_cards()
     entry = _zone_entry(hass)
     await _setup(hass, entry)
     sensor = "binary_sensor.abc_emergency_home_inside_emergency_zone"
@@ -532,3 +638,35 @@ async def test_dashboard_recipe_uses_the_created_entities(hass: HomeAssistant, f
     assert "(https://www.abc.net.au/emergency" in render()
     hass.states.async_set(sensor, "unavailable")
     assert "Coverage of Home is unknown" in render()
+
+
+async def test_dashboard_card_qualifies_a_retained_warning(hass: HomeAssistant, feed: Feed) -> None:
+    """With a partial feed, a kept warning is never shown as current."""
+    entry = _zone_entry(hass, position=CANBERRA)
+    await _setup(hass, entry)
+    covering = _recipe_cards()[0]["content"]
+
+    def render() -> str:
+        return Template(covering, hass).async_render(parse_result=False)
+
+    warning = _incident("A", ADVICE, "Lane Cove Road")
+    warning["emergencyTimestampPrepared"]["updatedTime"] = dt_util.utcnow().isoformat()
+    feed.incidents = [warning]
+    await _poll(hass, entry)
+    complete = render()
+    assert "Lane Cove Road (current)" in complete
+    assert "incomplete" not in complete
+    assert "current validity unknown" not in complete
+
+    feed.incidents = []
+    feed.failing_states = {"act"}
+    await _poll(hass, entry)
+    partial = render()
+    assert "Lane Cove Road (current validity unknown)" in partial
+    assert "(current)" not in partial
+    assert "Feed incomplete" in partial
+    assert "may miss others" in partial
+
+    # Without the state sensor, completeness cannot be confirmed
+    hass.states.async_remove("sensor.abc_emergency_home_warning_state")
+    assert "Feed incomplete" in render()

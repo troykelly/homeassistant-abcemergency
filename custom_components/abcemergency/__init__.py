@@ -15,12 +15,14 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, cast
 
+import voluptuous as vol
 from homeassistant.const import (
     CONF_LATITUDE,
     CONF_LONGITUDE,
     Platform,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import slugify
@@ -45,6 +47,7 @@ from .const import (
     INSTANCE_TYPE_ZONE,
 )
 from .coordinator import ABCEmergencyCoordinator
+from .entity import entity_source_for_entry
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -149,10 +152,72 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # A refresh still running after unload must not write history or fire events
     entry.async_on_unload(coordinator.async_retire_history)
 
+    # Register the cleanup action once, and remove only rows owned by this entry.
+    if not hass.services.has_service(DOMAIN, "cleanup_stale_markers"):
+
+        async def handle_cleanup_stale_markers(call: ServiceCall) -> None:
+            await async_cleanup_stale_markers(call)
+
+        hass.services.async_register(
+            DOMAIN,
+            "cleanup_stale_markers",
+            handle_cleanup_stale_markers,
+            schema=vol.Schema(
+                {
+                    vol.Required("config_entry_id"): str,
+                    vol.Required("confirm_absence_is_ambiguous"): vol.In([True]),
+                }
+            ),
+        )
+
     # Register update listener for options
     entry.async_on_unload(entry.add_update_listener(async_update_options))
 
     return True
+
+
+async def async_cleanup_stale_markers(call: ServiceCall) -> None:
+    """Remove unmodified unavailable geo markers from this integration only.
+
+    Absence from ABC's current feed does not prove clearance. This action is
+    user initiated and removes only unavailable, uncustomized rows.
+    """
+    hass = call.hass
+    entry_id = call.data["config_entry_id"]
+    entry = hass.config_entries.async_get_entry(entry_id)
+    coordinator: ABCEmergencyCoordinator | None = hass.data.get(DOMAIN, {}).get(entry_id)
+    if entry is None or coordinator is None or coordinator.data is None:
+        return
+    data = coordinator.data
+    if not coordinator.last_update_success or data.feed_incomplete or not data.feed_complete:
+        return
+    instance_source = entity_source_for_entry(entry)
+    live_ids = {
+        f"{instance_source}_{incident.id}"
+        for incident in data.incidents + data.containing_incidents
+    }
+    registry = er.async_get(hass)
+    for registry_entry in tuple(registry.entities.values()):
+        if (
+            registry_entry.platform != DOMAIN
+            or registry_entry.domain != Platform.GEO_LOCATION
+            or registry_entry.config_entry_id != entry_id
+            or registry_entry.disabled_by is not None
+            or not registry_entry.unique_id.startswith(f"{instance_source}_")
+            or registry_entry.unique_id in live_ids
+            or registry_entry.name is not None
+            or registry_entry.entity_id != f"geo_location.{slugify(registry_entry.unique_id)}"
+            or registry_entry.icon is not None
+            or registry_entry.entity_category is not None
+            or registry_entry.labels
+            or registry_entry.options
+            or registry_entry.hidden_by is not None
+            or registry_entry.area_id is not None
+        ):
+            continue
+        state = hass.states.get(registry_entry.entity_id)
+        if state is not None and state.state == "unavailable" and state.attributes.get("restored"):
+            registry.async_remove(registry_entry.entity_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

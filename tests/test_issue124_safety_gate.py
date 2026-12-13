@@ -238,6 +238,124 @@ async def test_unrelated_and_disabled_rows_are_preserved(hass: HomeAssistant) ->
     assert registry.async_get(foreign.entity_id) is not None
 
 
+async def test_user_service_removes_only_unmodified_unavailable_markers(
+    hass: HomeAssistant,
+) -> None:
+    """The user action removes restored orphan rows but keeps all other rows."""
+    entry = _entry()
+    entry.add_to_hass(hass)
+    other = MockConfigEntry(domain=DOMAIN, entry_id=OTHER_ENTRY_ID, unique_id="other")
+    other.add_to_hass(hass)
+    registry = er.async_get(hass)
+    orphan = _seed(hass, entry, STALE)
+    customized = registry.async_get_or_create(
+        "geo_location", DOMAIN, _uid(entry, "CUSTOM"), config_entry=entry
+    )
+    registry.async_update_entity(customized.entity_id, name="My marker")
+    disabled = registry.async_get_or_create(
+        "geo_location",
+        DOMAIN,
+        _uid(entry, "DISABLED"),
+        config_entry=entry,
+        disabled_by=RegistryEntryDisabler.USER,
+    )
+    foreign_entry = registry.async_get_or_create(
+        "geo_location", DOMAIN, "other-entry-marker", config_entry=other
+    )
+    foreign_platform = registry.async_get_or_create(
+        "geo_location", "other_integration", "foreign-marker", config_entry=entry
+    )
+
+    await _setup_with(hass, entry, feed=_feed([LIVE]))
+    hass.states.async_set(orphan.entity_id, "unavailable", {"restored": True})
+    hass.states.async_set(customized.entity_id, "unavailable", {"restored": True})
+    hass.states.async_set(disabled.entity_id, "unavailable", {"restored": True})
+    hass.states.async_set(foreign_entry.entity_id, "unavailable", {"restored": True})
+    hass.states.async_set(foreign_platform.entity_id, "unavailable", {"restored": True})
+
+    await hass.services.async_call(
+        DOMAIN,
+        "cleanup_stale_markers",
+        {
+            "config_entry_id": entry.entry_id,
+            "confirm_absence_is_ambiguous": True,
+        },
+        blocking=True,
+    )
+
+    assert registry.async_get(orphan.entity_id) is None
+    assert registry.async_get(customized.entity_id) is not None
+    assert registry.async_get(disabled.entity_id) is not None
+    assert registry.async_get(foreign_entry.entity_id) is not None
+    assert registry.async_get(foreign_platform.entity_id) is not None
+    assert any(
+        row.platform == DOMAIN and row.domain == "geo_location" and row.unique_id.endswith(LIVE)
+        for row in registry.entities.values()
+    )
+
+
+async def test_user_service_does_nothing_when_feed_is_incomplete(hass: HomeAssistant) -> None:
+    """A confirmed partial feed is not evidence that omitted markers cleared."""
+    entry = _entry()
+    entry.add_to_hass(hass)
+    orphan = _seed(hass, entry, STALE)
+
+    await _setup_with(hass, entry, feed=_feed([LIVE]))
+    hass.states.async_set(orphan.entity_id, "unavailable", {"restored": True})
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator.data.feed_incomplete = True
+
+    await hass.services.async_call(
+        DOMAIN,
+        "cleanup_stale_markers",
+        {"config_entry_id": entry.entry_id, "confirm_absence_is_ambiguous": True},
+        blocking=True,
+    )
+
+    assert er.async_get(hass).async_get(orphan.entity_id) is not None
+
+
+async def test_user_service_does_nothing_when_feed_failed(hass: HomeAssistant) -> None:
+    """Unavailable coordinator data must not be interpreted as a complete feed."""
+    entry = _entry()
+    entry.add_to_hass(hass)
+    orphan = _seed(hass, entry, STALE)
+    await _setup_with(hass, entry, feed=_feed([LIVE]))
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator.last_update_success = False
+
+    await hass.services.async_call(
+        DOMAIN,
+        "cleanup_stale_markers",
+        {"config_entry_id": entry.entry_id, "confirm_absence_is_ambiguous": True},
+        blocking=True,
+    )
+
+    assert er.async_get(hass).async_get(orphan.entity_id) is not None
+
+
+async def test_user_service_keeps_unavailable_non_restored_marker(hass: HomeAssistant) -> None:
+    """An unavailable state without restore metadata is not proof of an orphan."""
+    entry = _entry()
+    entry.add_to_hass(hass)
+    row = _seed(hass, entry, STALE)
+
+    await _setup_with(hass, entry, feed=_feed([LIVE]))
+    hass.states.async_set(row.entity_id, "unavailable", {})
+
+    await hass.services.async_call(
+        DOMAIN,
+        "cleanup_stale_markers",
+        {
+            "config_entry_id": entry.entry_id,
+            "confirm_absence_is_ambiguous": True,
+        },
+        blocking=True,
+    )
+
+    assert er.async_get(hass).async_get(row.entity_id) is not None
+
+
 async def test_live_incident_row_is_kept(hass: HomeAssistant) -> None:
     """A live incident's managed row is never removed by the sweep."""
     entry = _entry()

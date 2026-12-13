@@ -11,7 +11,6 @@ Sensors created depend on instance type:
 from __future__ import annotations
 
 from collections.abc import Callable
-from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -219,7 +218,9 @@ def _get_incidents_list_attrs(data: CoordinatorData) -> dict[str, Any]:
         plus containment summary fields for zone/person modes.
     """
     projection = _projection_incidents(data)
-    result: dict[str, Any] = {"incidents": deepcopy(list(projection.all_incidents))}
+    result: dict[str, Any] = {
+        "incidents": [dict(attributes) for attributes in projection.all_incidents]
+    }
 
     # Add containment summary for zone/person modes (not state mode)
     if data.instance_type != INSTANCE_TYPE_STATE:
@@ -255,7 +256,7 @@ def _get_incidents_list_by_type_attrs(data: CoordinatorData, event_type: str) ->
     projection = _projection_incidents(data)
     matching = projection.by_type.get(event_type, ())
 
-    result: dict[str, Any] = {"incidents": deepcopy(list(matching))}
+    result: dict[str, Any] = {"incidents": [dict(attributes) for attributes in matching]}
 
     # Add containing_count for zone/person modes
     if data.instance_type != INSTANCE_TYPE_STATE:
@@ -283,7 +284,7 @@ def _get_incidents_list_by_alert_level_attrs(
     projection = _projection_incidents(data)
     matching = projection.by_level.get(alert_level, ())
 
-    result: dict[str, Any] = {"incidents": deepcopy(list(matching))}
+    result: dict[str, Any] = {"incidents": [dict(attributes) for attributes in matching]}
 
     # Add containing_count for zone/person modes
     if data.instance_type != INSTANCE_TYPE_STATE:

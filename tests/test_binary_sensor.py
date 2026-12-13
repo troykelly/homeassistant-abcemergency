@@ -109,6 +109,47 @@ class TestGetLocationEmergencyAttrs:
         assert attrs["count"] == 2
         assert attrs["nearest_headline"] == "Contained bushfire"
 
+    def test_multiple_levels_preserve_feed_order_for_nearest_ties(self) -> None:
+        """Combined level filters retain original ordering for equal distances."""
+        first = MagicMock(
+            id="first",
+            alert_level=AlertLevel.ADVICE,
+            distance_km=2.0,
+            headline="Advice first",
+            direction="N",
+        )
+        second = MagicMock(
+            id="second",
+            alert_level=AlertLevel.EMERGENCY,
+            distance_km=2.0,
+            headline="Emergency second",
+            direction="E",
+        )
+        data = CoordinatorData(instance_type=INSTANCE_TYPE_ZONE, incidents=[first, second])
+        attrs = _get_location_emergency_attrs(data, (AlertLevel.EMERGENCY, AlertLevel.ADVICE))
+        assert attrs["nearest_headline"] == "Advice first"
+
+    def test_duplicate_ids_keep_last_occurrence_and_its_feed_position(self) -> None:
+        """Duplicate incident IDs retain legacy dict overwrite semantics."""
+        before = MagicMock(
+            id="before", alert_level=AlertLevel.EMERGENCY, distance_km=2.0, headline="Before"
+        )
+        first = MagicMock(
+            id="same", alert_level=AlertLevel.ADVICE, distance_km=8.0, headline="First"
+        )
+        after = MagicMock(
+            id="after", alert_level=AlertLevel.EMERGENCY, distance_km=2.0, headline="After"
+        )
+        last = MagicMock(
+            id="same", alert_level=AlertLevel.EMERGENCY, distance_km=2.0, headline="Last"
+        )
+        data = CoordinatorData(
+            instance_type=INSTANCE_TYPE_ZONE, incidents=[before, first, after, last]
+        )
+        attrs = _get_location_emergency_attrs(data, (AlertLevel.EMERGENCY, AlertLevel.ADVICE))
+        assert attrs["count"] == 3
+        assert attrs["nearest_headline"] == "Before"
+
     def test_multiple_reads_build_index_once_per_snapshot(self) -> None:
         """Binary warning attributes reuse a snapshot-local level index."""
         incident = MagicMock(id="one", alert_level=AlertLevel.EMERGENCY, distance_km=1.0)

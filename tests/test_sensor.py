@@ -375,6 +375,18 @@ class TestPerSnapshotIncidentProjection:
         assert second[0]["headline"] != "caller mutation"
         assert convert.call_count == len(copied.incidents)
 
+    def test_same_snapshot_mutation_does_not_change_group_output(
+        self, mock_coordinator_data: CoordinatorData
+    ) -> None:
+        """Returned attributes remain isolated from the cached dictionaries."""
+        original = _get_incidents_list_attrs(mock_coordinator_data)["incidents"]
+        original[0]["headline"] = "external mutation"
+        grouped = _get_incidents_list_by_type_attrs(mock_coordinator_data, "Bushfire")["incidents"]
+        assert grouped[0]["headline"] != "external mutation"
+        grouped[0]["headline"] = "group mutation"
+        again = _get_incidents_list_attrs(mock_coordinator_data)["incidents"]
+        assert again[0]["headline"] != "group mutation"
+
 
 class TestSensorValueFunctions:
     """Test sensor value functions in descriptions."""

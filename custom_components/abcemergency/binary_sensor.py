@@ -51,6 +51,11 @@ class _BinaryIncidentGroups:
 
     by_level: dict[str, tuple[EmergencyIncident, ...]]
     nearby_by_level: dict[str, tuple[EmergencyIncident, ...]]
+    combined_ordered: tuple[EmergencyIncident, ...]
+    containing_ordered: tuple[EmergencyIncident, ...]
+    nearby_ordered: tuple[EmergencyIncident, ...]
+    containing_attrs_by_level: dict[str, tuple[dict[str, Any], ...]]
+    inside_polygon_attrs: tuple[dict[str, Any], ...]
 
 
 def _binary_incident_groups(data: CoordinatorData) -> _BinaryIncidentGroups:
@@ -60,16 +65,52 @@ def _binary_incident_groups(data: CoordinatorData) -> _BinaryIncidentGroups:
         return cached
     unique: dict[str, EmergencyIncident] = {}
     for incident in [*data.incidents, *data.containing_incidents]:
-        unique.setdefault(incident.id, incident)
+        unique[incident.id] = incident
     by_level: dict[str, list[EmergencyIncident]] = {}
     for incident in unique.values():
         by_level.setdefault(incident.alert_level, []).append(incident)
     nearby_by_level: dict[str, list[EmergencyIncident]] = {}
     for incident in data.incidents:
         nearby_by_level.setdefault(incident.alert_level, []).append(incident)
+    containing_by_level: dict[str, list[dict[str, Any]]] = {}
+    inside_polygon_attrs: list[dict[str, Any]] = []
+    for incident in data.containing_incidents:
+        containing_by_level.setdefault(incident.alert_level, []).append(
+            {
+                "id": incident.id,
+                "headline": incident.headline,
+                "event_type": incident.event_type,
+                "instructions": incident.instructions,
+                "warning_url": incident.warning_url,
+            }
+        )
+        inside_polygon_attrs.append(
+            {
+                "id": incident.id,
+                "headline": incident.headline,
+                "alert_level": incident.alert_level,
+                "alert_text": incident.alert_text,
+                "hazard_severity": incident.hazard_severity,
+                "official_warning_tier": incident.official_warning_tier,
+                "event_type": incident.event_type,
+                "source": incident.source,
+                "warning_freshness": incident.warning_freshness,
+                "warning_age_text": format_warning_age(incident.warning_age_seconds)
+                if isinstance(incident.warning_age_seconds, int)
+                else None,
+                "warning_status": warning_status_label(incident.warning_freshness),
+                "instructions": incident.instructions,
+                "warning_url": incident.warning_url,
+            }
+        )
     groups = _BinaryIncidentGroups(
         {key: tuple(items) for key, items in by_level.items()},
         {key: tuple(items) for key, items in nearby_by_level.items()},
+        tuple(unique.values()),
+        tuple(data.containing_incidents),
+        tuple(data.incidents),
+        {key: tuple(items) for key, items in containing_by_level.items()},
+        tuple(inside_polygon_attrs),
     )
     data._binary_projection = groups
     return groups
@@ -81,13 +122,11 @@ def _get_location_emergency_attrs(
     """Get warning attributes from nearby and containing incidents."""
     if isinstance(levels, str):
         levels = (levels,)
-    groups = _binary_incident_groups(data)
-    matching_by_id: dict[str, EmergencyIncident] = {}
-    for level in levels:
-        matching_by_id.update(
-            {incident.id: incident for incident in groups.by_level.get(level, ())}
-        )
-    matching = list(matching_by_id.values())
+    matching = [
+        incident
+        for incident in _binary_incident_groups(data).combined_ordered
+        if incident.alert_level in levels
+    ]
     if not matching:
         return {}
     nearest = min(
@@ -123,11 +162,11 @@ def _get_emergency_attrs(
         levels = (levels,)
 
     # For location-based instances, filter by distance
-    grouped = _binary_incident_groups(data).nearby_by_level
-    matching_by_id: dict[str, EmergencyIncident] = {}
-    for level in levels:
-        matching_by_id.update({incident.id: incident for incident in grouped.get(level, ())})
-    matching = list(matching_by_id.values())
+    matching = [
+        incident
+        for incident in _binary_incident_groups(data).nearby_ordered
+        if incident.alert_level in levels
+    ]
     if data.instance_type != INSTANCE_TYPE_STATE:
         matching = [incident for incident in matching if incident.distance_km is not None]
 
@@ -267,20 +306,14 @@ def _get_containment_attributes_for_level(
     Returns:
         Dictionary with count and filtered incidents list.
     """
-    matching = [inc for inc in data.containing_incidents if inc.alert_level in levels]
-    return {
-        "count": len(matching),
-        "incidents": [
-            {
-                "id": inc.id,
-                "headline": inc.headline,
-                "event_type": inc.event_type,
-                "instructions": inc.instructions,
-                "warning_url": inc.warning_url,
-            }
-            for inc in matching
-        ],
-    }
+    groups = _binary_incident_groups(data)
+    matching = [
+        attributes
+        for incident in groups.containing_ordered
+        for attributes in groups.containing_attrs_by_level.get(incident.alert_level, ())
+        if incident.alert_level in levels
+    ]
+    return {"count": len(matching), "incidents": [dict(attributes) for attributes in matching]}
 
 
 def _get_inside_polygon_attributes(data: CoordinatorData) -> dict[str, Any]:
@@ -292,30 +325,12 @@ def _get_inside_polygon_attributes(data: CoordinatorData) -> dict[str, Any]:
     Returns:
         Dictionary with containing_count, highest_alert_level, and incidents.
     """
+    groups = _binary_incident_groups(data)
     return {
-        "containing_count": len(data.containing_incidents),
+        "containing_count": len(groups.containing_ordered),
         "highest_alert_level": data.highest_containing_alert_level,
         "highest_official_warning_tier": data.highest_containing_official_warning_tier,
-        "incidents": [
-            {
-                "id": inc.id,
-                "headline": inc.headline,
-                "alert_level": inc.alert_level,
-                "alert_text": inc.alert_text,
-                "hazard_severity": inc.hazard_severity,
-                "official_warning_tier": inc.official_warning_tier,
-                "event_type": inc.event_type,
-                "source": inc.source,
-                "warning_freshness": inc.warning_freshness,
-                "warning_age_text": format_warning_age(inc.warning_age_seconds)
-                if inc.warning_age_seconds is not None
-                else None,
-                "warning_status": warning_status_label(inc.warning_freshness),
-                "instructions": inc.instructions,
-                "warning_url": inc.warning_url,
-            }
-            for inc in data.containing_incidents
-        ],
+        "incidents": [dict(attributes) for attributes in groups.inside_polygon_attrs],
     }
 
 

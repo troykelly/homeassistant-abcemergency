@@ -1,13 +1,15 @@
 """The file that Home Assistant really serves for a diagnostics download (issue #253).
 
-Core adds every repair issue of the domain to each entry's file, so no issue
-may carry another entry's private text.
+These tests cover the ``data`` section, which the integration writes. Newer
+Core also appends an ``issues`` section with every repair issue of the domain,
+which an integration cannot filter (issue #288). Nothing here claims that
+the whole file is free of another entry's details.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Generator
-from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -17,10 +19,8 @@ from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
 
-from custom_components.abcemergency import async_setup
 from custom_components.abcemergency.const import CONF_STATE, DOMAIN
 
-STORE = f"{DOMAIN}_restore_notices"
 EMPTY = {
     "emergencies": [],
     "features": [],
@@ -61,36 +61,17 @@ def _state_entry() -> MockConfigEntry:
 async def _download(
     hass: HomeAssistant, hass_client: ClientSessionGenerator, entry: MockConfigEntry
 ) -> str:
+    """Return the ``data`` section of the served file."""
     client = await hass_client()
     response = await client.get(f"/api/diagnostics/config_entry/{entry.entry_id}")
     assert response.status == 200
-    return await response.text()
+    return json.dumps(json.loads(await response.text())["data"])
 
 
-def _legacy_issue(hass: HomeAssistant, entry_id: str) -> None:
-    """The persistent issue that earlier releases created."""
-    ir.async_create_issue(
-        hass,
-        DOMAIN,
-        f"legacy_v2_restore_{entry_id}",
-        is_fixable=False,
-        is_persistent=True,
-        severity=ir.IssueSeverity.WARNING,
-        translation_key="legacy_v2_restore",
-        translation_placeholders={"restore": "zone: Secret Farm"},
-    )
-
-
-def _notice(hass: HomeAssistant, entry_id: str) -> ir.IssueEntry:
-    issue = ir.async_get(hass).async_get_issue(DOMAIN, f"legacy_v2_restore_{entry_id}")
-    assert issue is not None
-    return issue
-
-
-async def test_download_never_holds_another_entrys_restore_notice(
+async def test_data_of_each_entry_holds_nothing_of_the_other(
     hass: HomeAssistant, hass_client: ClientSessionGenerator
 ) -> None:
-    """A fresh migration shows the notice to the user but not in another file."""
+    """Neither entry's data names the other entry or its areas."""
     assert await async_setup_component(hass, "diagnostics", {})
     migrated, other = _migrating_entry(), _state_entry()
     for entry in (migrated, other):
@@ -98,50 +79,25 @@ async def test_download_never_holds_another_entrys_restore_notice(
     assert await async_setup_component(hass, DOMAIN, {})
     await hass.async_block_till_done()
 
-    assert "Secret Farm" in _notice(hass, migrated.entry_id).translation_placeholders["restore"]
-    for entry in (migrated, other):
-        assert "Secret Farm" not in await _download(hass, hass_client, entry)
+    for entry, foreign in ((migrated, other), (other, migrated)):
+        data = await _download(hass, hass_client, entry)
+        assert "Secret Farm" not in data
+        assert foreign.entry_id not in data
 
 
-async def test_existing_persistent_notice_is_converted(
-    hass: HomeAssistant, hass_client: ClientSessionGenerator, hass_storage: dict[str, Any]
-) -> None:
-    """A notice from an earlier release is kept for the user and leaves the file."""
-    assert await async_setup_component(hass, "diagnostics", {})
-    other = _state_entry()
-    other.add_to_hass(hass)
-    _legacy_issue(hass, "earlier-entry")
-
+async def test_restore_notice_is_stored_with_its_text(hass: HomeAssistant) -> None:
+    """The notice survives a restart and a downgrade, which only the registry can give."""
+    entry = _migrating_entry()
+    entry.add_to_hass(hass)
     assert await async_setup_component(hass, DOMAIN, {})
     await hass.async_block_till_done()
 
-    notice = _notice(hass, "earlier-entry")
-    assert notice.is_persistent is False
-    assert notice.translation_placeholders == {"restore": "zone: Secret Farm"}
-    assert hass_storage[STORE]["data"] == {"earlier-entry": "zone: Secret Farm"}
-    assert "Secret Farm" not in await _download(hass, hass_client, other)
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, f"legacy_v2_restore_{entry.entry_id}")
+    assert issue is not None
+    stored = issue.to_json()
 
-
-async def test_notice_returns_after_restart_and_stays_ignored(
-    hass: HomeAssistant, hass_storage: dict[str, Any]
-) -> None:
-    """The stored text restores the notice without undoing the user's choice."""
-    hass_storage[STORE] = {"version": 1, "key": STORE, "data": {"kept": "states: qld"}}
-    _legacy_issue(hass, "kept")
-    ir.async_ignore_issue(hass, DOMAIN, "legacy_v2_restore_kept", True)
-    dismissed = _notice(hass, "kept").dismissed_version
-
-    assert await async_setup(hass, {})
-
-    notice = _notice(hass, "kept")
-    assert notice.active
-    assert notice.dismissed_version == dismissed
-    assert notice.translation_placeholders == {"restore": "zone: Secret Farm"}
-
-    ir.async_delete_issue(hass, DOMAIN, "legacy_v2_restore_kept")
-    assert await async_setup(hass, {})
-
-    assert _notice(hass, "kept").translation_placeholders == {"restore": "zone: Secret Farm"}
+    assert stored["is_persistent"] is True
+    assert stored["translation_placeholders"] == {"restore": "zone: Secret Farm"}
 
 
 async def test_download_holds_no_upstream_label(

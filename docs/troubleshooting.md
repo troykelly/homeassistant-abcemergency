@@ -364,7 +364,9 @@ This file contains only status information:
 - Whether a person's location is available (person mode)
 - Incident counts: total, nearby, containing, inside a polygon, and by type
 
-It does not contain coordinates, zone or person names, person entity IDs, incident IDs, headlines, or raw upstream data.
+The `data` section does not contain coordinates, zone or person names, person entity IDs, incident IDs, headlines, or raw upstream data.
+
+**Check the `issues` section before you share the file.** Home Assistant adds every ABC Emergency repair to the file of every entry. A "setup needs restoring" repair names the areas of another entry and holds its entry ID ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288)). Remove that text first.
 
 ### Coverage codes
 

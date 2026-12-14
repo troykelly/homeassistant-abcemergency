@@ -22,7 +22,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import slugify
 
@@ -49,11 +49,9 @@ from .const import (
 )
 from .coordinator import ABCEmergencyCoordinator
 from .coverage import failure_reason
-from .restore_notices import async_record_restore_notice, async_restore_notices
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
-    from homeassistant.helpers.typing import ConfigType
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -77,15 +75,6 @@ PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
     Platform.GEO_LOCATION,
 ]
-
-
-CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-
-
-async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Set up the integration before its entries."""
-    await async_restore_notices(hass)
-    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -322,7 +311,16 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if restore_zone:
             restore_parts.append(f"zone: {old_data.get(CONF_ZONE_NAME, 'Zone')}")
         if restore_parts:
-            await async_record_restore_notice(hass, entry.entry_id, "; ".join(restore_parts))
+            ir.async_create_issue(
+                hass,
+                DOMAIN,
+                f"legacy_v2_restore_{entry.entry_id}",
+                is_fixable=False,
+                is_persistent=True,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="legacy_v2_restore",
+                translation_placeholders={"restore": "; ".join(restore_parts)},
+            )
             _LOGGER.warning("Migrated v2 entry; restore required for configured options")
 
         _LOGGER.info("Migration from v2 to v3 successful")

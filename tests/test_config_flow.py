@@ -8,15 +8,18 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import web
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     CONF_LATITUDE,
     CONF_LONGITUDE,
     EVENT_HOMEASSISTANT_FINAL_WRITE,
+    __version__,
 )
 from homeassistant.data_entry_flow import FlowResultType, InvalidData, UnknownFlow
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.http import current_request
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -1592,19 +1595,48 @@ def _live_domains(hass: HomeAssistant, entry: ConfigEntry) -> set[str]:
     }
 
 
-async def _start_and_hold(
-    hass: HomeAssistant, flow_id: str, hold: _Hold
-) -> asyncio.Task[ConfigFlowResult]:
-    """Submit the state step and wait until setup reaches the held stage."""
-    task = asyncio.create_task(
-        hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
-    )
-    async with asyncio.timeout(10):
-        await hold.reached.wait()
-    return task
+class _Browser:
+    """A real client connection to a server that cancels like Home Assistant."""
+
+    def __init__(self, hass: HomeAssistant, flow_id: str) -> None:
+        """Prepare a server whose only route submits the state step."""
+        self.task: asyncio.Task[object] | None = None
+        self.request: web.Request | None = None
+
+        async def submit(request: web.Request) -> web.Response:
+            current_request.set(request)
+            self.task, self.request = asyncio.current_task(), request
+            await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+            return web.Response()
+
+        app = web.Application()
+        app.router.add_post("/", submit)
+        self._runner = web.AppRunner(app, handler_cancellation=True)
+
+    async def post(self) -> None:
+        """Send the submit."""
+        await self._runner.setup()
+        await web.TCPSite(self._runner, "127.0.0.1", 0).start()
+        _, self._writer = await asyncio.open_connection(*self._runner.addresses[0])
+        self._writer.write(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n")
+
+    async def disconnect(self) -> None:
+        """Close the connection and wait until the server has seen it."""
+        assert self.request is not None
+        self._writer.close()
+        async with asyncio.timeout(10):
+            while self.request.transport is not None:
+                await asyncio.sleep(0.01)
+
+    async def close(self) -> None:
+        """Wait for the handler and stop the server."""
+        assert self.task is not None
+        async with asyncio.timeout(10):
+            await asyncio.wait({self.task})
+        await self._runner.cleanup()
 
 
-@pytest.mark.usefixtures("synthetic_feed")
+@pytest.mark.usefixtures("synthetic_feed", "socket_enabled")
 class TestDisconnectDuringRealSetup:
     """A client that goes away cannot leave a partial entry (#272)."""
 
@@ -1623,16 +1655,15 @@ class TestDisconnectDuringRealSetup:
         flow_id = await _state_flow(hass)
         target, hold = _stage(stage)
         with patch(target, hold.patched()):
-            first = await _start_and_hold(hass, flow_id, hold)
+            browser = _Browser(hass, flow_id)
+            await browser.post()
+            async with asyncio.timeout(10):
+                await hold.reached.wait()
             if close_dialog:
                 hass.config_entries.flow.async_abort(flow_id)
-            # The browser disconnects twice; neither may cancel setup.
-            for _ in range(2):
-                first.cancel()
-                await asyncio.sleep(0)
+            await browser.disconnect()
             hold.release.set()
-            async with asyncio.timeout(10):
-                await asyncio.wait({first})
+            await browser.close()
         await hass.async_block_till_done()
 
         (entry,) = hass.config_entries.async_entries(DOMAIN)
@@ -1689,7 +1720,10 @@ class TestDisconnectDuringRealSetup:
         flow_id = await _state_flow(hass)
         target, hold = _stage("sensor")
         with patch(target, hold.patched()):
-            first = await _start_and_hold(hass, flow_id, hold)
+            browser = _Browser(hass, flow_id)
+            await browser.post()
+            async with asyncio.timeout(10):
+                await hold.reached.wait()
             new = hass.config_entries.async_entry_for_domain_unique_id(
                 DOMAIN, "abc_emergency_state_nsw"
             )
@@ -1701,17 +1735,47 @@ class TestDisconnectDuringRealSetup:
                 "async_update_entry",
                 wraps=hass.config_entries.async_update_entry,
             ) as updates:
-                first.cancel()
-                await asyncio.sleep(0)
+                await browser.disconnect()
                 hold.release.set()
-                async with asyncio.timeout(10):
-                    await asyncio.wait({first})
+                await browser.close()
                 await hass.async_block_till_done()
 
         assert old not in [call.args[0] for call in updates.call_args_list]
         assert old.pref_disable_new_entities
         assert old.options == {"keep": 7}
         assert old.state is config_entries.ConfigEntryState.LOADED
+
+    async def test_a_deadline_is_not_hidden(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """A caller's timeout during setup raises; no success is reported."""
+        held_feed.release.set()
+        flow_id = await _state_flow(hass)
+        target, hold = _stage("sensor")
+        deadline = asyncio.timeout(None)
+
+        async def submit() -> None:
+            async with deadline:
+                await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+
+        with patch(target, hold.patched()):
+            first = asyncio.create_task(submit())
+            async with asyncio.timeout(10):
+                await hold.reached.wait()
+            deadline.reschedule(asyncio.get_running_loop().time())
+            async with asyncio.timeout(5):
+                await asyncio.wait({first})
+            hold.release.set()
+            await hass.async_block_till_done()
+
+        (entry,) = hass.config_entries.async_entries(DOMAIN)
+        assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
+        # Stop the refresh timer of the half set up entry.
+        await hass.data[DOMAIN][entry.entry_id].async_shutdown()
+        # Core 2024.12 catches the cancel of an entry setup itself.
+        if not __version__.startswith("2024.12."):
+            with pytest.raises(TimeoutError):
+                first.result()
 
     async def test_a_failed_setup_is_not_hidden(
         self, hass: HomeAssistant, held_feed: _HeldFeed
@@ -1731,15 +1795,13 @@ class TestDisconnectDuringRealSetup:
             "async_config_entry_first_refresh",
             fail,
         ):
-            first = asyncio.create_task(
-                hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
-            )
+            browser = _Browser(hass, flow_id)
+            await browser.post()
             async with asyncio.timeout(10):
                 await reached.wait()
-            first.cancel()
+            await browser.disconnect()
             release.set()
-            async with asyncio.timeout(10):
-                await asyncio.wait({first})
+            await browser.close()
 
         (entry,) = hass.config_entries.async_entries(DOMAIN)
         assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR

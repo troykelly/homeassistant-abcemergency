@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant import config_entries
-from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
+from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, MAJOR_VERSION, MINOR_VERSION
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.translation import async_get_translations
 
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
@@ -26,6 +29,18 @@ if TYPE_CHECKING:
 
     from homeassistant.config_entries import ConfigFlowResult
     from homeassistant.core import HomeAssistant
+
+INTEGRATION = Path(__file__).parents[1] / "custom_components" / DOMAIN
+# The text that passed the design review for #273.
+MESSAGE = (
+    "Setup for this person or location is still active, even if you cannot see its dialog. "
+    "Look in other browser tabs and devices. If you find the dialog, finish setup there, or "
+    "cancel it with the X button and then start again. If you cannot find it, this message "
+    "cannot cancel it. Closing this message or trying again does not clear it."
+)
+CORE_MESSAGE = (
+    "This is already being configured. Finish the existing configuration before starting again."
+)
 
 
 @pytest.fixture(autouse=True)
@@ -107,3 +122,30 @@ async def test_state_flow_creates_in_one_step(hass: HomeAssistant) -> None:
 
     assert first["type"] is FlowResultType.CREATE_ENTRY
     assert second["reason"] == "already_configured"
+
+
+@pytest.mark.parametrize("name", ["strings.json", "translations/en.json"])
+def test_in_progress_message_is_plain_text(name: str) -> None:
+    """A custom integration gets no key references expanded, so the text is literal."""
+    strings = json.loads((INTEGRATION / name).read_text())
+
+    assert strings["config"]["abort"]["already_in_progress"] == MESSAGE
+
+
+async def test_message_the_dialog_shows(hass: HomeAssistant) -> None:
+    """Older Core shows the integration message; newer Core overrides it with its own."""
+    target = {CONF_PERSON_ENTITY_ID: "person.alex"}
+    await _submit_target(hass, INSTANCE_TYPE_PERSON, target)
+
+    second = await _submit_target(hass, INSTANCE_TYPE_PERSON, target)
+
+    # The frontend looks the reason up in this domain.
+    domain = second.get("translation_domain", DOMAIN)
+    translations = await async_get_translations(hass, "en", "config", [domain])
+    shown = translations[f"component.{domain}.config.abort.{second['reason']}"]
+    if (MAJOR_VERSION, MINOR_VERSION) >= (2026, 10):
+        assert (domain, shown) == ("homeassistant", CORE_MESSAGE)
+    elif (MAJOR_VERSION, MINOR_VERSION) <= (2026, 2):
+        assert (domain, shown) == (DOMAIN, MESSAGE)
+    else:  # pragma: no cover - no test lane runs a Core between these
+        pytest.fail("Check which translation domain this Core sends")

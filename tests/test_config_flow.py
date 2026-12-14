@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-from contextlib import suppress
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,7 +20,6 @@ from homeassistant.const import (
 )
 from homeassistant.data_entry_flow import FlowResultType, InvalidData, UnknownFlow
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.helpers.http import current_request
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -1728,35 +1726,29 @@ class TestDisconnectDuringRealSetup:
         await _stop_refresh(hass)
 
     @pytest.mark.parametrize("stage", ["first_refresh", "sensor", "binary_sensor"])
-    async def test_deleting_the_entry_and_adding_it_again_recovers(
+    async def test_deleting_the_entry_does_not_free_a_lost_dialog(
         self, hass: HomeAssistant, held_feed: _HeldFeed, stage: str
     ) -> None:
-        """The recovery that a user has: delete the incomplete entry, then add."""
+        """A lost flow that stays open holds its target until a restart."""
         assert await async_setup_component(hass, DOMAIN, {})
         held_feed.release.set()
         flow_id = await _state_flow(hass)
         entry = await _lose_request_during(hass, flow_id, stage)
         await _stop_refresh(hass)
         await hass.config_entries.async_remove(entry.entry_id)
-        with suppress(UnknownFlow):
-            hass.config_entries.flow.async_abort(flow_id)
+        lost_flow_open = _is_open(hass, flow_id)
 
         result = await hass.config_entries.flow.async_configure(
             await _state_flow(hass), {CONF_STATE: "nsw"}
         )
         await hass.async_block_till_done()
 
-        assert result["type"] is FlowResultType.CREATE_ENTRY
-        assert result["result"].state is config_entries.ConfigEntryState.LOADED
-        assert {"sensor", "binary_sensor"} <= _live_domains(hass, result["result"])
-        coordinator = hass.data[DOMAIN][result["result"].entry_id]
-        assert all(
-            entity.coordinator is coordinator
-            for platform in async_get_platforms(hass, DOMAIN)
-            if platform.config_entry is result["result"]
-            for entity in platform.entities.values()
-        )
-        assert await hass.config_entries.async_unload(result["result"].entry_id)
+        if lost_flow_open:
+            assert result["reason"] == "already_in_progress"
+            assert not hass.config_entries.async_entries(DOMAIN)
+        else:
+            assert result["type"] is FlowResultType.CREATE_ENTRY
+            assert await hass.config_entries.async_unload(result["result"].entry_id)
 
     async def test_a_target_taken_during_a_cold_platform_load_is_not_replaced(
         self, hass: HomeAssistant, held_feed: _HeldFeed

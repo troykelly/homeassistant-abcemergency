@@ -25,7 +25,7 @@ from .const import (
     GeoJSONPolygon,
 )
 from .coordinator import ABCEmergencyCoordinator
-from .entity import async_platform_was_unloaded, entity_source_for_entry
+from .entity import entity_source_for_entry
 from .models import CoordinatorData, EmergencyIncident
 from .warning_levels import format_warning_age, warning_status_label
 
@@ -385,8 +385,6 @@ async def async_setup_entry(
         entry: Config entry being set up.
         async_add_entities: Callback to add entities.
     """
-    if async_platform_was_unloaded(hass):
-        return
     coordinator: ABCEmergencyCoordinator = hass.data[DOMAIN][entry.entry_id]
 
     # Generate instance-specific source for map filtering

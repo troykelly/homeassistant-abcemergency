@@ -8,17 +8,13 @@ and coordinator data access.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
-from weakref import WeakSet
 
 from homeassistant.const import STATE_UNAVAILABLE
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import entity_platform
+from homeassistant.core import callback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util.hass_dict import HassKey
 
 from .const import (
     CONF_ENTITY_SOURCE,
-    DOMAIN,
 )
 from .coordinator import ABCEmergencyCoordinator
 from .device import device_info_for_entry
@@ -130,37 +126,3 @@ class ABCEmergencyEntity(CoordinatorEntity[ABCEmergencyCoordinator]):
         """
         coordinator_data: CoordinatorData = self.coordinator.data
         return coordinator_data
-
-
-# Core keeps an unloaded platform in its list, so they are remembered here.
-_UNLOADED: HassKey[WeakSet[entity_platform.EntityPlatform]] = HassKey(f"{DOMAIN}_unloaded")
-
-
-@callback
-def async_retire_platforms(hass: HomeAssistant, entry_id: str) -> set[str]:
-    """Mark the platforms of an entry as unloaded and return their domains.
-
-    Domains of platforms already marked are not returned.
-    """
-    unloaded = hass.data.setdefault(_UNLOADED, WeakSet())
-    domains: set[str] = set()
-    for platform in entity_platform.async_get_platforms(hass, DOMAIN):
-        if (
-            platform.config_entry is not None
-            and platform.config_entry.entry_id == entry_id
-            and platform not in unloaded
-        ):
-            unloaded.add(platform)
-            domains.add(platform.domain)
-    return domains
-
-
-@callback
-def async_platform_was_unloaded(hass: HomeAssistant) -> bool:
-    """Return True if this platform setup starts after its own unload.
-
-    That happens when the entry is set up again after a lost request while a
-    platform of that setup has not run yet. It must add nothing.
-    """
-    platform = entity_platform.current_platform.get()
-    return platform is not None and platform in hass.data.get(_UNLOADED, ())

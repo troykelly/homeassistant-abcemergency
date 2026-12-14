@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency.const import (
@@ -143,7 +144,7 @@ async def load(hass: HomeAssistant) -> AsyncIterator[Any]:
     with patch("custom_components.abcemergency.ABCEmergencyClient") as client:
         client.return_value.async_get_emergencies_by_state.side_effect = feed.fetch
 
-        async def _load(point: tuple[float, float] | None) -> _Person:
+        async def _load(point: tuple[float, float] | None, state: str = "not_home") -> _Person:
             entry = MockConfigEntry(
                 domain=DOMAIN,
                 title="ABC Emergency (Synthetic)",
@@ -156,7 +157,7 @@ async def load(hass: HomeAssistant) -> AsyncIterator[Any]:
                 version=3,
             )
             person = _Person(hass, feed, entry)
-            person.place(point)
+            person.place(point, state)
             entry.add_to_hass(hass)
             assert await hass.config_entries.async_setup(entry.entry_id)
             await hass.async_block_till_done()
@@ -221,18 +222,114 @@ async def test_gps_loss_keeps_entities_unavailable_until_recovery(load: Any) -> 
     assert person.counts(POSITIVE_KEYS) == dict.fromkeys(POSITIVE_KEYS, "1")
 
 
+async def _below_one(person: _Person) -> list[str]:
+    """Run a real numeric_state and template automation on the total count."""
+    hass = person.hass
+    fired: list[str] = []
+    hass.bus.async_listen("synthetic_clear", lambda event: fired.append(event.data["by"]))
+    entity_id = person.entity("incidents_total").entity_id
+    triggers = {
+        "numeric": {"platform": "numeric_state", "entity_id": entity_id, "below": 1},
+        "template": {
+            "platform": "template",
+            "value_template": (
+                f"{{{{ is_number(states('{entity_id}')) and states('{entity_id}') | int < 1 }}}}"
+            ),
+        },
+    }
+    assert await async_setup_component(
+        hass,
+        "automation",
+        {
+            "automation": [
+                {
+                    "alias": name,
+                    "trigger": trigger,
+                    "action": {"event": "synthetic_clear", "event_data": {"by": name}},
+                }
+                for name, trigger in triggers.items()
+            ]
+        },
+    )
+    await hass.async_block_till_done()
+    return fired
+
+
 @pytest.mark.parametrize("state", [STATE_UNAVAILABLE, STATE_UNKNOWN])
-async def test_unavailable_person_with_coordinates_follows_coverage(load: Any, state: str) -> None:
-    """Coordinates decide coverage even when the person state is not usable."""
+@pytest.mark.parametrize("stale", [SYDNEY, AUCKLAND])
+async def test_unusable_person_with_stale_coordinates_is_lost_gps(
+    load: Any, state: str, stale: tuple[float, float]
+) -> None:
+    """Old coordinates of an unusable person never clear a known warning."""
     person = await load(SYDNEY)
+    person.feed.warnings = [_warning(SYDNEY)]
+    await person.refresh()
+    fired = await _below_one(person)
+    person.feed.warnings = []
+    requests = person.feed.requests
 
-    await person.move(AUCKLAND, state)
+    await person.move(stale, state)
 
-    assert person.counts() == dict.fromkeys(COUNT_KEYS, STATE_UNKNOWN)
+    assert person.counts() == dict.fromkeys(COUNT_KEYS, STATE_UNAVAILABLE)
+    assert person.entity("emergency_warning", "binary_sensor").state == STATE_UNAVAILABLE
+    assert person.entity("warning_state").state == STATE_UNKNOWN
+    person.assert_no_zero_count()
+    assert person.feed.requests == requests
+    assert fired == []
 
-    await person.move(SYDNEY, state)
+    person.feed.warnings = [_warning(SYDNEY)]
+    await person.move(SYDNEY)
+
+    assert person.counts(POSITIVE_KEYS) == dict.fromkeys(POSITIVE_KEYS, "1")
+    assert person.entity("emergency_warning", "binary_sensor").state == "on"
+    assert fired == []
+
+    # Only a complete, located, empty check is a real clear.
+    person.feed.warnings = []
+    await person.refresh()
 
     assert person.counts() == dict.fromkeys(COUNT_KEYS, "0")
+    assert sorted(fired) == ["numeric", "template"]
+
+
+@pytest.mark.parametrize("state", [STATE_UNAVAILABLE, STATE_UNKNOWN])
+async def test_first_setup_with_unusable_person_reads_no_zero(load: Any, state: str) -> None:
+    """A first check cannot use old coordinates either."""
+    person = await load(SYDNEY, state)
+
+    assert person.counts() == dict.fromkeys(COUNT_KEYS, STATE_UNAVAILABLE)
+    person.assert_no_zero_count()
+    assert person.feed.requests == 0
+
+    await person.move(SYDNEY)
+
+    assert person.counts() == dict.fromkeys(COUNT_KEYS, "0")
+
+
+@pytest.mark.parametrize("gap", ["outside", "partial", "outage"])
+async def test_gap_after_a_warning_never_fires_a_clear(load: Any, gap: str) -> None:
+    """Leaving coverage or losing feeds does not satisfy a below-one trigger."""
+    person = await load(ALBURY)
+    person.feed.warnings = [_warning(ALBURY)]
+    await person.refresh()
+    fired = await _below_one(person)
+    person.feed.warnings = []
+
+    if gap == "outside":
+        await person.move(AUCKLAND)
+    else:
+        person.feed.failing = {"nsw"} if gap == "partial" else {"nsw", "vic"}
+        await person.refresh()
+
+    assert person.counts(("incidents_total",))["incidents_total"] != "0"
+    assert fired == []
+
+    person.feed.failing = set()
+    person.feed.warnings = [_warning(ALBURY)]
+    await person.move(ALBURY)
+
+    assert person.counts(POSITIVE_KEYS) == dict.fromkeys(POSITIVE_KEYS, "1")
+    assert fired == []
 
 
 async def test_failed_poll_shows_no_zero_and_recovers(load: Any) -> None:

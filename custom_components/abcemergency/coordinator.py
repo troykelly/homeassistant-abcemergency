@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.json import json_bytes
@@ -1321,10 +1322,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         latitude = person_state.attributes.get("latitude")
         longitude = person_state.attributes.get("longitude")
 
-        if latitude is None or longitude is None:
+        # An unusable person state can keep old coordinates; they are not a
+        # current position (issue #287).
+        if (
+            person_state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE)
+            or latitude is None
+            or longitude is None
+        ):
             # Unknown location cannot prove that any previously known alert cleared.
             # Keep last known snapshot; entity availability communicates stale data.
-            _LOGGER.debug("Configured person has no location data")
+            _LOGGER.debug("Configured person has no current location")
             if self.data is not None:
                 return replace(
                     self.data,

@@ -15,14 +15,17 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, cast
 
+from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED
 from homeassistant.const import (
     CONF_LATITUDE,
     CONF_LONGITUDE,
     Platform,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.util import slugify
 
@@ -45,11 +48,12 @@ from .const import (
     INSTANCE_TYPE_PERSON,
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
+    MARKER_MANAGER_CONTEXT,
 )
 from .coordinator import ABCEmergencyCoordinator
 
 if TYPE_CHECKING:
-    from homeassistant.config_entries import ConfigEntry
+    from homeassistant.config_entries import ConfigEntry, ConfigEntryChange
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,10 +91,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """
     # A setup that was cancelled leaves its coordinator and entities behind,
     # because Home Assistant does not unload an entry in setup error (#272).
-    # They keep a known warning visible until the feed has been read again.
     stale: ABCEmergencyCoordinator | None = hass.data.setdefault(DOMAIN, {}).get(entry.entry_id)
     if stale is not None:
-        # Only one coordinator may write the incident history.
+        if stale.setup_config == (dict(entry.data), dict(entry.options)) and not (
+            stale.entities_removed
+        ):
+            return await _async_finish_setup(hass, entry, stale)
+        # The target or the radii changed, so build anew. What the old setup
+        # shows stays until the feed has been read, and only one coordinator
+        # may write the incident history.
         await stale.async_retire_history()
 
     # Freeze the entity-identity source for an entry created before #143
@@ -152,54 +161,176 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_config_entry_first_refresh()
 
     if stale is not None:
-        await _async_discard_interrupted_setup(hass, entry, stale)
+        await _async_discard_setup(hass, entry, stale)
 
     hass.data[DOMAIN][entry.entry_id] = coordinator
 
+    await _async_set_up_platforms(hass, entry, coordinator)
+    _listen_for_options(entry)
+    return True
+
+
+def _listen_for_options(entry: ConfigEntry) -> None:
+    """Reload the entry when its options change.
+
+    Args:
+        entry: Config entry to watch.
+    """
+    entry.async_on_unload(entry.add_update_listener(async_update_options))
+
+
+async def _async_finish_setup(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: ABCEmergencyCoordinator
+) -> bool:
+    """Finish a cancelled setup with the same coordinator and entities.
+
+    Alert states, what was already announced, and the last confirmed warnings
+    carry on. Entities that exist are not added again.
+
+    Args:
+        hass: Home Assistant instance.
+        entry: Config entry being set up again.
+        coordinator: Coordinator of the cancelled setup.
+
+    Returns:
+        True if setup was successful.
+    """
+    await coordinator.async_refresh()
+    if not coordinator.last_update_success:
+        raise ConfigEntryNotReady("The feed could not be read")
+
+    # Home Assistant dropped these when it cancelled the setup.
+    if coordinator.marker_listener is not None:
+        entry.async_on_unload(
+            coordinator.async_add_listener(coordinator.marker_listener, MARKER_MANAGER_CONTEXT)
+        )
+    entry.async_on_unload(coordinator.async_shutdown)
+    await _async_unload_platforms_of(
+        hass, entry, [p for p in PLATFORMS if p not in coordinator.ready_platforms]
+    )
+    await _async_set_up_platforms(hass, entry, coordinator)
+    # Entities that exist were last written while the setup was interrupted.
+    coordinator.async_update_listeners()
+    _save_entry(hass, entry)
+    _listen_for_options(entry)
+    return True
+
+
+def _save_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Make Home Assistant save an entry that it added but never saved.
+
+    A cancelled request skips that save, so a restart would lose the entry.
+    Only a change schedules one: flip a preference and flip it back.
+
+    Args:
+        hass: Home Assistant instance.
+        entry: Config entry to save.
+    """
+    polling = entry.pref_disable_polling
+    hass.config_entries.async_update_entry(entry, pref_disable_polling=not polling)
+    hass.config_entries.async_update_entry(entry, pref_disable_polling=polling)
+
+
+async def _async_set_up_platforms(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: ABCEmergencyCoordinator
+) -> bool:
+    """Set up the platforms that have not finished yet.
+
+    Args:
+        hass: Home Assistant instance.
+        entry: Config entry being set up.
+        coordinator: Coordinator of the entry.
+
+    Returns:
+        True if setup was successful.
+    """
+
+    def waiting(*platforms: Platform) -> list[Platform]:
+        return [p for p in platforms if p not in coordinator.ready_platforms]
+
+    coordinator.setup_interrupted = False
+    _stop_watching(coordinator)
     try:
         # Markers first, so the first state of each referencing entity names them (#255)
-        await hass.config_entries.async_forward_entry_setups(entry, [Platform.GEO_LOCATION])
-        await hass.config_entries.async_forward_entry_setups(
-            entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
-        )
+        for group in ((Platform.GEO_LOCATION,), (Platform.SENSOR, Platform.BINARY_SENSOR)):
+            if platforms := waiting(*group):
+                await hass.config_entries.async_forward_entry_setups(entry, platforms)
     except BaseException:
         # A lost request cancels setup. Entities already added, or added later,
         # must not report that there is no alert (#272).
         coordinator.setup_interrupted = True
         coordinator.async_update_listeners()
+        _watch_for_disable(hass, entry, coordinator)
         raise
 
     # A refresh still running after unload must not write history or fire events
     entry.async_on_unload(coordinator.async_retire_history)
 
-    # Register update listener for options
-    entry.async_on_unload(entry.add_update_listener(async_update_options))
-
     return True
 
 
-async def _async_discard_interrupted_setup(
+def _stop_watching(coordinator: ABCEmergencyCoordinator) -> None:
+    """Stop the watch for a disable, if there is one."""
+    if coordinator.stop_watching is not None:
+        coordinator.stop_watching()
+        coordinator.stop_watching = None
+
+
+def _watch_for_disable(
     hass: HomeAssistant, entry: ConfigEntry, coordinator: ABCEmergencyCoordinator
 ) -> None:
-    """Remove what a cancelled setup left, so new entities read the feed.
+    """Note a disable, which removes the entities of a cancelled setup.
 
-    The entry, its registry entries and its stored incident history stay.
+    Args:
+        hass: Home Assistant instance.
+        entry: Config entry whose setup was cancelled.
+        coordinator: Coordinator of the cancelled setup.
+    """
+
+    @callback
+    def changed(_: ConfigEntryChange, changed_entry: ConfigEntry) -> None:
+        if changed_entry is entry and entry.disabled_by is not None:
+            coordinator.entities_removed = True
+
+    if coordinator.stop_watching is None:
+        coordinator.stop_watching = async_dispatcher_connect(
+            hass, SIGNAL_CONFIG_ENTRY_CHANGED, changed
+        )
+
+
+async def _async_discard_setup(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: ABCEmergencyCoordinator
+) -> None:
+    """Remove what a cancelled setup left, keeping registry entries and history.
 
     Args:
         hass: Home Assistant instance.
         entry: Config entry being set up again.
         coordinator: Coordinator of the cancelled setup.
     """
+    _stop_watching(coordinator)
+    coordinator.setup_interrupted = False
     await coordinator.async_shutdown()
     coordinator.async_invalidate_geometry_cache()
-    loaded = {
+    await _async_unload_platforms_of(hass, entry, PLATFORMS)
+
+
+async def _async_unload_platforms_of(
+    hass: HomeAssistant, entry: ConfigEntry, platforms: list[Platform]
+) -> None:
+    """Unload those of the platforms that Home Assistant holds for the entry.
+
+    Args:
+        hass: Home Assistant instance.
+        entry: Config entry.
+        platforms: Platforms to unload.
+    """
+    held = {
         platform.domain
         for platform in async_get_platforms(hass, DOMAIN)
         if platform.config_entry is not None and platform.config_entry.entry_id == entry.entry_id
     }
-    await hass.config_entries.async_unload_platforms(
-        entry, [platform for platform in PLATFORMS if platform in loaded]
-    )
+    await hass.config_entries.async_unload_platforms(entry, [p for p in platforms if p in held])
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -228,6 +359,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         hass: Home Assistant instance.
         entry: Config entry being removed.
     """
+    if (coordinator := hass.data.get(DOMAIN, {}).get(entry.entry_id)) is not None:
+        _stop_watching(coordinator)
     await ABCEmergencyCoordinator.async_remove_entry_storage(hass, entry.entry_id)
 
 

@@ -10,7 +10,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.geo_location import GeolocationEvent
-from homeassistant.const import UnitOfLength
+from homeassistant.const import Platform, UnitOfLength
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -405,3 +405,5 @@ async def async_setup_entry(
     entry.async_on_unload(
         coordinator.async_add_listener(manager.async_update, MARKER_MANAGER_CONTEXT)
     )
+    coordinator.marker_listener = manager.async_update
+    coordinator.ready_platforms.add(Platform.GEO_LOCATION)

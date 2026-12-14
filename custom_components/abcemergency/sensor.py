@@ -21,7 +21,7 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import UnitOfLength
+from homeassistant.const import Platform, UnitOfLength
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -545,7 +545,7 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         """
         if self.setup_interrupted:
             # Keep a known warning visible; never claim there is none.
-            return self.has_location_data and _reports_incident(self.native_value)
+            return self.data.location_available and _reports_incident(self.native_value)
         if self.entity_description.reports_own_unknown:
             return self.coordinator.data is not None
         return super().available
@@ -637,3 +637,4 @@ async def async_setup_entry(
     async_add_entities(
         entity_class(coordinator, entry, description) for description in descriptions
     )
+    coordinator.ready_platforms.add(Platform.SENSOR)

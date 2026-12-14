@@ -97,6 +97,8 @@ from .warning_levels import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from aiohttp import ClientSession
     from homeassistant.config_entries import ConfigEntry
 
@@ -452,6 +454,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_successful_feed_check: datetime | None = None
         # True once the setup of this entry stopped before it finished.
         self.setup_interrupted = False
+        # What this coordinator was built for, and the platforms that finished.
+        self.setup_config = (dict(entry.data), dict(entry.options))
+        self.ready_platforms: set[str] = set()
+        self.marker_listener: Callable[[], None] | None = None
+        # True once Home Assistant removed the entities of a cancelled setup.
+        self.entities_removed = False
+        self.stop_watching: Callable[[], None] | None = None
 
         # Containment tracking for enter/exit events
         # Maps incident ID to its previous containment state (was_containing, alert_level)
@@ -757,6 +766,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         coordinator = hass.data.get(DOMAIN, {}).get(entry_id)
         if isinstance(coordinator, ABCEmergencyCoordinator):
             await coordinator.async_remove_storage()
+            # Removed in setup error, it was never unloaded and may still poll.
+            await coordinator.async_shutdown()
             return
         store: Store[dict[str, dict[str, str] | list[str]]] = Store(
             hass,
@@ -764,6 +775,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             f"{STORAGE_KEY_PREFIX}_{entry_id}",
         )
         await store.async_remove()
+
+    async def async_shutdown(self) -> None:
+        """Stop polling, but not for a setup that was only cancelled (#272).
+
+        Home Assistant keeps such an entry without unloading it. Going on to
+        poll keeps its sensors able to report a new warning.
+        """
+        if self.setup_interrupted and not (self._history_removed or self.hass.is_stopping):
+            return
+        await super().async_shutdown()
 
     @callback
     def async_update_listeners(self) -> None:
@@ -826,7 +847,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     async def _async_update_data(self) -> CoordinatorData:
         """Serialize each fetch and processing transaction for HA refreshes."""
         async with self._refresh_lock:
-            if not self._is_current_entry():
+            if not self._is_current_entry() or (
+                self.setup_interrupted and self._entry.disabled_by is not None
+            ):
                 return CoordinatorData(
                     incidents=[],
                     instance_type=self._instance_type,

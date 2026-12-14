@@ -112,12 +112,7 @@ class ABCEmergencyEntity(CoordinatorEntity[ABCEmergencyCoordinator]):
     @property
     def available(self) -> bool:
         """Return whether this entity has current data for its monitored location."""
-        return not self.setup_interrupted and self.has_location_data
-
-    @property
-    def has_location_data(self) -> bool:
-        """Return whether the last refresh covered the monitored location."""
-        return super().available and self.data.location_available
+        return not self.setup_interrupted and super().available and self.data.location_available
 
     @property
     def setup_interrupted(self) -> bool:

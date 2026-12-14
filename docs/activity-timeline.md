@@ -49,11 +49,58 @@ public incident points, from which a position can be worked out:
 - attributes of its binary sensors, such as `nearest_distance_km` and `nearest_direction`, and
 - its `geo_location` map markers, whose state is the distance.
 
-Those entities are what show live distance on a dashboard, so they are unchanged. To keep them out of
-history, add the person entity and the entry's entities to
-[`recorder: exclude`](https://www.home-assistant.io/integrations/recorder/#exclude). The
-`recorder.purge_entities` action deletes their past states. Reducing this is tracked in
-[issue #277](https://github.com/troykelly/homeassistant-abcemergency/issues/277).
+Those entities are what show live distance on a dashboard, so they are unchanged. Reducing what
+they record is tracked in [issue #277](https://github.com/troykelly/homeassistant-abcemergency/issues/277).
+
+### Keep a person's history out of the Recorder
+
+**Do not exclude the `warning_activity` entity.** The Recorder drops every event whose `entity_id`
+it does not record, so excluding that entity removes the entry's Activity rows and stored events.
+Its own state history is only the text `Event log`.
+
+This [`recorder`](https://www.home-assistant.io/integrations/recorder/#exclude) example is for a
+person entry named `Alex`. It excludes the person and the entry's entities, and keeps the anchor:
+
+```yaml
+recorder:
+  exclude:
+    entities:
+      - person.alex
+    entity_globs:
+      - sensor.abc_emergency_alex_*
+      - binary_sensor.abc_emergency_alex_*
+      - geo_location.abc_emergency_alex_*
+  include:
+    entities:
+      - sensor.abc_emergency_alex_warning_activity
+```
+
+An entity listed under `include` `entities` is recorded even when an exclude glob matches it. Merge
+these lines into your own `recorder` settings. Do not add the `include` part without the
+`entity_globs`: on its own, `include` records only what it lists.
+
+If you record an allowlist, with `include` and no exclusions, list the anchor in it and leave the
+person and the other entries' entities out:
+
+```yaml
+recorder:
+  include:
+    entities:
+      - sensor.abc_emergency_alex_warning_activity
+      - sensor.unrelated  # replace with the entities that you want to keep
+```
+
+What these filters change and do not change:
+
+- History, Activity and long-term statistics stop for every excluded entity. Their live state,
+  dashboards and automations are not affected.
+- The person entity is not the only record of a position. Also exclude the `device_tracker` entities
+  and any other sensor that reports the person's location.
+- The globs match entity IDs. A renamed entity, or a second person entry, needs its own line. Check
+  the History page after a restart.
+- Past states stay until the normal retention period removes them. The `recorder.purge_entities`
+  action deletes them sooner.
+- The filters do not change what events contain.
 
 Events that an earlier version stored keep the exact values until the normal retention period
 removes them. To remove them sooner, run `recorder.purge` with `keep_days: 0`. This deletes all

@@ -18,7 +18,13 @@ from unittest.mock import patch
 import pytest
 import yaml
 from homeassistant.components.recorder import Recorder
-from homeassistant.components.recorder.db_schema import EventData, Events, EventTypes
+from homeassistant.components.recorder.db_schema import (
+    EventData,
+    Events,
+    EventTypes,
+    States,
+    StatesMeta,
+)
 from homeassistant.components.recorder.util import session_scope
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
@@ -680,7 +686,8 @@ async def test_feed_text_is_plain_and_urls_are_left_out(hass: HomeAssistant) -> 
 def _recipe_cards() -> list[dict[str, object]]:
     """Return the cards exactly as the documentation publishes them."""
     text = (Path(__file__).parents[1] / "docs" / "activity-timeline.md").read_text()
-    cards = yaml.safe_load(text.split("```yaml\n", 1)[1].split("```", 1)[0])["cards"]
+    block = text.split("## Dashboard card", 1)[1].split("```yaml\n", 1)[1].split("```", 1)[0]
+    cards = yaml.safe_load(block)["cards"]
     return cards
 
 
@@ -848,16 +855,16 @@ async def test_documented_distance_automation_notifies_each_warning(
     sent.sort(key=lambda item: item[1])
     assert len(sent) == 12
     for number, (title, message) in enumerate(sent):
-        headline = f"Road {number:02}. "
-        assert message.startswith(headline), message
-        rest = message.removeprefix(headline)
+        # Compare the whole rendered sentence, so no spacing defect can hide
         if instance_type == INSTANCE_TYPE_PERSON:
             # Nothing verified this warning as near, so nothing may say so
             assert title == "INCIDENT: Bushfire"
-            assert rest == "Distance not given for a person. It can be near or far."
+            assert message == (
+                f"Road {number:02}. Distance not given for a person. It can be near or far."
+            )
         else:
             assert title == "NEARBY: Bushfire"
-            assert re.fullmatch(r"Only \d+\.\dkm away!", rest), rest
+            assert re.fullmatch(rf"Road {number:02}\. Only \d+\.\dkm away!", message), repr(message)
 
 
 def test_event_blueprints_queue_simultaneous_events() -> None:
@@ -962,3 +969,74 @@ async def test_queued_example_is_not_lossless(
     await hass.async_block_till_done()
 
     assert len(sent) == expected
+
+
+def _documented_recorder_filter(index: int = 0, keep_anchor: bool = True) -> dict[str, object]:
+    """Return a published Recorder filter, optionally with the anchor taken out."""
+    text = (Path(__file__).parents[1] / "docs" / "activity-timeline.md").read_text()
+    blocks = [b for b in re.findall(r"```yaml\n(.*?)```", text, re.S) if b.startswith("recorder:")]
+    if len(blocks) <= index:
+        return {}
+    config: dict[str, object] = yaml.safe_load(blocks[index])["recorder"]
+    if not keep_anchor:
+        config["include"]["entities"].remove("sensor.abc_emergency_alex_warning_activity")
+        if not config["include"]["entities"]:
+            del config["include"]
+    return config
+
+
+def _recorded_entity_ids(hass: HomeAssistant) -> set[str]:
+    with session_scope(hass=hass, read_only=True) as session:
+        return {
+            row[0]
+            for row in session.query(StatesMeta.entity_id).join(
+                States, States.metadata_id == StatesMeta.metadata_id
+            )
+        }
+
+
+@pytest.mark.parametrize(
+    ("recorder_config", "rows_survive"),
+    [
+        (_documented_recorder_filter(), True),
+        (_documented_recorder_filter(keep_anchor=False), False),
+        (_documented_recorder_filter(1), True),
+        (_documented_recorder_filter(1, keep_anchor=False), False),
+    ],
+    ids=["exclude-keeps-anchor", "exclude-anchor", "allowlist-anchor", "allowlist-no-anchor"],
+)
+async def test_documented_recorder_filter_keeps_activity_only_with_the_anchor(
+    hass: HomeAssistant, recorder_mock: Recorder, feed: Feed, rows: Rows, rows_survive: bool
+) -> None:
+    """Recorder drops an event whose entity_id it does not record."""
+    hass.states.async_set(
+        "person.alex", "not_home", {"latitude": SYDNEY[0], "longitude": SYDNEY[1]}
+    )
+    hass.states.async_set("sensor.unrelated", "1")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=3,
+        title="ABC Emergency (Alex)",
+        unique_id="abc_emergency_person_alex",
+        data={
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+            CONF_PERSON_ENTITY_ID: "person.alex",
+            CONF_PERSON_NAME: "Alex",
+        },
+    )
+    entry.add_to_hass(hass)
+    await _setup(hass, entry)
+    hass.states.async_set("sensor.unrelated", "2")
+    feed.incidents = [_nearby(_incident("A", ADVICE, "Lane Cove Road"))]
+    await _poll(hass, entry)
+    anchor = "sensor.abc_emergency_alex_warning_activity"
+
+    found = await rows(anchor)
+    recorded = await recorder_mock.async_add_executor_job(_recorded_entity_ids, hass)
+
+    assert len(found) == (1 if rows_survive else 0)
+    # Nothing that locates the person is recorded, and other entities still are
+    live = {e for e in hass.states.async_entity_ids() if "alex" in e and e != anchor}
+    assert {e.split(".")[0] for e in live} >= {"person", "sensor", "binary_sensor", "geo_location"}
+    assert {e for e in recorded if "alex" in e} == ({anchor} if rows_survive else set())
+    assert "sensor.unrelated" in recorded

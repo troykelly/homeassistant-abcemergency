@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant import data_entry_flow as _core_flow
 from homeassistant.config_entries import (
     ConfigEntry,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
@@ -467,6 +468,21 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 # Form, error or cancellation: allow a new submit.
                 self._release_submit()
             running.set_result(outcome)
+            if ends_flow and self._submit_task is not None:
+                self._submit_task.add_done_callback(self._recover_lost_entry)
+
+    @callback
+    def _recover_lost_entry(self, _task: asyncio.Task[object]) -> None:
+        """Reload the entry of a finishing request that ended before the flow.
+
+        Home Assistant cancels a request when its client disconnects. A cancel
+        during entry setup leaves the new entry failed, so it monitors nothing.
+        """
+        if self._removed.is_set() or self.hass.is_stopping or self.unique_id is None:
+            return
+        entry = self.hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, self.unique_id)
+        if entry is not None and entry.state is ConfigEntryState.SETUP_ERROR:
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
 
     def _release_submit(self) -> None:
         """Drop the claim and the unique ID that the claiming submit set."""

@@ -1509,3 +1509,30 @@ class TestDuplicateSubmit:
         assert second["reason"] == "already_in_progress"
         assert (await first)["type"] is FlowResultType.CREATE_ENTRY
         assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+    async def test_entry_of_a_lost_request_is_reloaded_without_a_retry(
+        self, hass: HomeAssistant, held_feed: _HeldFeed, mock_setup_entry: AsyncMock
+    ) -> None:
+        """A lost request must not leave the new entry unable to monitor."""
+        setup_started = asyncio.Event()
+
+        async def stuck_once(hass_instance: HomeAssistant, entry: ConfigEntry) -> bool:
+            if not setup_started.is_set():
+                setup_started.set()
+                await asyncio.Event().wait()
+            return True
+
+        mock_setup_entry.side_effect = stuck_once
+        held_feed.release.set()
+        flow_id = await _state_flow(hass)
+        first = asyncio.create_task(
+            hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+        )
+        await setup_started.wait()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        await hass.async_block_till_done()
+
+        (entry,) = hass.config_entries.async_entries(DOMAIN)
+        assert entry.state is config_entries.ConfigEntryState.LOADED

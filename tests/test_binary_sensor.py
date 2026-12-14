@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
-import pytest
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import HomeAssistant
@@ -1910,23 +1909,3 @@ class TestZeroKilometreDistance:
         )
 
         assert _get_emergency_attrs(data, AlertLevel.EMERGENCY) == {}
-
-
-@pytest.mark.parametrize(("level", "available"), [(AlertLevel.EMERGENCY, True), ("", False)])
-def test_an_interrupted_setup_keeps_a_warning_on_and_never_says_off(
-    level: str, available: bool
-) -> None:
-    """A current warning stays visible; "no alert" is never claimed (#272)."""
-    coordinator = MagicMock()
-    coordinator.data = CoordinatorData(
-        highest_alert_level=level, instance_type="state", total_count=1 if level else 0
-    )
-    coordinator.last_update_success = True
-    coordinator.setup_interrupted = True
-    entry = MockConfigEntry(domain=DOMAIN, title="ABC Emergency (NSW)", data={})
-    description = next(d for d in BINARY_SENSOR_DESCRIPTIONS if d.key == "active_alert")
-
-    entity = ABCEmergencyBinarySensor(coordinator, entry, description)
-
-    assert entity.is_on is available
-    assert entity.available is available

@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
-import pytest
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, UnitOfLength
 from homeassistant.core import HomeAssistant
@@ -1865,28 +1864,3 @@ class TestLastSuccessfulFeedCheckSensor:
         keys = [d.key for d in COMMON_SENSOR_DESCRIPTIONS]
 
         assert "last_successful_feed_check" in keys
-
-
-@pytest.mark.parametrize(
-    ("key", "data", "available"),
-    [
-        ("nearest_incident", {"nearest_distance_km": 0.0}, True),
-        ("incidents_total", {"total_count": 0}, False),
-        ("incidents_total", {"total_count": 2}, True),
-        ("last_successful_feed_check", {"last_successful_feed_check": datetime.now(UTC)}, False),
-    ],
-)
-def test_an_interrupted_setup_shows_only_incident_values(
-    key: str, data: dict[str, object], available: bool
-) -> None:
-    """A feed time would look healthy; an incident at zero distance is real (#272)."""
-    coordinator = MagicMock()
-    coordinator.data = CoordinatorData(instance_type="zone", **data)
-    coordinator.last_update_success = True
-    coordinator.setup_interrupted = True
-    entry = MockConfigEntry(domain=DOMAIN, title="ABC Emergency (Home)", data={})
-    description = next(
-        d for d in (*COMMON_SENSOR_DESCRIPTIONS, *LOCATION_SENSOR_DESCRIPTIONS) if d.key == key
-    )
-
-    assert ABCEmergencySensor(coordinator, entry, description).available is available

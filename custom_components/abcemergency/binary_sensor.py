@@ -22,7 +22,6 @@ from homeassistant.components.binary_sensor import (  # type: ignore[attr-define
     BinarySensorEntity,
     BinarySensorEntityDescription,
 )
-from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -433,11 +432,6 @@ class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
     @property
     def available(self) -> bool:
         """Unknown incomplete coverage is unavailable, never a false safe state."""
-        if self.setup_interrupted:
-            # Keep a warning that is on visible; never claim there is none.
-            return self.data.location_available and bool(
-                self.entity_description.is_on_fn(self.data)
-            )
         if not super().available:
             return False
         if self.data.feed_incomplete:
@@ -509,4 +503,3 @@ async def async_setup_entry(
         )
 
     async_add_entities(entities)
-    coordinator.ready_platforms.add(Platform.BINARY_SENSOR)

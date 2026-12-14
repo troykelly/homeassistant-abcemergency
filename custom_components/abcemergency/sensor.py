@@ -21,7 +21,7 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import Platform, UnitOfLength
+from homeassistant.const import UnitOfLength
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -488,17 +488,6 @@ LOCATION_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = 
 )
 
 
-def _reports_incident(value: object) -> bool:
-    """Return whether a sensor value reports a warning or an incident.
-
-    A count of zero, "none" and "unknown" do not, and neither does the time of
-    a feed check. A distance of 0.0 does.
-    """
-    if value is None or value in ("none", "unknown") or isinstance(value, datetime):
-        return False
-    return not (isinstance(value, int) and value == 0)
-
-
 class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
     """Sensor entity for ABC Emergency."""
 
@@ -543,9 +532,6 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         goes unavailable while the coordinator has never completed its
         first refresh, since there is no data at all to derive a value from.
         """
-        if self.setup_interrupted:
-            # Keep a known warning visible; never claim there is none.
-            return self.data.location_available and _reports_incident(self.native_value)
         if self.entity_description.reports_own_unknown:
             return self.coordinator.data is not None
         return super().available
@@ -637,4 +623,3 @@ async def async_setup_entry(
     async_add_entities(
         entity_class(coordinator, entry, description) for description in descriptions
     )
-    coordinator.ready_platforms.add(Platform.SENSOR)

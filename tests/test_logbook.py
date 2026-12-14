@@ -1070,6 +1070,10 @@ def test_privacy_guidance_discloses_long_term_statistics() -> None:
     assert "Delete selected statistics" in section
     assert "sensor.abc_emergency_alex_nearest_incident" in section
     assert "backups" in section and "cannot be undone" in section
+    recorder_guide = (Path(__file__).parents[1] / "docs" / "recorder-history.md").read_text()
+    assert "Home Assistant Core 2026.2.3 and 2026.10.4" in recorder_guide
+    assert "Long-term statistics are not removed by normal retention" in recorder_guide
+    assert "short-term statistics can be removed by Recorder purge" in recorder_guide
     assert "long-term statistics stop for every" not in " ".join(text.split())
 
 

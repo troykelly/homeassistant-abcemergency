@@ -1,7 +1,7 @@
 """Redacted diagnostics download for the ABC Emergency integration.
 
 The download is an allowlist. It reports integration status, the selected
-state code, refresh health and counts only. It never includes config entry
+state code, refresh health, coverage codes and counts only. It never includes config entry
 data, coordinates, zone or person names, person entity IDs, incident IDs,
 headlines or upstream payloads.
 """
@@ -11,11 +11,13 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 from homeassistant.util import slugify
 
-from .const import DOMAIN, INSTANCE_TYPE_STATE, SOURCE
+from .const import DOMAIN, INSTANCE_TYPE_STATE, SETUP_FAILURES, SOURCE
+from .coverage import assess_coverage
 from .entity import entity_source_for_entry
 
 if TYPE_CHECKING:
@@ -23,6 +25,15 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from .coordinator import ABCEmergencyCoordinator
+
+# Snapshot fields whose empty value would read as "no warnings".
+_NEGATIVE_UNPROVEN_KEYS = (
+    "total_count",
+    "nearby_count",
+    "containing_count",
+    "inside_polygon",
+    "incidents_by_type",
+)
 
 # Settings domains where Home Assistant itself stores a "should_expose" flag.
 _ASSISTANTS = frozenset({"conversation", "cloud.alexa", "cloud.google_assistant"})
@@ -139,6 +150,10 @@ async def async_get_config_entry_diagnostics(
         "instance_type": None,
         "selected_state": None,
         "last_refresh_succeeded": None,
+        "coverage_status": None,
+        "coverage_reason": None,
+        "feed_incomplete": None,
+        "counts_basis": None,
         "location_available": None,
         "total_count": None,
         "nearby_count": None,
@@ -149,6 +164,14 @@ async def async_get_config_entry_diagnostics(
     }
 
     if coordinator is None:
+        # A disabled or unloaded entry is not retrying, whatever failed before
+        failure: str | None = (
+            None
+            if entry.state is ConfigEntryState.NOT_LOADED
+            else hass.data.get(SETUP_FAILURES, {}).get(entry.entry_id)
+        )
+        diagnostics["coverage_status"] = "not_loaded" if failure is None else "setup_failed"
+        diagnostics["coverage_reason"] = failure or "not_loaded"
         return diagnostics
 
     data = coordinator.data
@@ -157,6 +180,11 @@ async def async_get_config_entry_diagnostics(
         coordinator.selected_state if coordinator.instance_type == INSTANCE_TYPE_STATE else None
     )
     diagnostics["last_refresh_succeeded"] = coordinator.last_update_success
+    coverage = assess_coverage(coordinator)
+    diagnostics["coverage_status"] = coverage.status
+    diagnostics["coverage_reason"] = coverage.reason
+    diagnostics["counts_basis"] = coverage.counts_basis
+    diagnostics["feed_incomplete"] = coverage.counts_basis != "last_check"
 
     if data is not None:
         diagnostics["location_available"] = data.location_available
@@ -165,5 +193,9 @@ async def async_get_config_entry_diagnostics(
         diagnostics["containing_count"] = len(data.containing_incidents)
         diagnostics["inside_polygon"] = data.inside_polygon
         diagnostics["incidents_by_type"] = dict(data.incidents_by_type)
+        if coverage.counts_basis != "last_check":
+            # With a data gap, a zero or "not inside" proves nothing.
+            for key in _NEGATIVE_UNPROVEN_KEYS:
+                diagnostics[key] = diagnostics[key] or None
 
     return diagnostics

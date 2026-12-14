@@ -501,6 +501,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         return self._state
 
+    @property
+    def person_entity_id(self) -> str | None:
+        """Return the monitored person entity ID, or None outside person mode."""
+        return self._person_entity_id
+
+    @property
+    def largest_radius_km(self) -> int:
+        """Return the largest configured alert radius."""
+        return max(self._radii.values())
+
     def _load_radii(self) -> dict[str, int]:
         """Load radius configuration from entry data/options."""
 

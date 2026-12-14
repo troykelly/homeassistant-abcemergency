@@ -360,10 +360,40 @@ This file contains only status information:
 - Integration version
 - Instance mode (state, zone, or person) and the selected state code
 - Whether the instance is loaded and whether the last refresh succeeded
+- Coverage codes (see below)
 - Whether a person's location is available (person mode)
 - Incident counts: total, nearby, containing, inside a polygon, and by type
 
 It does not contain coordinates, zone or person names, person entity IDs, incident IDs, headlines, or raw upstream data.
+
+### Coverage codes
+
+`coverage_status` and `coverage_reason` say how far the data can be trusted. They are not a warning level. `no_gap_detected` means that the integration found no gap in the latest check. It does **not** prove that there are no warnings.
+
+| `coverage_status` | `coverage_reason` | What to do |
+|---|---|---|
+| `no_gap_detected` | `no_gap_detected` | Nothing. Still follow official warnings. |
+| `incomplete` | `data_incomplete` | A state request or some records could not be read. Check your local emergency service. |
+| `failed`, `setup_failed` | `connection_failed` | Check the internet connection of Home Assistant. Check your local emergency service until it recovers. |
+| `failed`, `setup_failed` | `api_error` | ABC Emergency returned an error. Check your local emergency service until it recovers. |
+| `failed`, `setup_failed` | `rate_limited` | ABC Emergency asked for fewer requests. Wait. Do not reload repeatedly. |
+| `failed`, `setup_failed` | `processing_error`, `update_failed` | Check your local emergency service. If it continues, report it with this file. |
+| `failed`, `setup_failed` | `location_source_missing` | The configured person entity is missing. Restore it or reconfigure the entry. |
+| `location_unavailable` | `location_unavailable` | The person has no GPS position. Turn on location for that person. |
+| `outside_coverage` | `outside_supported_area` | The person is outside Australia. Use a local warning service. |
+| `no_data` | `no_data` | The entry has no result. Reload it. |
+| `not_loaded` | `not_loaded` | The entry is disabled or not loaded. |
+
+`feed_incomplete` is `true` when the latest check cannot show the whole picture, and `null` when the entry is not loaded. `counts_basis` says what the reported counts stand for:
+
+| `counts_basis` | Meaning |
+|---|---|
+| `last_check` | From the latest check. No gap was detected. |
+| `unconfirmed` | Warnings seen or retained. There can be more, and a retained one may no longer be active. |
+| `earlier_check` | From before the failed check. |
+| `null` | No data. |
+
+Unless `counts_basis` is `last_check`, a zero or "not inside" value is reported as `null`, because it proves nothing.
 
 ### Marker registry counts
 

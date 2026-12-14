@@ -67,7 +67,7 @@ if HAS_CLASS_CONDITION_API:
         def _async_check(self, **kwargs: Unpack[ConditionCheckParams]) -> bool:
             """Read the latest snapshot only; Core 2026.10 calls this on the condition itself."""
             coordinator = self._coordinator()
-            data, succeeded = coordinator.latest_snapshot()
+            data, succeeded, bound = coordinator.latest_snapshot()
             if data is None:
                 raise ConditionErrorMessage("currently_covered", "no data snapshot available")
             if not succeeded:
@@ -75,16 +75,18 @@ if HAS_CLASS_CONDITION_API:
                     "currently_covered", "latest feed update failed; coverage unknown"
                 )
             person = self._person_position(data)
-            if (
-                not data.location_available
-                or data.instance_type == INSTANCE_TYPE_STATE
-                or person == "lost"
-            ):
-                raise ConditionErrorMessage("currently_covered", "location unavailable")
             covered = any(
                 self._event_type is None or incident.event_type == self._event_type
                 for incident in data.containing_incidents
             )
+            # The event that started this run already reported that coverage, so
+            # losing the position afterwards must not drop its alert.
+            if (
+                not data.location_available
+                or data.instance_type == INSTANCE_TYPE_STATE
+                or (person == "lost" and not (bound and covered))
+            ):
+                raise ConditionErrorMessage("currently_covered", "location unavailable")
             # A partial feed or an old position can prove coverage, never its absence.
             if not covered and (data.feed_incomplete or person == "moved"):
                 raise ConditionErrorMessage("currently_covered", "coverage unknown")

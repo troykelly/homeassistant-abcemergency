@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -106,6 +107,19 @@ _LOGGER = logging.getLogger(__name__)
 _STATE_FETCH_TIMEOUT = 45
 # A person position this close to the snapshot position is the same location (GPS jitter).
 SAME_LOCATION_KM = 0.1
+
+
+@dataclass(slots=True)
+class _FiredSnapshot:
+    """The snapshot whose events are firing, before Core publishes it."""
+
+    owner: ABCEmergencyCoordinator
+    data: CoordinatorData
+    published: CoordinatorData | None
+    abandoned: bool = False
+
+
+_FIRING: ContextVar[_FiredSnapshot | None] = ContextVar("abcemergency_firing", default=None)
 _STATE_FETCH_LIMIT = asyncio.Semaphore(4)
 _STATE_FETCH_LIMIT_LOOP: asyncio.AbstractEventLoop | None = None
 
@@ -460,8 +474,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # - Polygon contraction (incident was containing -> still exists but not containing)
         # - Severity changes (alert level changed while containing)
         self._previous_containment_state: dict[str, ContainmentState] = {}
-        # Snapshot whose events are being fired; Core publishes it afterwards.
-        self._event_snapshot: CoordinatorData | None = None
+        # Newest revision of each listed warning; an older copy never replaces it.
+        self._latest_revisions: dict[str, EmergencyIncident] = {}
         # Cache of incident objects from previous cycle for exit event data
         self._previously_containing_incidents: dict[str, EmergencyIncident] = {}
         self._first_containment_check: bool = True
@@ -825,15 +839,22 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     self.async_update_listeners()
                 raise
 
-    def latest_snapshot(self) -> tuple[CoordinatorData | None, bool]:
-        """Return the newest snapshot and whether it came from a successful update.
+    def latest_snapshot(self) -> tuple[CoordinatorData | None, bool, bool]:
+        """Return the snapshot to read, its success, and whether an event bound it.
 
         An automation that one of this refresh's events starts runs before Core
-        publishes the data, so ``data`` can still be the previous snapshot.
+        publishes the data. Only that automation reads the unpublished snapshot;
+        every other reader gets the published data.
         """
-        if self._event_snapshot is not None and self._event_snapshot is not self.data:
-            return self._event_snapshot, True
-        return self.data, self.last_update_success
+        fired = _FIRING.get()
+        if (
+            fired is not None
+            and fired.owner is self
+            and not fired.abandoned
+            and self.data is fired.published
+        ):
+            return fired.data, True, True
+        return self.data, self.last_update_success, False
 
     async def _async_update_data(self) -> CoordinatorData:
         """Serialize each fetch and processing transaction for HA refreshes."""
@@ -857,7 +878,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Raises:
             UpdateFailed: If fetching or processing data fails.
         """
-        self._event_snapshot = None
         if self._instance_type == INSTANCE_TYPE_STATE:
             data = await self._update_state_mode()
         elif self._instance_type == INSTANCE_TYPE_ZONE:
@@ -892,27 +912,38 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if not self._is_current_entry() or self._history_removed:
             return data
 
+        # Automations started by the events below inherit this binding.
+        fired = _FiredSnapshot(owner=self, data=data, published=self.data)
+        token = _FIRING.set(fired)
+        try:
+            await self._detect_and_fire(data)
+        except BaseException:
+            fired.abandoned = True
+            raise
+        finally:
+            _FIRING.reset(token)
+        return data
+
+    async def _detect_and_fire(self, data: CoordinatorData) -> None:
+        """Fire the new-incident and containment events of one refresh."""
         # Detect new incidents and fire events
-        self._event_snapshot = data
         await self._handle_new_incident_detection(data)
 
         # Unload or a newer location poll can supersede this result while the
         # seen-incident store is saving. Never publish stale containment state.
         if not self._is_current_entry():
-            return data
+            return
         with self._geometry_generation_lock:
             result_is_current = (
                 self._geometry_cache_valid
                 and data.geometry_generation == self._geometry_work_generation
             )
         if not result_is_current:
-            return data
+            return
 
         # Partial feeds can confirm positive containment and escalation events,
         # but cannot establish an exit from coverage that may be missing.
         self._fire_containment_events(data)
-
-        return data
 
     @staticmethod
     def _person_location_matches(
@@ -1573,10 +1604,40 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 feature_affected_abc_region=matched.affected_abc_region,
             )
             if incident is not None:
-                incidents.append(incident)
+                incidents.append(self._newest_revision(incident, latitude, longitude))
             else:
                 self._last_feed_incomplete = True
+        if not self._last_feed_incomplete:
+            listed = {incident.id for incident in incidents}
+            self._latest_revisions = {
+                key: value for key, value in self._latest_revisions.items() if key in listed
+            }
         return incidents
+
+    def _newest_revision(
+        self, incident: EmergencyIncident, latitude: float, longitude: float
+    ) -> EmergencyIncident:
+        """Keep the newer revision when the feed replays an older one.
+
+        The older copy can cover or clear a place that the newer one does not,
+        so it is not used and the refresh counts as incomplete. A card with no
+        readable time (parsed without a timezone) cannot be ordered.
+        """
+        if incident.updated.tzinfo is None:
+            return incident
+        latest = self._latest_revisions.get(incident.id)
+        if latest is None or incident.updated >= latest.updated:
+            self._latest_revisions[incident.id] = incident
+            return incident
+        self._last_feed_incomplete = True
+        point = (latest.location.latitude, latest.location.longitude)
+        bearing = get_bearing(latitude, longitude, *point)
+        return replace(
+            latest,
+            distance_km=calculate_distance(latitude, longitude, *point),
+            bearing=bearing,
+            direction=bearing_to_direction(bearing),
+        )
 
     def _process_location_emergencies_from_incidents(
         self,

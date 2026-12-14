@@ -38,7 +38,7 @@ from .dashboard_state import (
     dashboard_state_unknown_attributes,
     dashboard_state_value,
 )
-from .entity import ABCEmergencyEntity, entity_source_for_entry
+from .entity import ABCEmergencyEntity, async_platform_was_unloaded, entity_source_for_entry
 from .models import CoordinatorData, EmergencyIncident
 from .warning_levels import format_warning_age, warning_status_label
 
@@ -607,6 +607,8 @@ async def async_setup_entry(
         entry: Config entry being set up.
         async_add_entities: Callback to add entities.
     """
+    if async_platform_was_unloaded(hass):
+        return
     coordinator: ABCEmergencyCoordinator = hass.data[DOMAIN][entry.entry_id]
     instance_type = entry.data.get(CONF_INSTANCE_TYPE, INSTANCE_TYPE_STATE)
 

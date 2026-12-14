@@ -27,7 +27,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, INSTANCE_TYPE_PERSON, INSTANCE_TYPE_STATE, INSTANCE_TYPE_ZONE, AlertLevel
 from .coordinator import ABCEmergencyCoordinator
-from .entity import ABCEmergencyEntity, entity_source_for_entry
+from .entity import ABCEmergencyEntity, async_platform_was_unloaded, entity_source_for_entry
 from .models import CoordinatorData, EmergencyIncident
 from .warning_levels import format_warning_age, warning_status_label
 
@@ -483,6 +483,8 @@ async def async_setup_entry(
         entry: Config entry being set up.
         async_add_entities: Callback to add entities.
     """
+    if async_platform_was_unloaded(hass):
+        return
     coordinator: ABCEmergencyCoordinator = hass.data[DOMAIN][entry.entry_id]
 
     entity_class = (

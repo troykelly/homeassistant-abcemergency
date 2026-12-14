@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant import data_entry_flow as _core_flow
 from homeassistant.config_entries import (
     ConfigEntry,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
@@ -520,6 +521,33 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         finally:
             removed.cancel()
 
+    @callback
+    def _restart_incomplete_entry(self, unique_id: str | None) -> None:
+        """Reload a saved entry whose setup stopped, and end this flow.
+
+        A lost request can leave a saved entry in setup error. It is reloaded in
+        place, as the Reload menu item does; no entry is added or removed. This
+        runs before the flow claims the target, which the lost flow still holds.
+        """
+        if (
+            unique_id is not None
+            and (
+                entry := self.hass.config_entries.async_entry_for_domain_unique_id(
+                    DOMAIN, unique_id
+                )
+            )
+            and entry.state is ConfigEntryState.SETUP_ERROR
+            and entry.disabled_by is None
+        ):
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+            raise AbortFlow("incomplete_entry_restarted")
+
+    @callback
+    def _abort_if_target_configured(self) -> None:
+        """Abort a create path whose target already has an entry."""
+        self._restart_incomplete_entry(self.unique_id)
+        self._abort_if_unique_id_configured()
+
     async def async_step_user(
         self,
         user_input: dict[str, Any] | None = None,
@@ -581,8 +609,9 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
 
             # Create unique ID for state instance
             unique_id = f"abc_emergency_state_{state}"
+            self._restart_incomplete_entry(unique_id)
             await self.async_set_unique_id(unique_id)
-            self._abort_if_unique_id_configured()
+            self._abort_if_target_configured()
 
             # Test API connectivity
             try:
@@ -603,7 +632,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
             if not errors:
                 # Another flow can take this target during the API call. Home
                 # Assistant would then replace that entry.
-                self._abort_if_unique_id_configured()
+                self._abort_if_target_configured()
                 self._data[CONF_STATE] = state
                 state_name = STATE_NAMES.get(state, state.upper())
                 title = f"ABC Emergency ({state_name})"
@@ -665,8 +694,9 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 else:
                     # Check for duplicate zone name
                     unique_id = f"abc_emergency_zone_{slugify(zone_name)}"
+                    self._restart_incomplete_entry(unique_id)
                     await self.async_set_unique_id(unique_id)
-                    self._abort_if_unique_id_configured()
+                    self._abort_if_target_configured()
 
                     self._data[CONF_ZONE_NAME] = zone_name
                     self._data[CONF_LATITUDE] = latitude
@@ -707,7 +737,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
     def _radius_save(self, values: Mapping[str, float]) -> ConfigFlowResult:
         """Create the zone or person entry with the chosen radii."""
         if self._radius_prefix and self.unique_id is not None:
-            self._abort_if_unique_id_configured()
+            self._abort_if_target_configured()
         self._data.update({key: values[name] for name, (key, _) in _RADII.items()})
         if self._data[CONF_INSTANCE_TYPE] == INSTANCE_TYPE_PERSON:
             name = self._data.get(CONF_PERSON_NAME, "Person")
@@ -751,8 +781,9 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 # Check for duplicate person
                 entity_slug = slugify(person_entity_id.replace(".", "_"))
                 unique_id = f"abc_emergency_person_{entity_slug}"
+                self._restart_incomplete_entry(unique_id)
                 await self.async_set_unique_id(unique_id)
-                self._abort_if_unique_id_configured()
+                self._abort_if_target_configured()
 
                 self._data[CONF_PERSON_ENTITY_ID] = person_entity_id
 

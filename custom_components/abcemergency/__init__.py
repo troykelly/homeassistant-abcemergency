@@ -12,7 +12,9 @@ The integration supports three instance types:
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from contextlib import suppress
 from typing import TYPE_CHECKING, cast
 
 from homeassistant.const import (
@@ -20,9 +22,10 @@ from homeassistant.const import (
     CONF_LONGITUDE,
     Platform,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.setup import async_setup_component
 from homeassistant.util import slugify
 
 from .activity_anchor import async_setup_warning_activity_anchor
@@ -46,6 +49,7 @@ from .const import (
     INSTANCE_TYPE_ZONE,
 )
 from .coordinator import ABCEmergencyCoordinator
+from .entity import async_retire_platforms
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -85,6 +89,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         True if setup was successful.
     """
     hass.data.setdefault(DOMAIN, {})
+    await _async_discard_interrupted_setup(hass, entry)
 
     # Freeze the entity-identity source for an entry created before #143
     # added CONF_ENTITY_SOURCE, using its current title. This runs once per
@@ -146,6 +151,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     hass.data[DOMAIN][entry.entry_id] = coordinator
 
+    await _async_load_platform_components(hass)
+
     # Markers first, so the first state of each referencing entity names them (#255)
     await hass.config_entries.async_forward_entry_setups(entry, [Platform.GEO_LOCATION])
     await hass.config_entries.async_forward_entry_setups(
@@ -159,6 +166,39 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(async_update_options))
 
     return True
+
+
+async def _async_load_platform_components(hass: HomeAssistant) -> None:
+    """Load the entity components so that a cancelled request cannot break them.
+
+    Home Assistant remembers a component load that was cancelled and fails every
+    later one until a restart, so the entry could not be reloaded. The cancel is
+    still raised here at once; only the shared load runs on. During startup Home
+    Assistant loads them itself, with the YAML configuration that this lacks.
+    """
+    if hass.state is not CoreState.running:
+        return
+    for platform in PLATFORMS:
+        await asyncio.shield(hass.async_create_task(async_setup_component(hass, platform, {})))
+
+
+async def _async_discard_interrupted_setup(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove what a cancelled setup of this entry left running.
+
+    Home Assistant does not unload the platforms of an entry whose setup did not
+    finish, so a reload would keep their entities on the old coordinator. The
+    entry, its registry records and its stored history are kept.
+    """
+    for domain in async_retire_platforms(hass, entry.entry_id):
+        # ValueError: the component no longer holds it, so nothing is left.
+        with suppress(ValueError):
+            await hass.config_entries.async_forward_entry_unload(entry, domain)
+    # It stays in hass.data until the new one replaces it: a platform of the
+    # cancelled setup that is still starting reads it there.
+    coordinator: ABCEmergencyCoordinator | None = hass.data[DOMAIN].get(entry.entry_id)
+    if coordinator is not None:
+        await coordinator.async_retire_history()
+        await coordinator.async_shutdown()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -175,6 +215,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         if coordinator is not None:
             coordinator.async_invalidate_geometry_cache()
+        async_retire_platforms(hass, entry.entry_id)
         hass.data[DOMAIN].pop(entry.entry_id)
 
     return unload_ok

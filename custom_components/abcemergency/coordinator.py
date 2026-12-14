@@ -1328,7 +1328,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             raise UpdateFailed("API error: ABC Emergency API request failed") from first_err
         return filtered_all, features_all, not failures and len(results) == len(states)
 
-    def _local_conflicts(self, latitude: float, longitude: float) -> frozenset[str]:
+    def _local_conflicts(
+        self,
+        repeated: dict[str, tuple[list[Emergency], list[_FeatureMetadata]]],
+        latitude: float,
+        longitude: float,
+    ) -> frozenset[str]:
         """Return repeated IDs that disagree about something at this location.
 
         The published record stays the first one (issue #282). A copy that
@@ -1336,7 +1341,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         higher warning or a covering area is absent (issue #281).
         """
         conflicts: set[str] = set()
-        for incident_id, (cards, maps) in self._repeated_copies.items():
+        for incident_id, (cards, maps) in repeated.items():
             facts: list[object] = []
             local = False
             for card in cards:
@@ -1378,11 +1383,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 conflicts.add(incident_id)
         return frozenset(conflicts)
 
-    def _with_conflicts(
-        self, data: CoordinatorData, latitude: float, longitude: float
+    async def _with_conflicts(
+        self,
+        data: CoordinatorData,
+        repeated: dict[str, tuple[list[Emergency], list[_FeatureMetadata]]],
+        latitude: float,
+        longitude: float,
     ) -> CoordinatorData:
         """Mark a snapshot incomplete when local copies of one ID disagree."""
-        conflicts = self._local_conflicts(latitude, longitude)
+        if not repeated:
+            return data
+        conflicts = await self.hass.async_add_executor_job(
+            self._local_conflicts, repeated, latitude, longitude
+        )
         if not conflicts:
             return data
         return replace(
@@ -1405,6 +1418,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         _LOGGER.debug("Fetching emergency data for configured zone")
         filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
+        repeated = self._repeated_copies
 
         data = await self._async_process_location_emergencies(
             filtered_emergencies,
@@ -1414,7 +1428,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             features,
         )
         data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
-        data = self._with_conflicts(data, self._latitude, self._longitude)
+        data = await self._with_conflicts(data, repeated, self._latitude, self._longitude)
         if feed_complete and not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)
         return data
@@ -1473,6 +1487,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         _LOGGER.debug("Fetching emergency data for configured person")
         filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
+        repeated = self._repeated_copies
 
         data = await self._async_process_location_emergencies(
             filtered_emergencies,
@@ -1488,7 +1503,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 alert_unclassified=True,
                 feed_incomplete=True,
             )
-        data = self._with_conflicts(data, latitude, longitude)
+        data = await self._with_conflicts(data, repeated, latitude, longitude)
         if feed_complete and not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)
         data = replace(data, last_successful_feed_check=self._last_successful_feed_check)

@@ -7,6 +7,7 @@ incomplete, so nothing reads "off" or "none". Synthetic feed only.
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -25,6 +26,7 @@ from custom_components.abcemergency.const import (
     INSTANCE_TYPE_PERSON,
     INSTANCE_TYPE_ZONE,
 )
+from custom_components.abcemergency.coordinator import ABCEmergencyCoordinator
 
 PERSON = "person.synthetic"
 LAT, LON = -33.8688, 151.2093
@@ -300,3 +302,19 @@ async def test_dropped_copy_with_missing_fields_does_not_fail_the_update(
     loaded = await _load(hass, INSTANCE_TYPE_ZONE, _feed(_far_minor(), broken))
 
     assert loaded.complete() is False
+
+
+async def test_conflict_check_runs_off_the_event_loop(hass: HomeAssistant) -> None:
+    """Polygon parsing of disputed copies must not block Home Assistant."""
+    threads: list[int] = []
+    original = ABCEmergencyCoordinator._local_conflicts
+
+    def record(self: ABCEmergencyCoordinator, *args: Any) -> frozenset[str]:
+        threads.append(threading.get_ident())
+        return original(self, *args)
+
+    with patch.object(ABCEmergencyCoordinator, "_local_conflicts", record):
+        await _load(hass, INSTANCE_TYPE_ZONE, _feed(_far_minor(), _card("DUP")))
+
+    assert threads
+    assert threading.get_ident() not in threads

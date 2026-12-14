@@ -45,7 +45,8 @@ def dashboard_state_value(data: CoordinatorData) -> str:
         return DASHBOARD_STATE_UNKNOWN
     if data.containing_incidents:
         return DASHBOARD_STATE_INSIDE
-    if not data.feed_complete:
+    # Disagreeing copies leave no record out, so a listed incident stays known.
+    if not data.feed_complete and not (data.conflict_only and data.nearby_count):
         return DASHBOARD_STATE_UNKNOWN
     if data.nearby_count > 0:
         return DASHBOARD_STATE_NEARBY

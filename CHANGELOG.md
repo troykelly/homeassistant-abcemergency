@@ -30,6 +30,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **An undated warning no longer looks current** - When a source update time is missing, unreadable, has no time zone or is in the future, `updated` and `warning_age_seconds` are empty and `warning_freshness` is `unknown`. The integration no longer uses the current time in its place. Retained warnings now become `stale` as they age (#282)
 - **Records that share an incident ID no longer depend on feed order** - The integration shows one whole record, the one with the higher official tier first, and keeps each tier with its own location and source. A distant copy no longer removes a copy that covers you. When the copies disagree on tier, hazard, status, location, area or instructions, the data is marked incomplete, so it cannot read as all clear (#282)
+- **No "level reduced" while records disagree** - A lower level for an incident is not announced until its copies agree. A nearby record never raises or lowers the tier of the record that covers you (#282)
+- **Extra map data is matched, not guessed** - A tier or agency from the map data is used only for the record that it verifiably belongs to (#282)
 - **A record with a missing field or geometry no longer stops the whole update** - The other warnings are still shown and the data is marked incomplete (#282)
 
 - **A second setup for the same person or zone now explains itself** - On Home Assistant versions that showed the raw text `already_in_progress`, the dialog now says that the first setup is still active and what you can and cannot do about it. Newer versions show Home Assistant's own message (#273)

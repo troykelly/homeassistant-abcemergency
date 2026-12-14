@@ -28,6 +28,7 @@ from custom_components.abcemergency.const import (
 )
 from custom_components.abcemergency.diagnostics import async_get_config_entry_diagnostics
 from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
+from custom_components.abcemergency.sources import join_features, readable_features
 
 PERSON = "person.synthetic"
 # Albury: a 50 km radius reaches both the NSW and the VIC feed.
@@ -509,3 +510,216 @@ async def test_wrongly_typed_field_keeps_the_record(
 
     assert loaded.binary("inside_polygon") == "on"
     assert loaded.complete() is False
+
+
+def _with_features(*cards: dict[str, Any], tier_on: int, geometry: bool = True) -> dict[str, Any]:
+    """Build a feed whose tier exists only on one feature."""
+    feed = _feed(*cards)
+    for feature, card in zip(feed["features"], feed["emergencies"], strict=True):
+        if geometry:
+            feature["geometry"] = {**card["geometry"], "crs": {"type": "name"}}
+    feed["features"][tier_on]["properties"].update(alertLevel="Emergency", alertType="warning")
+    return feed
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+@pytest.mark.parametrize("covering_tier", ORDERS)
+async def test_feature_only_tier_follows_its_own_geometry(
+    hass: HomeAssistant, reverse: bool, covering_tier: bool
+) -> None:
+    feed = _with_features(
+        _card(covering=True, centre=FAR, source="Polygon Agency"),
+        _card(centre=FAR if covering_tier else NEAR, source="Point Agency"),
+        tier_on=0 if covering_tier else 1,
+    )
+    if reverse:
+        feed["features"].reverse()
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=feed))
+
+    assert loaded.binary("emergency_warning") == "on"
+    attrs = loaded.sensor("warning_state").attributes
+    expected = "Emergency Warning" if covering_tier else None
+    assert attrs["inside_official_warning_tier"] == expected
+    marker = loaded.markers()[0].attributes
+    assert marker["agency"] == marker["source_name"]
+    assert marker["agency"] == ("Polygon Agency" if covering_tier else "Point Agency")
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+async def test_feature_tier_is_matched_by_agency_without_geometry(
+    hass: HomeAssistant, reverse: bool
+) -> None:
+    feed = _with_features(
+        _card(source="First Agency"),
+        _card(source="Second Agency"),
+        tier_on=1,
+        geometry=False,
+    )
+    if reverse:
+        feed["features"].reverse()
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=feed))
+
+    assert loaded.binary("emergency_warning") == "on"
+    listed = loaded.sensor("incidents_total").attributes["incidents"]
+    assert [i["source"] for i in listed] == ["Second Agency"]
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+async def test_unverifiable_feature_tier_is_not_guessed(hass: HomeAssistant, reverse: bool) -> None:
+    feed = _with_features(_card(), _card(centre=FAR), tier_on=0, geometry=False)
+    if reverse:
+        feed["features"].reverse()
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=feed))
+
+    assert loaded.binary("emergency_warning") == "unavailable"
+    assert loaded.complete() is False
+    assert loaded.markers()[0].attributes["official_warning_tier"] is None
+
+
+def test_one_feature_is_not_shared_between_different_records() -> None:
+    cards = [_card(covering=True), _card(), _card(centre=FAR)]
+    features = readable_features(_with_features(_card(centre=(1.0, 1.0)), tier_on=0)["features"])[0]
+
+    joined, ambiguous = join_features(cards, features)
+
+    assert ambiguous is True
+    assert all("alertLevel" not in f["properties"] for f in joined)
+
+
+def test_unreadable_feature_list_and_geometry() -> None:
+    assert readable_features("junk") == ([], True)
+    card = _card()
+    card["geometry"] = "junk"
+    features = readable_features(_feed(card, _card())["features"])[0]
+
+    joined, ambiguous = join_features([card, _card()], features)
+
+    assert len(joined) == 2
+    assert ambiguous is False
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "no_icon",
+        "feature_null",
+        "properties_null",
+        "nested_no_text",
+        "region_text",
+        "org_number",
+        "feature_id_list",
+        "card_id_list",
+    ],
+)
+async def test_malformed_neighbour_record_is_isolated(hass: HomeAssistant, kind: str) -> None:
+    broken = _card("BROKEN")
+    feed = _feed(broken, _emergency(covering=True))
+    if kind == "no_icon":
+        del broken["eventLabelPrepared"]["icon"]
+    elif kind == "feature_null":
+        feed["features"].insert(0, None)
+    elif kind == "properties_null":
+        feed["features"][0]["properties"] = None
+    elif kind == "nested_no_text":
+        feed["features"][0]["properties"]["alertLevelInfoPrepared"] = {"level": "minor"}
+    elif kind == "region_text":
+        feed["features"][0]["properties"]["affectedAbcRegion"] = "sydney"
+    elif kind == "org_number":
+        feed["features"][0]["properties"]["orgName"] = 5
+    elif kind == "feature_id_list":
+        feed["features"][0]["id"] = ["BROKEN"]
+    else:
+        broken["id"] = ["BROKEN"]
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=feed))
+
+    assert loaded.binary("inside_emergency_warning") == "on"
+    assert loaded.complete() is False
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+@pytest.mark.parametrize("reverse", ORDERS)
+async def test_partial_feed_never_moves_a_nearby_tier_onto_coverage(
+    hass: HomeAssistant, mode: str, reverse: bool
+) -> None:
+    loaded = await _load(
+        hass, mode, _by_state(nsw=_feed(_advice(covering=True, source="Advice Agency")))
+    )
+    changed = async_capture_events(hass, "abc_emergency_containment_severity_changed")
+    cards = [_emergency(source="Emergency Agency"), _card(centre=FAR)]
+    if reverse:
+        cards.reverse()
+
+    await loaded.refresh(_by_state(nsw=_feed(*cards), vic=ABCEmergencyConnectionError("synthetic")))
+
+    assert loaded.binary("emergency_warning") == "on"
+    assert loaded.binary("inside_emergency_warning") != "on"
+    inside = loaded.get("binary_sensor", "inside_polygon").attributes["incidents"]
+    assert [(i["official_warning_tier"], i["source"]) for i in inside] == [
+        ("Advice", "Advice Agency")
+    ]
+    assert not changed
+
+
+async def test_persistent_conflict_keeps_positives_and_poll_health(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_feed()))
+    first = loaded.sensor("last_successful_feed_check").state
+    feed = _by_state(
+        nsw=_feed(_advice(status="Going"), _advice(status="Safe"), _emergency(incident_id="NEW"))
+    )
+
+    freezer.tick(timedelta(minutes=10))
+    await loaded.refresh(feed)
+
+    assert loaded.sensor("warning_state").state == "nearby"
+    assert loaded.sensor("warning_state").attributes["feed_complete"] is False
+    assert loaded.binary("emergency_warning") == "on"
+    assert loaded.sensor("last_successful_feed_check").state > first
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+async def test_partial_feed_keeps_the_missing_feeds_higher_nearby_record(
+    hass: HomeAssistant, mode: str
+) -> None:
+    low = _feed(_advice(source="Advice Agency"))
+    high = _feed(_emergency(source="Emergency Agency", centre=(146.95, -36.09)), state="vic")
+    loaded = await _load(hass, mode, _by_state(nsw=low, vic=high))
+    assert loaded.binary("emergency_warning") == "on"
+
+    await loaded.refresh(_by_state(nsw=low, vic=ABCEmergencyConnectionError("synthetic")))
+
+    assert loaded.binary("emergency_warning") == "on"
+    listed = loaded.sensor("incidents_total").attributes["incidents"]
+    assert [(i["official_warning_tier"], i["source"]) for i in listed] == [
+        ("Emergency Warning", "Emergency Agency")
+    ]
+    record = loaded.sensor("nearest_incident").attributes["notification_incident"]
+    assert record["official_warning_tier"] == "Emergency Warning"
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+async def test_no_de_escalation_while_the_copies_disagree(hass: HomeAssistant, mode: str) -> None:
+    covering = _emergency(covering=True, source="Covering Agency")
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(covering)))
+    changed = async_capture_events(hass, "abc_emergency_containment_severity_changed")
+    conflict = _by_state(
+        nsw=_feed(
+            _advice(covering=True, source="Covering Agency"),
+            _emergency(source="Emergency Agency"),
+        )
+    )
+
+    await loaded.refresh(conflict)
+    await loaded.refresh(conflict)
+
+    assert not changed
+    assert loaded.binary("emergency_warning") == "on"
+    assert loaded.binary("inside_emergency_warning") != "off"
+
+    # Once the copies agree, the lower tier is reported.
+    await loaded.refresh(_by_state(nsw=_feed(_advice(covering=True, source="Covering Agency"))))
+
+    assert [(e.data["previous_alert_text"], e.data["new_alert_text"]) for e in changed] == [
+        ("Emergency Warning", "Advice")
+    ]

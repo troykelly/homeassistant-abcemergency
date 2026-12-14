@@ -1137,6 +1137,9 @@ This includes:
 
 - Lists, counts and markers hold one entry per ID. The record with the highest official tier comes first, then one that covers the monitored point, then the higher source hazard severity, the shorter distance and the newer source time. The order of the feed does not matter.
 - Nearby and covering are decided separately. A distant copy never removes a covering copy. The covering entry keeps its own tier and source, so it can show a lower tier than the nearby entry for the same ID.
-- If copies that reach the location disagree on tier, hazard severity, status, type, instructions, location or area, `feed_complete` is `false` until they agree. Entities do not report an all-clear and no exit event fires in that time. A cancelled copy does not cancel an active one.
+- If copies that reach the location disagree on tier, hazard severity, status, type, instructions, location or area, `feed_complete` is `false` until they agree. Entities do not report an all-clear and no exit event fires in that time. A cancelled copy does not cancel an active one. No `abc_emergency_containment_severity_changed` event reports a lower level until the copies agree.
+- Disagreeing copies are not a failed check. When they are the only problem, `last_successful_feed_check` advances and `warning_state` still reports `inside` or `nearby`; it never reports `none`.
+- Extra map data is matched to a record by geometry, then by agency name. When it cannot be matched, only values that all candidates share are used. A tier that cannot be matched is not used, and `feed_complete` is `false`.
+- When one state feed fails, a nearby record never changes the tier of an earlier covering record unless both have the same agency, location and area.
 
 The marker of an ID shows one record only, so its map position can differ from the covering area that another copy gave.

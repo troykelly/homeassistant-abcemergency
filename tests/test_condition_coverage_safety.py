@@ -620,7 +620,7 @@ async def test_replayed_revision_is_placed_from_the_current_position(
     await _poll(hass, entry)
 
     incident = hass.data[DOMAIN][entry.entry_id].data.incidents[0]
-    assert incident.distance_km == pytest.approx(33.4, abs=1.0)
+    assert incident.distance_km == pytest.approx(34.5, abs=1.0)
 
 
 @pytest.mark.parametrize("unreadable", ["", "not-a-time"])

@@ -91,6 +91,7 @@ from .models import Coordinate, CoordinatorData, EmergencyIncident
 from .notification import select_notification_incident
 from .sources import (
     JoinedFeatures,
+    has_invalid_area,
     join_features,
     readable_cards,
     readable_features,
@@ -470,6 +471,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_feed_incomplete: bool = False
         # Facts that disagree; unlike a gap, no record is missing.
         self._last_feed_disputed: bool = False
+        self._disputed_ids: set[str] = set()
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
         self._geometry_work_generation = 0
         self._geometry_cache_valid = True
@@ -623,6 +625,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         joined, disputed = join_features(emergencies, features)
         if disputed:
             self._last_feed_disputed = True
+            self._disputed_ids |= joined.disputed_ids
+        if joined.orphaned:
+            self._last_feed_incomplete = True
         return joined
 
     def _filter_emergencies_by_state(
@@ -683,6 +688,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 # A feature that disagrees with it is a dispute, not a gap.
                 if emergency_id in known_ids:
                     self._last_feed_disputed = True
+                    self._disputed_ids.add(emergency_id)
                 else:
                     self._last_feed_incomplete = True
                 filtered.append(emergency)
@@ -1249,6 +1255,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             raise UpdateFailed("API error: ABC Emergency API request failed") from err
 
         self._last_feed_incomplete = self._last_feed_disputed = False
+        self._disputed_ids = set()
         self._logged_failure_signature = ()
         cards = self._readable_cards(response.get("emergencies"))
         features = self._readable_features(response.get("features", []))
@@ -1292,6 +1299,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             UpdateFailed: If every requested state fetch fails.
         """
         self._last_feed_incomplete = self._last_feed_disputed = False
+        self._disputed_ids = set()
         kept: list[tuple[Emergency, Feature]] = []
         other_state: list[tuple[Emergency, Feature]] = []
         failures: list[tuple[str, Exception]] = []
@@ -1551,7 +1559,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             else:
                 self._last_feed_incomplete = True
 
-        conflicts = conflicting_ids(incidents)
+        conflicts = conflicting_ids(incidents) | self._disputed_ids
         highest_severity = highest_hazard_severity([i.hazard_severity for i in incidents])
         incidents = one_per_id(incidents)
 
@@ -1760,6 +1768,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Copies that disagree matter only if one of them reaches this location
         local_ids = {i.id for i in [*containing_incidents, *nearby_incidents]}
         conflicts = conflicting_ids([i for i in all_incidents if i.id in local_ids])
+        conflicts |= self._disputed_ids
 
         # One record per ID for totals and the nearest incident
         by_id = {i.id: i for i in one_per_id(all_incidents)}
@@ -1917,7 +1926,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # record must not take the other warnings down with it (issue #282).
         try:
             geometry, unreadable = readable_geometry(emergency["geometry"])
-            if unreadable:
+            # An invalid area is skipped by containment, so it proves no clear.
+            if unreadable or has_invalid_area(emergency):
                 self._last_feed_incomplete = True
             location, geometry_type, polygons = self._extract_location_and_geometry(
                 cast(Geometry, geometry)
@@ -2410,21 +2420,29 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if prev_state is None or not prev_state["was_containing"]:
                 self._fire_entered_polygon_event(incident, data, monitored_lat, monitored_lon)
 
+        def unproven(incident_id: str) -> bool:
+            """Return whether this poll cannot show that the incident left.
+
+            A missing record could be any incident. A disagreement leaves
+            nothing out, so it only concerns its own incident (issue #282).
+            """
+            return data.feed_incomplete and (
+                not data.conflict_only or incident_id in data.conflicting_ids
+            )
+
         # Incomplete coverage cannot prove exit. Preserve previous containment
         # entries while still processing positive entered/inside/escalation state.
         # Detect EXITED polygons:
         # - Incident was containing and is now gone, OR
         # - Incident was containing and still exists but no longer contains (polygon shrank)
-        for incident_id, prev_state in (
-            () if data.feed_incomplete else sorted(self._previous_containment_state.items())
-        ):
+        for incident_id, prev_state in sorted(self._previous_containment_state.items()):
             if not prev_state[
                 "was_containing"
             ]:  # pragma: no cover - already skipped at state update
                 continue
 
             # Check if still containing
-            if incident_id in current_containing_ids:
+            if incident_id in current_containing_ids or unproven(incident_id):
                 continue
 
             # Was containing, now not containing - fire exit event
@@ -2483,7 +2501,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 new_containment_state[incident.id] = previous_state
                 continue
             if (
-                data.feed_incomplete
+                unproven(incident.id)
                 and not is_containing
                 and previous_state is not None
                 and previous_state["was_containing"]
@@ -2496,17 +2514,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 alert_text=incident.alert_text,
             )
 
-        if data.feed_incomplete:
-            for incident_id, previous_state in self._previous_containment_state.items():
+        for incident_id, previous_state in self._previous_containment_state.items():
+            if unproven(incident_id):
                 new_containment_state.setdefault(incident_id, previous_state)
         self._previous_containment_state = new_containment_state
-        previous_incidents = dict(self._previously_containing_incidents)
+        previous_incidents = {
+            incident_id: incident
+            for incident_id, incident in self._previously_containing_incidents.items()
+            if unproven(incident_id)
+        }
         previous_incidents.update({inc.id: inc for inc in data.containing_incidents})
-        self._previously_containing_incidents = (
-            previous_incidents
-            if data.feed_incomplete
-            else {inc.id: inc for inc in data.containing_incidents}
-        )
+        self._previously_containing_incidents = previous_incidents
 
     def _build_containment_event_data(
         self,

@@ -61,6 +61,9 @@ class JoinedFeatures(list[Feature]):
     ) -> None:
         super().__init__(features or [])
         self.states = states if states is not None else [(frozenset(), False)] * len(self)
+        # IDs whose own map data disagrees, and whether an entry fits no card.
+        self.disputed_ids: frozenset[str] = frozenset()
+        self.orphaned = False
 
 
 def _is_position(value: object) -> bool:
@@ -275,6 +278,12 @@ def _area(polygons: list[list[list[list[float]]]]) -> BaseGeometry | None:
         return None
 
 
+def has_invalid_area(record: object) -> bool:
+    """Return whether a record draws an area that cannot prove containment."""
+    polygons = _parts(record)[1]
+    return bool(polygons) and _area(polygons) is None
+
+
 def _same_area(area: BaseGeometry, other: BaseGeometry) -> bool:
     """Return whether two valid areas are one, however their rings are written."""
     return bool(
@@ -299,6 +308,9 @@ def _place(card: Emergency, feature: Feature) -> bool | None:
     shape = _shape(card)
     if shape is None:
         return None
+    # Identical text does not make an invalid area a place.
+    if has_invalid_area(card) or has_invalid_area(feature):
+        return False
     if shape == _shape(feature):
         return True
     if readable_geometry(geometry)[1]:
@@ -307,8 +319,6 @@ def _place(card: Emergency, feature: Feature) -> bool | None:
     other_points, other_polygons = _parts(feature)
     area = _area(polygons) if polygons else None
     other_area = _area(other_polygons) if other_polygons else None
-    if (polygons and area is None) or (other_polygons and other_area is None):
-        return False
     if area is not None and other_area is not None:
         return _same_area(area, other_area)
     if area is not None:
@@ -350,6 +360,13 @@ def _holds_tier(values: dict[str, object]) -> bool:
     return bool(values.get("alertLevel")) or (isinstance(info, dict) and bool(info.get("text")))
 
 
+def _holds_fact(feature: Feature) -> bool:
+    properties = cast("dict[str, object]", feature.get("properties") or {})
+    return _holds_tier(properties) or any(
+        properties.get(name) for name in ("areaDesc", "textSummary", "orgWeb")
+    )
+
+
 def _state(feature: Feature) -> str | None:
     state = cast("dict[str, object]", feature.get("properties") or {}).get("state")
     lowered = state.lower() if isinstance(state, str) else None
@@ -381,10 +398,19 @@ def join_features(
     any_disputed = bool(contradicted)
     joined: list[Feature] = []
     states: list[tuple[frozenset[str], bool]] = []
+    disputed_ids: set[str] = set()
     for card in emergencies:
         card_id = card.get("id")
         same_id = by_id.get(card_id or "", [])
-        candidates = [f for f in same_id if _compatible(card, f)]
+        # An entry that names no agency and fits records of different agencies
+        # cannot be attributed to either.
+        unattributable = [
+            f
+            for f in same_id
+            if _feature_agency(f) is None
+            and len({_source(copy) for copy in cards_by_id[card_id] if _proves(copy, f)}) > 1
+        ]
+        candidates = [f for f in same_id if _compatible(card, f) and f not in unattributable]
         if candidates and len(cards_by_id[card_id]) > 1:
             candidates = _candidates(card, cards_by_id[card_id], candidates)
         # Any entry of the ID that names the monitored state keeps the card. It
@@ -402,6 +428,7 @@ def join_features(
         disputed = card_id in contradicted or any(
             cast("dict[str, object]", f).get("disputed") is True for f in same_id
         )
+        disputed = disputed or any(_holds_fact(f) for f in unattributable)
         for group in _FIELD_GROUPS:
             values = []
             for feature in candidates:
@@ -418,21 +445,35 @@ def join_features(
             elif group == _TIER_FIELDS and not _states_tier(card):
                 disputed = True
         any_disputed = any_disputed or disputed
+        if disputed and card_id:
+            disputed_ids.add(card_id)
         joined.append(cast(Feature, {"id": card_id, "properties": merged, "disputed": disputed}))
-    return JoinedFeatures(joined, states), any_disputed
+    result = JoinedFeatures(joined, states)
+    # An entry with two IDs makes both records uncertain.
+    for feature in features:
+        if cast("dict[str, object]", feature).get("disputed") is True:
+            properties = cast("dict[str, object]", feature.get("properties") or {})
+            disputed_ids.update(str(i) for i in (feature.get("id"), properties.get("id")) if i)
+    result.disputed_ids = frozenset(disputed_ids)
+    # An entry that no card carries may be a warning that the list left out.
+    result.orphaned = any(
+        (f.get("id") or cast("dict[str, object]", f.get("properties") or {}).get("id"))
+        not in cards_by_id
+        for f in features
+    )
+    return result, any_disputed
 
 
 def _candidates(card: Emergency, copies: list[Emergency], features: list[Feature]) -> list[Feature]:
     """Return the features that can belong to one of several records of an ID."""
-    shape = _shape(card)
-    matching = [f for f in features if shape is not None and _shape(f) == shape]
+    matching = [f for f in features if _place(card, f) is True]
     if not matching:
-        claims = {_claim(copy): _shape(copy) for copy in copies}
-        taken = set(claims.values()) - {None}
-        shapes = {_shape(f) for f in features} - {None}
-        matching = [f for f in features if _shape(f) not in taken]
+        claims = {_claim(copy): copy for copy in copies}
+        matching = [f for f in features if not any(_place(c, f) is True for c in claims.values())]
         # Fewer features than unmatched records: one of them has none.
-        unmatched = sum(1 for other in claims.values() if other is None or other not in shapes)
+        unmatched = sum(
+            1 for c in claims.values() if not any(_place(c, f) is True for f in features)
+        )
         if matching and len(matching) < unmatched:
             matching.append(cast(Feature, {"properties": {}}))
     # An agency name verifies a join only when one record of the ID carries it.

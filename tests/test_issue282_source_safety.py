@@ -339,11 +339,11 @@ async def test_conflict_does_not_pin_unrelated_cleared_warnings(hass: HomeAssist
     assert loaded.complete() is False
     assert loaded.binary("emergency_warning") == "unavailable"
     assert loaded.sensor("incidents_total").state == "1"
-    assert not exited  # held until a complete poll
+    assert [e.data["incident_id"] for e in exited] == ["OLD"]
 
     await loaded.refresh(_by_state(nsw=_feed(_advice())))
 
-    assert [e.data["incident_id"] for e in exited] == ["OLD"]
+    assert [e.data["incident_id"] for e in exited] == ["OLD"]  # not repeated
 
 
 async def test_conflict_far_from_the_location_changes_nothing(hass: HomeAssistant) -> None:
@@ -1391,3 +1391,143 @@ async def test_an_area_in_adjacent_parts_is_judged_by_its_union(
 
     assert loaded.complete() is True
     assert loaded.binary("emergency_warning") == "on"
+
+
+def _bowtie() -> dict[str, Any]:
+    a, b, c, d, _ = _square(LON, LAT)
+    return {"type": "Polygon", "coordinates": [[a, c, b, d, a]]}
+
+
+def _rewritten(ring: list[list[float]]) -> list[list[float]]:
+    """The same ring with the other winding and another start point."""
+    other = ring[-2::-1]
+    return [*other[1:], other[0], other[1]]
+
+
+def _raw(cards: list[dict[str, Any]], entries: list[dict[str, Any]], reverse: bool) -> Any:
+    feed = _feed(*cards)
+    feed["features"] = list(entries)
+    if reverse:
+        feed["features"].reverse()
+        feed["emergencies"].reverse()
+    return _by_state(nsw=feed)
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+async def test_an_identical_invalid_area_proves_nothing(hass: HomeAssistant, reverse: bool) -> None:
+    card = _card(covering=True)
+    card["geometry"]["geometries"][1] = _bowtie()
+    entry = _mapped(card, alertLevel="Emergency", alertType="warning")
+    other = _card("OTHER")
+    loaded = await _load(
+        hass, INSTANCE_TYPE_ZONE, _raw([card, other], [entry, _mapped(other)], reverse)
+    )
+
+    assert loaded.binary("emergency_warning") == "unavailable"
+    assert loaded.binary("inside_emergency_warning") == "unavailable"
+    assert loaded.complete() is False
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+async def test_a_card_area_that_turns_invalid_is_not_a_clear(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, mode: str
+) -> None:
+    old = _emergency(covering=True)
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old)))
+    exited = async_capture_events(hass, "abc_emergency_exited_polygon")
+    checked = loaded.sensor("last_successful_feed_check").state
+    card = _emergency(covering=True)
+    card["geometry"]["geometries"][1] = _bowtie()
+    freezer.tick(timedelta(minutes=5))
+    await loaded.refresh(_raw([card], [_mapped(card, state="vic")], False))
+
+    assert loaded.complete() is False
+    assert loaded.binary("inside_emergency_warning") != "off"
+    assert not exited
+    assert loaded.sensor("last_successful_feed_check").state == checked
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+@pytest.mark.parametrize("has_id", ORDERS)
+async def test_map_entry_without_a_card_is_not_a_clear(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    reverse: bool,
+    mode: str,
+    has_id: bool,
+) -> None:
+    old = _emergency(covering=True)
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old)))
+    exited = async_capture_events(hass, "abc_emergency_exited_polygon")
+    checked = loaded.sensor("last_successful_feed_check").state
+    orphan = _mapped(old, alertLevel="Emergency", alertType="warning")
+    if not has_id:
+        del orphan["id"]
+    freezer.tick(timedelta(minutes=5))
+    await loaded.refresh(_raw([], [orphan], reverse))
+
+    assert loaded.complete() is False
+    assert loaded.binary("inside_emergency_warning") != "off"
+    assert not exited
+    assert loaded.sensor("last_successful_feed_check").state == checked
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+@pytest.mark.parametrize("mode", MODES)
+async def test_equal_areas_of_two_agencies_share_no_unnamed_entry(
+    hass: HomeAssistant, reverse: bool, mode: str
+) -> None:
+    first = _card(covering=True, source="Agency A", tier="Advice")
+    second = _card(covering=True, source="Agency B")
+    ring = _square(LON, LAT)
+    first["geometry"] = {"type": "Polygon", "coordinates": [ring]}
+    second["geometry"] = {"type": "Polygon", "coordinates": [_rewritten(ring)]}
+    entry = _mapped(second, alertLevel="Emergency", alertType="warning", areaDesc="Only one")
+    del entry["properties"]["orgName"]
+    loaded = await _load(hass, mode, _raw([first, second], [entry], reverse))
+
+    assert loaded.binary("emergency_warning") != "on"
+    assert loaded.complete() is False
+    assert all(m.attributes.get("area_description") is None for m in loaded.markers())
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+async def test_a_disagreement_holds_only_its_own_exit(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, reverse: bool, mode: str
+) -> None:
+    old = _emergency(covering=True)
+    held = _emergency(incident_id="HELD", covering=True)
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old, held)))
+    exited = async_capture_events(hass, "abc_emergency_exited_polygon")
+    moved = {"type": "Polygon", "coordinates": [_square(LON + 0.15, LAT, 0.04)]}
+    contracted = _emergency(covering=True)
+    contracted["geometry"]["geometries"][1] = moved
+    disputed = _card("HELD", covering=True)
+    disputed["geometry"]["geometries"][1] = moved
+    gap = {"id": "HELD", "properties": {"state": "nsw", "alertLevel": "Emergency"}}
+    feed = _raw([contracted, disputed], [_mapped(contracted), gap], reverse)
+
+    for _ in range(3):
+        freezer.tick(timedelta(minutes=5))
+        await loaded.refresh(feed)
+
+    assert loaded.complete() is False
+    assert [event.data["incident_id"] for event in exited] == ["DUP"]
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+async def test_an_unexplained_gap_holds_every_exit(hass: HomeAssistant, mode: str) -> None:
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(_emergency(covering=True))))
+    exited = async_capture_events(hass, "abc_emergency_exited_polygon")
+    contracted = _emergency(covering=True)
+    contracted["geometry"]["geometries"][1] = {
+        "type": "Polygon",
+        "coordinates": [_square(LON + 0.15, LAT, 0.04)],
+    }
+    orphan = {"properties": {"state": "nsw"}}
+    await loaded.refresh(_raw([contracted], [_mapped(contracted), orphan], False))
+
+    assert loaded.complete() is False
+    assert not exited

@@ -25,7 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
-- **One Enter press creates one setup** - Home Assistant 2026.2.3 can send a setup form twice for one key press. The second request now waits for the first one: it does not check the feed or create a second entry, and it gets the same form and error. If the first request creates the entry or aborts, the second request gets an empty error reply, which the dialog does not show. If the connection drops while the entry is created, Home Assistant reloads the new entry and you can submit the form again (#272)
+- **One Enter press creates one setup** - Home Assistant 2026.2.3 can send a setup form twice for one key press. The second request now waits for the first one: it does not check the feed or create a second entry, and it gets the same form and error. If the first request creates the entry or aborts, the second request gets an empty error reply, which the dialog does not show. If the connection drops while the entry is set up, the unfinished entry is removed and you can submit the form again (#272)
 
 - **Map references name the real markers** - `entity_ids` and `containing_entity_ids` now use the entity ID that Home Assistant assigned to each marker, also after a collision suffix or a rename. An incident with no live marker (disabled or deleted) stays in `incidents` but has no entry in these lists (#255)
 

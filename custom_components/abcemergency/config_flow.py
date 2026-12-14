@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any
 from homeassistant import data_entry_flow as _core_flow
 from homeassistant.config_entries import (
     ConfigEntry,
-    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
@@ -418,6 +417,8 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         # Request task and unique ID of the submit that claimed the flow.
         self._submit_task: asyncio.Task[object] | None = None
         self._submit_unique_id: str | None = None
+        # Removal of the entry that a lost request left behind.
+        self._discarding: asyncio.Task[object] | None = None
 
     @callback
     def async_remove(self) -> None:
@@ -448,13 +449,17 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         self._submit_unique_id = self.unique_id
         outcome: ConfigFlowResult | Exception | None = None
         ends_flow = False
+        creates_entry = False
         try:
+            if self._discarding is not None:
+                await self._discarding
             result = await step(user_input)
             # The dialog was closed during the step. Core 2024.12 would still
             # create the entry; newer Core raises the same error itself.
             if self._removed.is_set() and result["type"] is not _core_flow.FlowResultType.ABORT:
                 raise UnknownFlow
             ends_flow = result["type"] is not _core_flow.FlowResultType.FORM
+            creates_entry = result["type"] is _core_flow.FlowResultType.CREATE_ENTRY
             outcome = None if ends_flow else result
             return result
         except AbortFlow:
@@ -468,21 +473,25 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 # Form, error or cancellation: allow a new submit.
                 self._release_submit()
             running.set_result(outcome)
-            if ends_flow and self._submit_task is not None:
-                self._submit_task.add_done_callback(self._recover_lost_entry)
+            if creates_entry and self._submit_task is not None:
+                self._submit_task.add_done_callback(self._discard_lost_entry)
 
     @callback
-    def _recover_lost_entry(self, _task: asyncio.Task[object]) -> None:
-        """Reload the entry of a finishing request that ended before the flow.
+    def _discard_lost_entry(self, _task: asyncio.Task[object]) -> None:
+        """Remove the entry of a creating request that ended before the flow.
 
         Home Assistant cancels a request when its client disconnects. A cancel
-        during entry setup leaves the new entry failed, so it monitors nothing.
+        during entry setup leaves an entry that failed and is never saved, so
+        it would be gone after a restart. The dialog showed an error, and the
+        flow stays open for a new submit.
         """
         if self._removed.is_set() or self.hass.is_stopping or self.unique_id is None:
             return
         entry = self.hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, self.unique_id)
-        if entry is not None and entry.state is ConfigEntryState.SETUP_ERROR:
-            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        if entry is not None:
+            self._discarding = self.hass.async_create_task(
+                self.hass.config_entries.async_remove(entry.entry_id)
+            )
 
     def _release_submit(self) -> None:
         """Drop the claim and the unique ID that the claiming submit set."""

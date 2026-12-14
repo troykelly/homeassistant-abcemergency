@@ -62,7 +62,6 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Generator
 
     from homeassistant.config_entries import ConfigFlowResult
-    from homeassistant.const import Platform
 from homeassistant.const import Platform
 from homeassistant.core import CoreState, HomeAssistant
 

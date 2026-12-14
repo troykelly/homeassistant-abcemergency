@@ -248,6 +248,17 @@ async def test_lower_tier_partial_record_then_recovery_sends_no_duplicate(
     assert _sent(calls) == ["Fire B", "Flood C"]
 
 
+async def test_partial_refresh_still_sends_a_level_rise(
+    hass: HomeAssistant, wide_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    feed, calls = await _tiered(hass, wide_entry, client)
+    await feed.poll(_response(A_WATCH))
+    await _partial(hass, wide_entry, A)
+    await feed.poll(_response(A))
+
+    assert [title for title, _ in _messages(calls)] == ["WATCH AND ACT", "EMERGENCY WARNING"]
+
+
 async def test_queued_runs_each_render_their_own_record(
     hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
 ) -> None:
@@ -321,7 +332,7 @@ async def test_person_move_and_gps_loss_send_no_duplicate(
     assert _sent(calls) == ["Fire A"]
 
 
-async def test_new_blueprint_with_a_record_without_new_warning_still_sends(
+async def test_new_blueprint_with_a_record_without_notice_id_still_sends(
     hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
 ) -> None:
     """A re-imported blueprint on an older integration must not go silent."""

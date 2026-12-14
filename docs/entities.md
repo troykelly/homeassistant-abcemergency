@@ -343,15 +343,15 @@ The legacy attributes above always describe the **nearest** incident of any seve
 | `event_type` | string | Incident type |
 | `hazard_severity` | string | Raw source hazard severity, independent of the tier |
 | `warning_url` | string or null | Validated ABC link for that incident |
-| `new_warning` | bool | `true` for one update only: a tiered warning selected for the first time, at a new level, or whose area now covers the location (see below) |
+| `notice_id` | int or null | Announcement number of a new tiered warning (see below) |
 
-`new_warning` lets an automation send once for each warning, also when a second warning replaces the first at the same level. Trigger on the `notification_incident` attribute and require `new_warning`. Its limits:
+`notice_id` lets an automation send once for each warning, also when a second warning replaces the first at the same level. A new number means a tiered warning selected for the first time, at a new level, or whose area now covers the location. The number stays the same while that warning stays selected. It is `null` for an untiered incident, and when an announced warning is selected again. Trigger on the `notification_incident` attribute and send when `notice_id` is not `null` and differs from the previous one. Its limits:
 
 - A warning is identified by its source ID only. The same event under a new ID counts as new. A different event that reuses a present ID does not.
 - A warning that is present but was never the selected one counts as new when it becomes the selected one.
 - A warning that leaves a complete feed, changes level, or stops covering the location counts as new if that state returns. A person near a boundary can receive more than one message.
-- A failed or partial refresh removes nothing from this memory, and a lower level seen only in a partial refresh is not marked. So while the feed stays partial, a warning that ends and then returns with the same ID and level is not marked again.
-- A restart or reload forgets the memory, so present warnings are marked again.
+- A failed or partial refresh removes nothing from this memory, and a lower level seen only in a partial refresh is not numbered. So while the feed stays partial, a warning that ends and then returns with the same ID and level is not numbered again.
+- A restart or reload forgets the memory, so present warnings are numbered again.
 
 **Example attributes:**
 ```yaml
@@ -368,7 +368,7 @@ notification_incident:
   event_type: "Bushfire"
   hazard_severity: "extreme"
   warning_url: "https://www.abc.net.au/emergency/warning/AUREMER-72f8a1"
-  new_warning: false
+  notice_id: 1
 ```
 
 ---

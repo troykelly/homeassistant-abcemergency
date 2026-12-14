@@ -59,30 +59,30 @@ max: 10
 trigger_variables:
   nearest_sensor: !input nearest_incident_sensor
 
-# The integration marks the selected record new_warning once: for a warning it
-# has not selected before (also a second one at the same tier), for a level
-# change, and when the warning area starts to cover the location (issue #286).
-# A repeat refresh, or recovery from a failed one, is not marked.
+# The integration numbers the selected record (notice_id) for a warning it has
+# not selected before (also a second one at the same tier), for a level change,
+# and when the warning area starts to cover the location (issue #286). A repeat
+# refresh keeps the number; recovery from a failed one has none.
 trigger:
   - platform: state
     entity_id: !input nearest_incident_sensor
     attribute: notification_incident
     id: selected_warning
-  # Fallback for an integration version that does not publish new_warning.
+  # Fallback for an integration version that does not publish notice_id.
   - platform: template
     value_template: >-
       {% set i = state_attr(nearest_sensor, 'notification_incident') or {} %}
-      {{ 'new_warning' not in i and i.get('official_warning_tier') == 'Emergency Warning' }}
+      {{ 'notice_id' not in i and i.get('official_warning_tier') == 'Emergency Warning' }}
     id: emergency_warning
   - platform: template
     value_template: >-
       {% set i = state_attr(nearest_sensor, 'notification_incident') or {} %}
-      {{ 'new_warning' not in i and i.get('official_warning_tier') == 'Watch and Act' }}
+      {{ 'notice_id' not in i and i.get('official_warning_tier') == 'Watch and Act' }}
     id: watch_and_act
   - platform: template
     value_template: >-
       {% set i = state_attr(nearest_sensor, 'notification_incident') or {} %}
-      {{ 'new_warning' not in i and i.get('official_warning_tier') == 'Advice' }}
+      {{ 'notice_id' not in i and i.get('official_warning_tier') == 'Advice' }}
     id: advice
 
 variables:
@@ -106,7 +106,10 @@ variables:
 
 condition:
   - >-
-    {{ tier != '' and (incident.get('new_warning') == true
+    {% set before = (trigger.from_state.attributes.get('notification_incident')
+         if trigger.from_state else none) or {} %}
+    {{ tier != '' and (incident.get('notice_id') is not none
+       and incident.get('notice_id') != before.get('notice_id')
        if trigger.id == 'selected_warning'
        else tier | replace(' ', '_') | lower == trigger.id) }}
 

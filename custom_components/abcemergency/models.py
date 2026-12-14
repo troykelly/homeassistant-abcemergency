@@ -130,9 +130,10 @@ class NotificationIncident:
         warning_url: Validated absolute ABC warning link copied from the
             selected incident, or None when the source path was empty or
             unsafe (issue #140). Never a synthesized or guessed link.
-        new_warning: True only for the update that first selects this tiered
-            warning at this level, or first finds its area covering the point
-            (issue #286). False for a repeat and for an untiered incident.
+        notice_id: Number of the announcement of this warning (issue #286),
+            constant while it stays selected. A new number means a new tiered
+            warning, level or covering area. None when there is nothing to
+            announce: untiered, or selected again after it was announced.
     """
 
     id: str
@@ -143,7 +144,7 @@ class NotificationIncident:
     event_type: str
     hazard_severity: str
     warning_url: str | None = None
-    new_warning: bool = False
+    notice_id: int | None = None
 
 
 @dataclass

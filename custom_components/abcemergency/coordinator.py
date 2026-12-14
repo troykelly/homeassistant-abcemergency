@@ -834,7 +834,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     current_longitude=self._longitude,
                 )
             # Marked last, so only a snapshot that is returned is remembered.
-            return self._announced_warnings.mark(await self._async_update_data_serialized())
+            try:
+                data = await self._async_update_data_serialized()
+            except BaseException:
+                self._announced_warnings.interrupt()
+                raise
+            return self._announced_warnings.mark(data)
 
     async def _async_update_data_serialized(self) -> CoordinatorData:
         """Fetch and process data while holding the refresh lock.

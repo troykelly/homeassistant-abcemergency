@@ -25,6 +25,7 @@ from .const import (
     GeoJSONPolygon,
 )
 from .coordinator import ABCEmergencyCoordinator
+from .duplicates import one_per_id
 from .entity import entity_source_for_entry
 from .models import CoordinatorData, EmergencyIncident
 from .warning_levels import format_warning_age, warning_status_label
@@ -65,13 +66,8 @@ def _marker_incidents(data: CoordinatorData) -> list[EmergencyIncident]:
     Returns:
         Unique incidents in nearby order, followed by containing-only incidents.
     """
-    incidents = list(data.incidents)
-    seen = {incident.id for incident in incidents}
-    for incident in data.containing_incidents:
-        if incident.id not in seen:
-            seen.add(incident.id)
-            incidents.append(incident)
-    return incidents
+    # One marker per ID; if conflicting copies differ, it shows the most urgent.
+    return one_per_id([*data.incidents, *data.containing_incidents])
 
 
 class _MarkerIndex:
@@ -212,7 +208,7 @@ class ABCEmergencyGeolocationEvent(
             "status": self._incident.status,
             "agency": self._incident.source,  # Renamed from 'source' to avoid conflict with geo_location source property
             "direction": self._incident.direction,
-            "updated": self._incident.updated.isoformat(),
+            "updated": (self._incident.updated.isoformat() if self._incident.updated else None),
             "warning_url": self._incident.warning_url,
         }
         if self._incident.size:

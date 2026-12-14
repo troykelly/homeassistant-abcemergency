@@ -153,7 +153,7 @@ incidents:
 | `none` | No alert | Successful, complete empty snapshot in the monitored area; not an AWS level or unconditional safety guarantee. Check `highest_hazard_severity` for independent raw hazard data. |
 | `unknown` | Unknown | No recognized level or known lower bound, a containing unclassified incident, discarded source card, location outside supported states, or incomplete feed without a known level. Check official warnings; never treat this as clear. |
 
-A failed complete feed (or no initial snapshot) makes the Home Assistant entity `unavailable`; this is **not** an enum option. A partial feed with an explicit recognized severe or extreme level retains that known level as a **lower bound**, not a guarantee that no higher warning exists elsewhere. If the feed is incomplete and only Information (`minor`) or Advice (`moderate`) is known, or no level is known, the sensor reports `unknown` rather than `none`. Partial state-fetch failures, cards without IDs, unmatched features, and cards that fail parsing all mark the feed incomplete. The public `feed_complete` attribute is derived from this same completeness signal. For zone/person instances, known levels use the highest of nearby and containing known levels. The internal `alert_unclassified` flag records an incident without a recognized alert level; it is not exposed as a sensor attribute. Raw hazard severity never creates an AWS tier; check `highest_hazard_severity` and the issuing authority when source severity is `extreme` but no explicit tier exists.
+A failed complete feed (or no initial snapshot) makes the Home Assistant entity `unavailable`; this is **not** an enum option. A partial feed with an explicit recognized severe or extreme level retains that known level as a **lower bound**, not a guarantee that no higher warning exists elsewhere. If the feed is incomplete and only Information (`minor`) or Advice (`moderate`) is known, or no level is known, the sensor reports `unknown` rather than `none`. Partial state-fetch failures, cards without IDs, unmatched features, cards that fail parsing or lack a required field, and copies of one incident that disagree all mark the feed incomplete (see [Source times and repeated incident IDs](#source-times-and-repeated-incident-ids)). The public `feed_complete` attribute is derived from this same completeness signal. For zone/person instances, known levels use the highest of nearby and containing known levels. The internal `alert_unclassified` flag records an incident without a recognized alert level; it is not exposed as a sensor attribute. Raw hazard severity never creates an AWS tier; check `highest_hazard_severity` and the issuing authority when source severity is `extreme` but no explicit tier exists.
 
 **Example machine state:** `severe` (displayed in English as Watch and Act)
 
@@ -847,7 +847,7 @@ When enabled, the integration creates geo-location entities for mapping incident
 | `event_icon` | string | Icon identifier for the event type |
 | `status` | string | Current incident status |
 | `direction` | string | Compass direction from monitored location |
-| `updated` | string | ISO 8601 timestamp of last update |
+| `updated` | string or none | ISO 8601 source update time; none when the source gives no usable time |
 | `size` | string | Affected area size (for fires, when available) |
 | `abc_radio_station` | string | Affected ABC local radio station brand name (e.g., `ABC Radio Sydney`), present only when the source carries this regional metadata |
 | `abc_radio_url` | string | Public ABC local radio live-audio page for that station (e.g., `https://www.abc.net.au/sydney/live`), present only when a safe link could be built |
@@ -1128,3 +1128,15 @@ This includes:
 - Configuration options
 - Last update timestamp
 - API response information
+
+## Source times and repeated incident IDs
+
+**Source time.** `updated` is the time that the source gives. When it is missing, unreadable, has no time zone, or is more than 5 minutes in the future, `updated`, `warning_age_seconds` and `warning_age_text` are empty, and `warning_freshness` and `warning_status` are `unknown`. Unknown does not mean current. A warning retained from an earlier check keeps ageing and becomes `stale` after 3 hours.
+
+**One incident ID, several records.** ABC can return the same ID more than once. The integration never mixes the fields of two records:
+
+- Lists, counts and markers hold one entry per ID. The record with the highest official tier comes first, then one that covers the monitored point, then the higher source hazard severity, the shorter distance and the newer source time. The order of the feed does not matter.
+- Nearby and covering are decided separately. A distant copy never removes a covering copy. The covering entry keeps its own tier and source, so it can show a lower tier than the nearby entry for the same ID.
+- If copies that reach the location disagree on tier, hazard severity, status, type, instructions, location or area, `feed_complete` is `false` until they agree. Entities do not report an all-clear and no exit event fires in that time. A cancelled copy does not cancel an active one.
+
+The marker of an ID shows one record only, so its map position can differ from the covering area that another copy gave.

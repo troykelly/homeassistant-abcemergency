@@ -90,12 +90,17 @@ def resolve_warning_levels(
     )
 
 
-def warning_freshness(updated: datetime, now: datetime | None = None) -> tuple[str, int]:
+def warning_freshness(
+    updated: datetime | None, now: datetime | None = None
+) -> tuple[str, int | None]:
     """Return current/stale label and age for a source-updated warning.
 
     Three hours follows the product's stale-warning review threshold and avoids
     presenting old source content as current when the source timestamp ages out.
+    Without a source time both the freshness and the age are unknown.
     """
+    if updated is None:
+        return ("unknown", None)
     current = now or datetime.now(UTC)
     age_seconds = max(0, int((current.astimezone(UTC) - updated.astimezone(UTC)).total_seconds()))
     return ("stale" if age_seconds > 3 * 60 * 60 else "current", age_seconds)

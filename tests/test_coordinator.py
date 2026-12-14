@@ -1544,13 +1544,13 @@ class TestCoordinatorEdgeCases:
         with pytest.raises(UpdateFailed, match="API error"):
             await coordinator._async_update_data()
 
-    async def test_timestamp_parsing_error_uses_now(
+    async def test_timestamp_parsing_error_is_unknown_age(
         self,
         hass: HomeAssistant,
         mock_client: MagicMock,
         mock_config_entry_state: MockConfigEntry,
     ) -> None:
-        """Test timestamp parsing error uses current time."""
+        """An unusable source time is never replaced by now (issue #282)."""
         response = {
             "emergencies": [
                 {
@@ -1597,8 +1597,8 @@ class TestCoordinatorEdgeCases:
         data = await coordinator._async_update_data()
 
         assert len(data.incidents) == 1
-        # Should have used current time
-        assert data.incidents[0].updated is not None
+        assert data.incidents[0].updated is None
+        assert data.incidents[0].warning_freshness == "unknown"
 
 
 class TestPolygonCentroidCalculation:
@@ -6739,14 +6739,14 @@ class TestLastSuccessfulFeedCheck:
         )
         await coordinator._async_update_data()
 
-        # Emergency without the fields the processor requires -> KeyError while parsing.
+        # A card without the fields the processor requires marks the feed incomplete.
         mock_client.async_get_emergencies_by_state = AsyncMock(
             return_value={"emergencies": [{"id": "bad"}], "features": []}
         )
         freezer.move_to("2026-12-04T01:05:00+00:00")
-        with pytest.raises(KeyError):
-            await coordinator._async_update_data()
+        data = await coordinator._async_update_data()
 
+        assert not data.feed_complete
         assert coordinator._last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
 
     async def test_person_without_location_does_not_request_or_advance(

@@ -75,6 +75,7 @@ from .const import (
     TopLevelPointGeometry,
     TopLevelPolygonGeometry,
 )
+from .duplicates import has_conflict, one_per_id
 from .entity_ids import MarkerEntityIds
 from .exceptions import ABCEmergencyAPIError, ABCEmergencyConnectionError
 from .helpers import (
@@ -116,6 +117,61 @@ def _state_fetch_limit() -> asyncio.Semaphore:
         _STATE_FETCH_LIMIT = asyncio.Semaphore(4)
         _STATE_FETCH_LIMIT_LOOP = loop
     return _STATE_FETCH_LIMIT
+
+
+# A source time further ahead than this is not believed (issue #282).
+_CLOCK_SKEW = timedelta(minutes=5)
+
+
+def _source_time(timestamp: object) -> datetime | None:
+    """Return the source update time, or None when its age is unknown.
+
+    The current time is never substituted: an undated warning must not look
+    current. A time without an offset, or ahead of now, proves no age either.
+    """
+    if not isinstance(timestamp, dict):
+        return None
+    try:
+        updated = datetime.fromisoformat(timestamp["updatedTime"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if updated.tzinfo is None or updated > datetime.now(UTC) + _CLOCK_SKEW:
+        return None
+    return updated
+
+
+def _refresh_freshness(data: CoordinatorData) -> None:
+    """Age every published record, including ones retained from an older poll."""
+    nearest = [data.nearest_incident] if data.nearest_incident else []
+    for incident in [*data.incidents, *data.containing_incidents, *nearest]:
+        incident.warning_freshness, incident.warning_age_seconds = warning_freshness(
+            incident.updated
+        )
+
+
+def _pair_features(emergencies: list[Emergency], features: list[Feature]) -> list[Feature]:
+    """Return the feature of each card, so copies of one ID keep their own.
+
+    The nth card with an ID takes the nth feature with that ID. A card without
+    a feature gets an empty one, which keeps later copies aligned.
+    """
+    by_id: dict[str, list[Feature]] = {}
+    for feature in features:
+        feature_id = feature.get("id") or feature.get("properties", {}).get("id")
+        if feature_id:
+            by_id.setdefault(feature_id, []).append(feature)
+    seen: dict[str, int] = {}
+    paired: list[Feature] = []
+    for emergency in emergencies:
+        emergency_id = emergency.get("id", "")
+        matches = by_id.get(emergency_id)
+        index = seen.get(emergency_id, 0)
+        seen[emergency_id] = index + 1
+        if matches:
+            paired.append(matches[min(index, len(matches) - 1)])
+        else:
+            paired.append(cast(Feature, {"id": emergency_id, "properties": {}}))
+    return paired
 
 
 # Priority order for alert levels (highest to lowest)
@@ -233,7 +289,6 @@ class _FeatureMetadata(NamedTuple):
     affected_abc_region: AffectedAbcRegion | None
 
 
-# Shared default when a card's id has no matching feature; every field is None.
 def _prepare_geometry_batch(incidents: list[EmergencyIncident]) -> None:
     """Prepare one bounded set of polygon geometries in the executor."""
     for incident in incidents:
@@ -249,18 +304,6 @@ def _prepare_geometry_batch(incidents: list[EmergencyIncident]) -> None:
             }
             for polygon in (incident.polygons or [])
         ]
-
-
-_EMPTY_FEATURE_METADATA = _FeatureMetadata(
-    alert_level=None,
-    alert_type=None,
-    alert_info=None,
-    area_description=None,
-    summary=None,
-    source_name=None,
-    source_url=None,
-    affected_abc_region=None,
-)
 
 
 class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
@@ -525,36 +568,42 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     @staticmethod
     def _feature_alert_metadata(
+        emergencies: list[Emergency],
         features: list[Feature],
-    ) -> dict[str, _FeatureMetadata]:
-        """Map feature fields to source incidents by matching feature ID.
+    ) -> list[_FeatureMetadata]:
+        """Return the matched feature fields of each card, in card order.
 
         Joins the AWS tier evidence used for warning resolution together with
         the optional affected-area description, plain-text summary, and
         attributed source agency fields the feature array carries but the
         emergency card does not (issue #141), plus the affected ABC local
-        radio region, if the feed provides one (issue #147). A feature with
-        no matching ID contributes nothing; a feature missing one of these
-        optional fields leaves that slot None for the caller to handle
-        without error.
+        radio region, if the feed provides one (issue #147). A card with no
+        matching feature, or a feature missing one of these optional fields,
+        leaves that slot None for the caller to handle without error.
         """
-        metadata: dict[str, _FeatureMetadata] = {}
-        for feature in features:
+        metadata: list[_FeatureMetadata] = []
+        for feature in _pair_features(emergencies, features):
             properties = feature.get("properties", {})
-            feature_id = feature.get("id") or properties.get("id")
-            if feature_id:
-                nested = properties.get("alertLevelInfoPrepared")
-                metadata[feature_id] = _FeatureMetadata(
+            metadata.append(
+                _FeatureMetadata(
                     alert_level=properties.get("alertLevel"),
                     alert_type=properties.get("alertType"),
-                    alert_info=nested,
+                    alert_info=properties.get("alertLevelInfoPrepared"),
                     area_description=properties.get("areaDesc"),
                     summary=properties.get("textSummary"),
                     source_name=properties.get("orgName"),
                     source_url=properties.get("orgWeb"),
                     affected_abc_region=properties.get("affectedAbcRegion"),
                 )
+            )
         return metadata
+
+    def _readable_cards(self, emergencies: list[Emergency]) -> list[Emergency]:
+        """Drop entries that are not records and mark the feed incomplete."""
+        cards = [card for card in emergencies if isinstance(card, dict)]
+        if len(cards) != len(emergencies):
+            self._last_feed_incomplete = True
+        return cards
 
     def _filter_emergencies_by_state(
         self,
@@ -577,14 +626,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Returns:
             List of emergencies that belong to the target state.
         """
-        # Build mapping from feature ID to state
-        feature_state_map: dict[str, str] = {}
+        # Build mapping from feature ID to every state its copies name
+        feature_state_map: dict[str, set[str]] = {}
         for feature in features:
             feature_id = feature.get("id", "")
             properties = feature.get("properties", {})
             state = properties.get("state", "")
             if feature_id and state:
-                feature_state_map[feature_id] = state.lower()
+                feature_state_map.setdefault(feature_id, set()).add(state.lower())
 
         # An unidentified card cannot be assigned to a state or safely ignored.
         if any(not emergency.get("id") for emergency in emergencies):
@@ -609,14 +658,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if not emergency_id:
                 self._last_feed_incomplete = True
                 continue
-            emergency_state = feature_state_map.get(emergency_id, "")
-            if not emergency_state:
+            emergency_states = feature_state_map.get(emergency_id)
+            if not emergency_states:
                 # A card with no matching feature cannot be safely excluded.
                 self._last_feed_incomplete = True
                 filtered.append(emergency)
                 continue
 
-            if emergency_state == target_state_lower:
+            if target_state_lower in emergency_states:
                 filtered.append(emergency)
             else:
                 excluded_count += 1
@@ -866,12 +915,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._instance_type != INSTANCE_TYPE_PERSON
             or self._person_location_matches(self.data, data)
         )
-        if data.feed_incomplete and preserve_snapshot:
+        if data.feed_incomplete and not data.conflict_only and preserve_snapshot:
             data = self._preserve_incomplete_snapshot(self.data, data)
             data = self._preserve_previous_aggregates(self.data, data)
         if data.feed_incomplete:
             self._last_feed_incomplete = True
             data = replace(data, alert_unclassified=True)
+        _refresh_freshness(data)
 
         # Ignore a refresh that completes after the entry was unloaded or removed.
         if not self._is_current_entry() or self._history_removed:
@@ -1154,7 +1204,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_feed_incomplete = False
         self._logged_failure_signature = ()
         filtered_emergencies = self._filter_emergencies_by_state(
-            response["emergencies"], response.get("features", []), self._state
+            self._readable_cards(response["emergencies"]),
+            response.get("features", []),
+            self._state,
         )
         data = self._process_state_emergencies(filtered_emergencies, response.get("features", []))
         data = replace(data, feed_incomplete=data.feed_incomplete or self._last_feed_incomplete)
@@ -1188,9 +1240,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             UpdateFailed: If every requested state fetch fails.
         """
         self._last_feed_incomplete = False
-        filtered_all: list[Emergency] = []
-        features_all: list[Feature] = []
-        seen_ids: set[str] = set()
+        kept: list[tuple[Emergency, Feature]] = []
+        other_state: list[tuple[Emergency, Feature]] = []
         failures: list[tuple[str, Exception]] = []
 
         async def fetch(
@@ -1225,14 +1276,30 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             assert response is not None
             # Filter to incidents tagged with this state (Issue #117)
             features = response.get("features", [])
-            features_all.extend(features)
-            emergencies = response["emergencies"]
-            for emergency in self._filter_emergencies_by_state(emergencies, features, state):
-                emergency_id = emergency.get("id", "")
-                if emergency_id and emergency_id in seen_ids:
-                    continue
-                seen_ids.add(emergency_id)
-                filtered_all.append(emergency)
+            emergencies = self._readable_cards(response["emergencies"])
+            own = {
+                id(emergency)
+                for emergency in self._filter_emergencies_by_state(emergencies, features, state)
+            }
+            for pair in zip(emergencies, _pair_features(emergencies, features), strict=True):
+                (kept if id(pair[0]) in own else other_state).append(pair)
+
+        # A neighbour's copy of a kept incident may disagree with it, so it is
+        # compared too instead of being dropped by feed order (issue #282).
+        kept_ids = {emergency.get("id") for emergency, _ in kept} - {None, ""}
+        kept.extend(pair for pair in other_state if pair[0].get("id") in kept_ids)
+        # Copies that differ only in feature fields nobody reads, such as the
+        # state tag of a border incident, are one record.
+        unique: list[tuple[Emergency, Feature]] = []
+        copies: dict[str, list[tuple[Emergency, list[_FeatureMetadata]]]] = {}
+        for emergency, feature in kept:
+            same_id = copies.setdefault(emergency.get("id", ""), [])
+            record = (emergency, self._feature_alert_metadata([emergency], [feature]))
+            if record not in same_id:
+                same_id.append(record)
+                unique.append((emergency, feature))
+        filtered_all = [emergency for emergency, _ in unique]
+        features_all = [feature for _, feature in unique]
 
         # Partial failure keeps successful incidents (issue #122), but the snapshot is
         # incomplete: an empty result must not read as No alert (issue #149).
@@ -1303,7 +1370,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             INSTANCE_TYPE_ZONE,
             features,
         )
-        data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
+        data = replace(
+            data,
+            feed_incomplete=data.feed_incomplete or not feed_complete,
+            conflict_only=data.conflict_only and feed_complete,
+        )
         if feed_complete and not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)
         return data
@@ -1331,6 +1402,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     instance_type=INSTANCE_TYPE_PERSON,
                     location_available=False,
                     feed_incomplete=True,
+                    conflict_only=False,
                     # Never carry a stale winner for an unknown location.
                     notification_incident=None,
                     # This refresh fetched nothing: it confirms no feed (#124).
@@ -1369,7 +1441,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             INSTANCE_TYPE_PERSON,
             features,
         )
-        data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
+        data = replace(
+            data,
+            feed_incomplete=data.feed_incomplete or not feed_complete,
+            conflict_only=data.conflict_only and feed_complete,
+        )
         if not feed_complete:
             data = replace(
                 data,
@@ -1395,10 +1471,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             Processed coordinator data.
         """
         incidents: list[EmergencyIncident] = []
-        feature_metadata = self._feature_alert_metadata(features or [])
+        feature_metadata = self._feature_alert_metadata(emergencies, features or [])
 
-        for emergency in emergencies:
-            matched = feature_metadata.get(emergency.get("id", ""), _EMPTY_FEATURE_METADATA)
+        for emergency, matched in zip(emergencies, feature_metadata, strict=True):
             incident = self._create_incident(
                 emergency,
                 latitude=None,
@@ -1417,10 +1492,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             else:
                 self._last_feed_incomplete = True
 
+        conflict = has_conflict(incidents)
+        highest_severity = highest_hazard_severity([i.hazard_severity for i in incidents])
+        incidents = one_per_id(incidents)
+
         # Keep legacy bucket but publish the explicit official tier separately.
         highest_alert_level = self._get_highest_alert_level(incidents)
         highest_official_warning_tier = self._get_highest_official_warning_tier(incidents)
-        highest_severity = highest_hazard_severity([i.hazard_severity for i in incidents])
 
         # Count incidents by type
         incidents_by_type: dict[str, int] = {}
@@ -1443,7 +1521,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             alert_unclassified=(
                 bool(incidents) and any(not incident.alert_level for incident in incidents)
             ),
-            feed_incomplete=self._last_feed_incomplete,
+            feed_incomplete=self._last_feed_incomplete or conflict,
+            conflict_only=conflict and not self._last_feed_incomplete,
         )
 
     async def _async_process_location_emergencies(
@@ -1540,9 +1619,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     ) -> list[EmergencyIncident]:
         """Create parsed incidents and preserve incomplete-feed tracking."""
         incidents: list[EmergencyIncident] = []
-        feature_metadata = self._feature_alert_metadata(features or [])
-        for emergency in emergencies:
-            matched = feature_metadata.get(emergency.get("id", ""), _EMPTY_FEATURE_METADATA)
+        feature_metadata = self._feature_alert_metadata(emergencies, features or [])
+        for emergency, matched in zip(emergencies, feature_metadata, strict=True):
             incident = self._create_incident(
                 emergency,
                 latitude=latitude,
@@ -1586,6 +1664,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 # Point geometry cannot contain the monitored point
                 object.__setattr__(incident, "contains_point", False)
 
+        # Each relation takes its own record: a distant copy never removes a
+        # covering one, and a covering copy lends no relation to another.
+        containing_incidents = one_per_id(containing_incidents)
+
         # Calculate containment summary fields
         containment_data = self._calculate_containment_summary(containing_incidents)
 
@@ -1595,18 +1677,34 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
 
         # Calculate nearby incidents based on per-type radii
-        nearby_incidents = [
+        nearby_copies = [
             i
             for i in all_incidents
             if i.distance_km is not None
             and i.distance_km <= self._get_radius_for_incident(i.event_type)
         ]
+        nearby_incidents = one_per_id(nearby_copies)
+        nearby_incidents.sort(
+            key=lambda i: i.distance_km if i.distance_km is not None else float("inf")
+        )
+
+        # Copies that disagree matter only if one of them reaches this location
+        local_ids = {i.id for i in [*containing_incidents, *nearby_incidents]}
+        conflict = has_conflict([i for i in all_incidents if i.id in local_ids])
+
+        # One record per ID for totals and the nearest incident
+        by_id = {i.id: i for i in one_per_id(all_incidents)}
+        by_id |= {i.id: i for i in containing_incidents}
+        by_id |= {i.id: i for i in nearby_incidents}
 
         # Find nearest incident
         nearest_incident: EmergencyIncident | None = None
         nearest_distance: float | None = None
-        if all_incidents:
-            nearest_incident = all_incidents[0]
+        if by_id:
+            nearest_incident = min(
+                by_id.values(),
+                key=lambda i: i.distance_km if i.distance_km is not None else float("inf"),
+            )
             nearest_distance = nearest_incident.distance_km
 
         # One notification incident per update across containment OR proximity.
@@ -1615,7 +1713,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Determine compatibility alert level and explicit official AWS tier.
         highest_alert_level = self._get_highest_alert_level(nearby_incidents)
         highest_official_warning_tier = self._get_highest_official_warning_tier(nearby_incidents)
-        highest_severity = highest_hazard_severity([i.hazard_severity for i in nearby_incidents])
+        highest_severity = highest_hazard_severity([i.hazard_severity for i in nearby_copies])
 
         # Count incidents by type (for nearby incidents)
         incidents_by_type: dict[str, int] = {}
@@ -1625,7 +1723,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         return CoordinatorData(
             incidents=nearby_incidents,  # Only include incidents within configured radii
-            total_count=len(all_incidents),  # Total in the state for reference
+            total_count=len(by_id),  # Total in the state for reference
             nearby_count=len(nearby_incidents),
             nearest_distance_km=nearest_distance,
             nearest_incident=nearest_incident,
@@ -1637,7 +1735,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             location_available=True,
             current_latitude=latitude,
             current_longitude=longitude,
-            feed_incomplete=self._last_feed_incomplete,
+            feed_incomplete=self._last_feed_incomplete or conflict,
+            conflict_only=conflict and not self._last_feed_incomplete,
             alert_unclassified=any(
                 not incident.alert_level
                 for incident in [*nearby_incidents, *containment_data["containing_incidents"]]
@@ -1744,10 +1843,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             _LOGGER.warning("Skipping emergency card without an id")
             return None
 
-        # Extract coordinates and geometry from raw geometry
-        location, geometry_type, polygons = self._extract_location_and_geometry(
-            emergency["geometry"]
-        )
+        # Extract coordinates and geometry from raw geometry. One unreadable
+        # record must not take the other warnings down with it (issue #282).
+        try:
+            location, geometry_type, polygons = self._extract_location_and_geometry(
+                emergency["geometry"]
+            )
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            location = None
         if location is None:
             _LOGGER.warning("Could not extract location for emergency")
             return None
@@ -1772,18 +1875,33 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
             direction = bearing_to_direction(bearing)
 
-        # Parse timestamp
-        try:
-            updated = datetime.fromisoformat(emergency["emergencyTimestampPrepared"]["updatedTime"])
-        except (ValueError, KeyError):
-            updated = datetime.now()
+        updated = _source_time(emergency.get("emergencyTimestampPrepared"))
 
         # cardBody fields may be missing in some incidents
-        card_body = emergency.get("cardBody", {})
-        alert_info = emergency["alertLevelInfoPrepared"]
+        card_body = emergency.get("cardBody")
+        if not isinstance(card_body, dict):
+            card_body = {}
+        # A card that lacks a required field is still a warning: keep what it
+        # says and mark the feed incomplete (issue #282).
+        headline = emergency.get("headline")
+        alert_info = emergency.get("alertLevelInfoPrepared")
+        if not isinstance(alert_info, dict):
+            alert_info = {}
+        event_label = emergency.get("eventLabelPrepared")
+        if not isinstance(event_label, dict):
+            event_label = {}
+        hazard = alert_info.get("level")
+        tier_text = alert_info.get("text")
+        event_type = event_label.get("labelText")
+        if not all(isinstance(value, str) for value in (headline, hazard, tier_text, event_type)):
+            self._last_feed_incomplete = True
+            headline = headline if isinstance(headline, str) else None
+            hazard = hazard if isinstance(hazard, str) else None
+            tier_text = tier_text if isinstance(tier_text, str) else None
+            event_type = event_type if isinstance(event_type, str) else None
         warning_levels = resolve_warning_levels(
-            alert_info["level"],
-            alert_info["text"],
+            hazard or "",
+            tier_text or "",
             feature_alert_level,
             feature_alert_type,
             feature_alert_info,
@@ -1803,15 +1921,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         return EmergencyIncident(
             id=emergency["id"],
-            headline=emergency["headline"],
+            headline=headline or "",
             alert_level=warning_levels.alert_level,
             alert_text=warning_levels.alert_text,
             hazard_severity=warning_levels.hazard_severity,
             official_warning_tier=warning_levels.official_warning_tier,
             warning_freshness=freshness,
             warning_age_seconds=age_seconds,
-            event_type=emergency["eventLabelPrepared"]["labelText"],
-            event_icon=emergency["eventLabelPrepared"]["icon"],
+            event_type=event_type or "Unknown",
+            event_icon=event_label.get("icon") or "other",
             status=card_body.get("status"),
             size=card_body.get("size"),
             source=card_body.get("source", "Unknown"),
@@ -2117,7 +2235,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 "status": incident.status,
                 "size": incident.size,
                 "source": incident.source,
-                "updated": incident.updated.isoformat(),
+                "updated": incident.updated.isoformat() if incident.updated else None,
                 "warning_url": incident.warning_url,
             }
 

@@ -1346,7 +1346,7 @@ the [containment event data](containment-safety.md#event-data-fields).
 | `status` | string \| null | Incident status (e.g., "Out of control") |
 | `size` | string \| null | Incident size (e.g., "500 ha") |
 | `source` | string \| null | Data source agency (e.g., "NSW Rural Fire Service") |
-| `updated` | string | ISO 8601 timestamp of last update |
+| `updated` | string or none | ISO 8601 source update time; none when the source gives no usable time |
 | `warning_url` | string \| null | Exact, validated ABC warning link for this incident, or null when the source carried no safe link (issue #140) |
 
 #### Severity Changed Event Additional Fields

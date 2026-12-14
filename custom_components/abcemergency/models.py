@@ -49,7 +49,7 @@ class EmergencyIncident:
         size: Affected area size (e.g., "100 ha").
         source: Reporting agency (e.g., "NSW Rural Fire Service").
         location: Geographic coordinates of the incident centroid.
-        updated: Last update timestamp.
+        updated: Source update time, or None when the source gives no usable time.
         distance_km: Distance from monitored location in kilometers.
         bearing: Bearing from monitored location in degrees (0-360).
         direction: Compass direction from monitored location (N, NE, E, etc.).
@@ -82,7 +82,7 @@ class EmergencyIncident:
     size: str | None
     source: str
     location: Coordinate
-    updated: datetime
+    updated: datetime | None
     hazard_severity: str = ""
     official_warning_tier: str | None = None
     warning_freshness: str = "current"
@@ -174,6 +174,9 @@ class CoordinatorData:
             or None before the first success. Separate from incident update times.
         feed_complete: Whether all source records could be parsed.
         feed_incomplete: Whether source data may omit warnings or records.
+        conflict_only: Whether the only cause of ``feed_incomplete`` is records
+            of one incident that disagree. Nothing is missing then, so no older
+            warning needs to be retained.
     """
 
     incidents: list[EmergencyIncident] = field(default_factory=list)
@@ -200,6 +203,7 @@ class CoordinatorData:
     last_successful_feed_check: datetime | None = None
     alert_unclassified: bool = False
     feed_incomplete: bool = False
+    conflict_only: bool = False
     geometry_generation: int | None = None
     _sensor_projection: object | None = field(default=None, init=False, repr=False, compare=False)
     _binary_projection: object | None = field(default=None, init=False, repr=False, compare=False)

@@ -97,7 +97,6 @@ from .sources import (
     readable_cards,
     readable_features,
     readable_geometry,
-    record_key,
 )
 from .warning_levels import (
     WARNING_ALERT_TYPES,
@@ -616,16 +615,18 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     def _check_counts(self, response: EmergencySearchResponse) -> None:
         """A response that counts more incidents than it lists has lost records.
 
-        A card listed again, however it is written, is no further record. Zero
-        is not a count, and ``stateCount`` covers more than the search. A count
-        that cannot be read proves nothing.
+        One ID counts once, however often it is listed. ABC does not document
+        whether ``incidentsNumber`` counts cards or incidents, so two cards of
+        one ID must never stand in for a second incident: that could hide a
+        lost warning. Zero is not a count, ``stateCount`` covers more than the
+        search, and a count that cannot be read proves nothing.
         """
         count: object = response.get("incidentsNumber")
         if count is None:
             return
         cards: object = response.get("emergencies")
         listed = {
-            record_key(cast("Emergency", card))
+            card["id"]
             for card in (cards if isinstance(cards, list) else [])
             # A card without a usable ID is never published, so it is lost.
             if isinstance(card, dict) and isinstance(card.get("id"), str) and card["id"]

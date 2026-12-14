@@ -107,7 +107,7 @@ def _feed(*cards: dict[str, Any], state: str = "nsw") -> dict[str, Any]:
         ],
         "mapBound": [[140.0, -38.0], [156.0, -28.0]],
         "stateName": state,
-        "incidentsNumber": len(cards),
+        "incidentsNumber": len({c["id"] for c in cards}),
         "stateCount": len(cards),
     }
 
@@ -298,13 +298,7 @@ async def test_identical_copies_are_one_complete_incident(hass: HomeAssistant, l
         _advice(updated=older.isoformat()), _advice(updated=newer.isoformat()), layout, False
     )
 
-    async def counted(state: str) -> dict[str, Any]:
-        feed = cast("dict[str, Any]", await feeds(state))
-        # One incident, listed twice: ABC counts it once.
-        feed["incidentsNumber"] = min(feed["incidentsNumber"], 1)
-        return feed
-
-    loaded = await _load(hass, INSTANCE_TYPE_ZONE, counted)
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, feeds)
 
     assert loaded.complete() is True
     assert loaded.sensor("incidents_total").state == "1"
@@ -1985,6 +1979,7 @@ async def test_a_repeated_card_does_not_stand_in_for_a_lost_one(
     card = _emergency(incident_id="OTHER", centre=FAR, covering=True)
     cards = [card, _repeat(card, kind)]
     feed = _feed(*(cards[::-1] if reverse else cards))
+    feed["incidentsNumber"] = 2
     elsewhere = _feed(_card("VIC", centre=FAR), state="vic")
     freezer.tick(timedelta(minutes=5))
 
@@ -2005,38 +2000,85 @@ async def test_a_count_in_any_number_form_is_checked(hass: HomeAssistant, count:
     assert loaded.complete() is False
 
 
-@pytest.mark.parametrize("difference", ["id", "status", "place", "agency", "extra"])
-async def test_different_listed_records_are_each_counted(
+TWINS = ("status", "place", "agency", "tier", "time", "extra", "same")
+ALL_MODES = (*LOCATION_MODES, INSTANCE_TYPE_STATE)
+
+
+def _twin(card: dict[str, Any], difference: str) -> dict[str, Any]:
+    """Return a second listing of one ID."""
+    copy = deepcopy(card)
+    if difference == "status":
+        copy["cardBody"]["status"] = "Contained"
+    elif difference == "place":
+        copy["geometry"] = _card("OTHER", centre=(FAR[0] + 1, FAR[1]))["geometry"]
+    elif difference == "agency":
+        copy["cardBody"]["source"] = "Another agency"
+    elif difference == "tier":
+        copy["alertLevelInfoPrepared"] = {
+            "text": "Advice",
+            "level": "moderate",
+            "style": "moderate",
+        }
+    elif difference == "time":
+        copy["emergencyTimestampPrepared"]["updatedTime"] = "2026-01-02T00:00:00+00:00"
+    elif difference == "extra":
+        copy["extra"] = 1
+    return copy
+
+
+@pytest.mark.parametrize("mode", ALL_MODES)
+@pytest.mark.parametrize("reverse", ORDERS)
+@pytest.mark.parametrize("difference", TWINS)
+async def test_one_id_listed_twice_cannot_hide_a_lost_warning(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    mode: str,
+    reverse: bool,
+    difference: str,
+) -> None:
+    old = _emergency(incident_id="LOCAL", covering=True)
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old)))
+    success = loaded.sensor("last_successful_feed_check").state
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    card = _emergency(incident_id="OTHER", centre=FAR, covering=True)
+    cards = [card, _twin(card, difference)]
+    # ABC counts two incidents and only one ID is listed.
+    feed = _feed(*(cards[::-1] if reverse else cards))
+    feed["incidentsNumber"] = 2
+    freezer.tick(timedelta(minutes=5))
+
+    await loaded.refresh(_by_state(nsw=feed))
+
+    assert loaded.binary("emergency_warning") == "on"
+    assert not exits
+    assert loaded.sensor("last_successful_feed_check").state == success
+
+
+@pytest.mark.parametrize("difference", TWINS)
+async def test_one_id_listed_twice_and_counted_once_loses_nothing(
     hass: HomeAssistant, difference: str
 ) -> None:
-    first = _card("OTHER", centre=FAR)
-    second = deepcopy(first)
-    if difference == "id":
-        second["id"] = "SECOND"
-    elif difference == "status":
-        second["cardBody"]["status"] = "Contained"
-    elif difference == "agency":
-        second["cardBody"]["source"] = "Another agency"
-    elif difference == "extra":
-        first["extra"], second["extra"] = True, 1
-    else:
-        second = _card("OTHER", centre=(FAR[0] + 1, FAR[1]))
-    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_feed(first, second)))
+    old = _emergency(incident_id="LOCAL", covering=True)
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_feed(old)))
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    card = _emergency(incident_id="OTHER", centre=FAR, covering=True)
+    feed = _feed(card, _twin(card, difference))
 
-    assert loaded.complete() is True
+    await loaded.refresh(_by_state(nsw=feed))
+
+    assert [event.data["incident_id"] for event in exits] == ["LOCAL"]
 
 
-@pytest.mark.parametrize("reverse", ORDERS)
-async def test_an_unreadable_area_is_compared_as_written(
-    hass: HomeAssistant, reverse: bool
-) -> None:
-    card = _card("OTHER", centre=FAR)
-    card["geometry"] = {"type": "Polygon", "coordinates": []}
-    cards = [card, _reordered(card)]
-    feed = _feed(*(cards[::-1] if reverse else cards))
-    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=feed))
+@pytest.mark.parametrize("mode", ALL_MODES)
+async def test_one_id_listed_by_two_states_is_complete(hass: HomeAssistant, mode: str) -> None:
+    """Each response counts its own search."""
+    card = _card("BORDER", covering=True)
+    feeds = _by_state(nsw=_feed(card), vic=_feed(card, state="vic"))
+    loaded = await _load(hass, mode, feeds)
 
-    assert loaded.complete() is False
+    assert loaded.sensor("incidents_total").state == "1"
+    if mode != INSTANCE_TYPE_STATE:
+        assert loaded.complete() is True
 
 
 def test_key_order_does_not_tell_copies_apart() -> None:

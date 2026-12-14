@@ -739,10 +739,12 @@ Fired when your monitored location **enters** an emergency polygon.
 | `event_type` | string | "Bushfire", "Flood", etc. |
 | `alert_level` | string | "extreme", "severe", "moderate", "minor" |
 | `alert_text` | string | "Emergency Warning", "Watch and Act", "Advice" |
-| `monitored_latitude` | float | Your monitored location latitude |
-| `monitored_longitude` | float | Your monitored location longitude |
-| `latitude` | float | Incident centroid latitude |
-| `longitude` | float | Incident centroid longitude |
+| `monitored_latitude` | float or none | Zone latitude. Always none for a person entry |
+| `monitored_longitude` | float or none | Zone longitude. Always none for a person entry |
+| `location_name` | string | Zone or person name |
+| `entity_id` | string | The entry's [Activity anchor](activity-timeline.md), when enabled |
+| `latitude` | float or none | Incident centroid latitude. None for a person entry |
+| `longitude` | float or none | Incident centroid longitude. None for a person entry |
 
 ---
 
@@ -785,16 +787,20 @@ Fired when an emergency's **alert level changes** while you're inside its polygo
 | `new_alert_level` | string | New alert level (same as `alert_level`) |
 | `new_alert_text` | string | New warning text (same as `alert_text`) |
 | `escalated` | bool | `true` if severity increased, `false` if decreased |
-| `monitored_latitude` | float | Your monitored location latitude |
-| `monitored_longitude` | float | Your monitored location longitude |
-| `latitude` | float | Incident centroid latitude |
-| `longitude` | float | Incident centroid longitude |
+| `monitored_latitude` | float or none | Zone latitude. Always none for a person entry |
+| `monitored_longitude` | float or none | Zone longitude. Always none for a person entry |
+| `latitude` | float or none | Incident centroid latitude. None for a person entry |
+| `longitude` | float or none | Incident centroid longitude. None for a person entry |
 
 **Example automation:**
 
 ```yaml
 automation:
   - alias: "Emergency Escalated While Inside"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_containment_severity_changed

@@ -415,3 +415,20 @@ async def test_listener_on_a_type_event_stops_the_next_announcement(load: Any) -
     await person.move(SYDNEY)
 
     assert events.count("new_bushfire") == 2
+
+
+async def test_retirement_during_events_stops_the_rest(load: Any) -> None:
+    """Nothing more is sent once the entry's history is being retired."""
+    person = await load(SYDNEY)
+    coordinator = person.hass.data[DOMAIN][person.entry.entry_id]
+    events = _listen(person)
+
+    @callback
+    def retire(_: Event) -> None:
+        coordinator._history_removed = True
+
+    person.hass.bus.async_listen("abc_emergency_new_incident", retire)
+    person.feed.warnings = [_inside_warning()]
+    await person.refresh()
+
+    assert events == []

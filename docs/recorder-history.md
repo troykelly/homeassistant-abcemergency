@@ -1,18 +1,40 @@
 # Recorder history and live attributes
 
+Recorder behavior described here was tested with Home Assistant Core 2026.2.3 and 2026.10.4. Verify version-specific Recorder controls and behavior before applying the deletion guidance to another Core version.
+
 ABC Emergency entities publish their full attributes in the live state, for map cards and automations. Home Assistant Recorder does not copy the bulky or time-varying ones into new history rows.
 
 ## What is not recorded
 
 | Entities | Attributes not recorded |
 |----------|-------------------------|
-| `geo_location` markers | `geojson`, `warning_age_seconds`, `warning_age_text` |
-| Sensors | `incidents`, `notification_incident`, `warning_age_seconds`, `warning_age_text` |
-| Binary sensors | `incidents` (including the `instructions` and `warning_age_text` of each incident) |
+| `geo_location` markers | `geojson`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction` |
+| Sensors | `incidents`, `notification_incident`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction`, `distance_km`, `nearest_distance_km`, `nearest_direction` |
+| Binary sensors | `incidents` (including nested `instructions` and `warning_age_text`); person-mode also excludes `nearest_distance_km`, `nearest_direction` |
 
-Home Assistant does not exclude any of these attributes itself.
+These attributes remain available in live states but are omitted from Recorder history for the applicable entry types. The additional position-derived attribute exclusions apply only to person-mode entities; zone Recorder attributes and all entity native states remain unchanged.
 
-Everything else is still recorded: entity states, warning transitions, warning levels, `status`, `has_polygon`, `geometry_type`, counts, `entity_ids` and `containing_entity_ids`.
+Other attributes remain in Recorder unless covered by the broad Home Assistant size limit. In particular, applicable binary sensor `count`, `nearest_headline`, `containing_count`, warning level/tier fields, sensor `inside_count`/`nearby_count` and warning-tier summary fields, marker incident latitude/longitude, and published `entity_ids`/`containing_entity_ids` can remain recorded. Availability and incident presence affect which attributes exist on an individual row. Existing native entity state values are also retained normally.
+
+## Person-location privacy limitation
+
+Person-mode live entities include values derived from the tracked person's current location. Recorder stores native entity states even when an entity excludes attributes. In particular, `sensor.*_nearest_incident` stores its numeric distance as its state, and each person-mode `geo_location.*` marker stores a distance state rounded to one decimal place (km). A marker's `latitude` and `longitude` identify the public incident, not the tracked person. Person-only direction and nearest-distance attributes are omitted from Recorder rows, but native marker states and nearest-distance sensor states remain recorded. Excluding a whole entity is required to keep native state values out of future history. Zone attribute and state history is preserved.
+
+The person-only attribute exclusions reduce the amount of location detail in Recorder attributes while leaving all live attributes available. However, Recorder history from person-mode entities can still reveal or help infer past position: native sensor/marker states are still stored and cannot be removed through attribute exclusions. Other location-dependent native states can persist too, including `warning_state`, containment/alert binary states, and incident-count or alert-level sensor values. Marker references in retained `entity_ids` and `containing_entity_ids` attributes can reveal associations with public incident markers. The nearest-incident sensor stores its native distance value; geo-location marker states are rounded to one decimal place in km.
+
+To keep these native state values out of future Recorder history, follow the [person-specific Recorder exclusion recipe](activity-timeline.md#keep-a-persons-history-out-of-the-recorder), which also preserves the `warning_activity` anchor. Excluding an entity affects history for that entity only; its live state, attributes, dashboards and automations remain available. This excludes the entity's entire history, including useful alert states. The integration's person-only attribute exclusions leave direction/distance available live; state-valued alert/containment history remains recorded for both person and zone entries. Confirm IDs in Settings under Devices & services, then ABC Emergency.
+
+Recorder exclusions do not erase rows already stored. For ordinary state history, Home Assistant's Recorder `purge_entities` service removes matching state rows; it does not clear long-term statistics. Long-term statistics are not removed by normal retention or Recorder purge operations. Excluding an entity prevents new statistics, but existing long-term statistics remain until explicitly deleted. For contrast, short-term statistics can be removed by Recorder purge. To remove long-term statistics, use Home Assistant's Statistics tools to delete the selected statistic IDs (or `recorder/clear_statistics` where supported); back up first and verify the procedure for the deployed Core version. A real Recorder database test confirmed targeted clearing removes matching metadata and linked long- and short-term rows while leaving unrelated statistics intact. Attribute exclusions do not erase old attributes from existing rows.
+
+Geo-location markers have entity IDs that vary with incident identity, and are not device-linked to the person entry. An entity list for `person.*` or an integration device therefore does not reliably include them. For marker history, use the Activity guide's person-specific entity globs and preserve its `warning_activity` anchor. If you need to match every ABC Emergency marker, configure Recorder `exclude.entity_globs` as below; this broader example also excludes zone/state markers:
+
+```yaml
+recorder:
+  exclude:
+    entity_globs:
+      - geo_location.abc_emergency_*
+```
+This excludes history for all matching ABC Emergency markers, including state/zone markers, while leaving live marker entities available. Excluding a statistics-capable sensor may stop new statistics only if the installed Recorder version considers excluded entities ineligible; verify separately. Existing statistics require the explicit statistics-clear procedure above, and global Recorder retention purge is not a targeted substitute. If only person-associated markers are to be excluded, use the stable source-name slug in that installation's `geo_location.abc_emergency_<person-slug>_*` IDs; confirm the actual IDs in Developer Tools because renaming/configuration can affect them.
 
 ## What you lose
 
@@ -22,7 +44,7 @@ The change does not delete or rewrite existing history, and it does not change a
 
 ## Measured effect
 
-`tests/test_recorder_attributes.py` runs the integration against a synthetic feed with a real Recorder and an on-disk SQLite database. The workload has two polygon warnings (360 and 1,200 vertices), five polls five minutes apart with a changing warning age, one warning downgrade, and a restart. The figures are read from the database for the integration's 24 entities. Bytes are the total size of the distinct attribute rows in `state_attributes`.
+`tests/test_recorder_attributes.py` runs the integration against a synthetic feed with a real Recorder and an on-disk SQLite database. The measurement workload has two polygon warnings (360 and 1,200 vertices), five polls five minutes apart with a changing warning age, one warning downgrade, and a restart. The figures are read from the database for the integration's 24 zone entities. Bytes are the total size of the distinct attribute rows in `state_attributes`.
 
 | Entities | State rows (before and after) | Attribute rows before → after | Attribute bytes before → after |
 |----------|------------------------------:|------------------------------:|-------------------------------:|

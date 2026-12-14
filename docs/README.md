@@ -24,6 +24,7 @@ Welcome to the ABC Emergency for Home Assistant documentation.
 | [Entities Reference](entities.md) | Complete list of sensors and their attributes |
 | [Automations](automations.md) | Ready-to-use automation examples and blueprints |
 | [Containment Safety Guide](containment-safety.md) | **Critical:** Alerts when you're inside emergency zones |
+| [Activity Timeline](activity-timeline.md) | Warning entry, level changes and exit in Home Assistant Activity |
 | [Notifications](notifications.md) | Mobile alerts, critical notifications, TTS |
 | [Scripts](scripts.md) | Emergency briefings and scripts |
 | [Dashboard Maps](dashboard-maps.md) | Map card configuration |

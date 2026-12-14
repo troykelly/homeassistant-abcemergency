@@ -8,6 +8,7 @@ so existing automations that reference the entities keep working.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
 
@@ -15,7 +16,11 @@ import pytest
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
@@ -35,6 +40,8 @@ from custom_components.abcemergency.exceptions import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
     from homeassistant.core import HomeAssistant
 
 
@@ -56,6 +63,34 @@ def mock_api_client() -> AsyncMock:
         yield mock
 
 
+@pytest.fixture
+async def stub_setup(hass: HomeAssistant) -> AsyncGenerator[AsyncMock]:
+    """Replace integration setup for tests that cover only the flow.
+
+    A successful reconfigure schedules a reload. Settle it here, while the
+    stub is still in place.
+    """
+    with patch(
+        "custom_components.abcemergency.async_setup_entry",
+        return_value=True,
+    ) as setup:
+        yield setup
+        await hass.async_block_till_done()
+
+
+@pytest.fixture(autouse=True)
+async def no_real_requests(hass: HomeAssistant) -> AsyncGenerator[None]:
+    """Fail any test that reaches the real API, including during a reload."""
+    with patch(
+        "custom_components.abcemergency.api.ABCEmergencyClient._async_request",
+        side_effect=ABCEmergencyConnectionError("tests must not call the real API"),
+    ) as real_request:
+        yield
+        await hass.async_block_till_done()
+    real_request.assert_not_called()
+
+
+@pytest.mark.usefixtures("stub_setup")
 class TestReconfigureState:
     """Reconfigure flow for a state instance."""
 
@@ -63,6 +98,7 @@ class TestReconfigureState:
         self,
         hass: HomeAssistant,
         mock_api_client: AsyncMock,
+        stub_setup: AsyncMock,
     ) -> None:
         """The reconfigure form opens with the existing target preselected."""
         entry = MockConfigEntry(
@@ -97,6 +133,9 @@ class TestReconfigureState:
         assert updated.entry_id == original_entry_id, "entry_id (entity identity) must be preserved"
         assert updated.data[CONF_STATE] == "vic"
         assert updated.unique_id == "abc_emergency_state_vic"
+
+        await hass.async_block_till_done()
+        stub_setup.assert_awaited_once()
 
     async def test_duplicate_target_does_not_change_entry(
         self,
@@ -256,6 +295,7 @@ class TestReconfigureState:
         assert unchanged.data[CONF_STATE] == "nsw"
 
 
+@pytest.mark.usefixtures("stub_setup")
 class TestReconfigureZone:
     """Reconfigure flow for a zone (property) instance."""
 
@@ -476,6 +516,7 @@ class TestReconfigureZone:
         assert unchanged.data[CONF_ZONE_NAME] == "Home"
 
 
+@pytest.mark.usefixtures("stub_setup")
 class TestReconfigurePerson:
     """Reconfigure flow for a person instance."""
 
@@ -525,6 +566,7 @@ class TestReconfigurePerson:
         assert updated.unique_id == "abc_emergency_person_person_jane"
         # Radii are preserved, not reset.
         assert updated.data[CONF_RADIUS_BUSHFIRE] == 50
+        await hass.async_block_till_done()
 
     async def test_duplicate_person_does_not_change_entry(
         self,
@@ -583,7 +625,17 @@ class TestReconfigurePerson:
         )
         entry_registration = ent_reg.async_get("person.jane")
         assert entry_registration is not None
-        ent_reg.async_update_entity(entry_registration.entity_id, name="Registry Jane")
+        updated_registration = entry_registration.__class__(
+            **{
+                **{
+                    attribute: getattr(entry_registration, attribute)
+                    for attribute in entry_registration.__slots__
+                    if attribute not in {"domain", "_cache", "__weakref__"}
+                },
+                "name": "Registry Jane",
+            }
+        )
+        ent_reg.entities[entry_registration.entity_id] = updated_registration
         hass.states.async_set("person.jane", "home", {"friendly_name": "State Jane"})
 
         entry = MockConfigEntry(
@@ -611,6 +663,9 @@ class TestReconfigurePerson:
         assert updated is not None
         # The registry name must win over the state's friendly_name.
         assert updated.data[CONF_PERSON_NAME] == "Registry Jane"
+        await hass.async_block_till_done()
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=60))
+        await hass.async_block_till_done()
 
     async def test_falls_back_to_entity_id_when_no_name_available(
         self,

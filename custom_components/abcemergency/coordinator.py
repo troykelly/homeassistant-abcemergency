@@ -33,8 +33,10 @@ from homeassistant.util.file import WriteError
 from homeassistant.util.hass_dict import HassKey
 from homeassistant.util.json import json_loads, load_json
 
+from .activity_anchor import activity_anchor_entity_id
 from .api import ABCEmergencyClient
 from .const import (
+    CONF_PERSON_NAME,
     CONF_RADIUS_BUSHFIRE,
     CONF_RADIUS_EARTHQUAKE,
     CONF_RADIUS_FIRE,
@@ -42,6 +44,7 @@ from .const import (
     CONF_RADIUS_HEAT,
     CONF_RADIUS_OTHER,
     CONF_RADIUS_STORM,
+    CONF_ZONE_NAME,
     DEFAULT_RADIUS_BUSHFIRE,
     DEFAULT_RADIUS_EARTHQUAKE,
     DEFAULT_RADIUS_FIRE,
@@ -457,6 +460,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # - Polygon contraction (incident was containing -> still exists but not containing)
         # - Severity changes (alert level changed while containing)
         self._previous_containment_state: dict[str, ContainmentState] = {}
+        # Snapshot whose events are being fired; Core publishes it afterwards.
+        self._event_snapshot: CoordinatorData | None = None
         # Cache of incident objects from previous cycle for exit event data
         self._previously_containing_incidents: dict[str, EmergencyIncident] = {}
         self._first_containment_check: bool = True
@@ -820,6 +825,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     self.async_update_listeners()
                 raise
 
+    def latest_snapshot(self) -> tuple[CoordinatorData | None, bool]:
+        """Return the newest snapshot and whether it came from a successful update.
+
+        An automation that one of this refresh's events starts runs before Core
+        publishes the data, so ``data`` can still be the previous snapshot.
+        """
+        if self._event_snapshot is not None and self._event_snapshot is not self.data:
+            return self._event_snapshot, True
+        return self.data, self.last_update_success
+
     async def _async_update_data(self) -> CoordinatorData:
         """Serialize each fetch and processing transaction for HA refreshes."""
         async with self._refresh_lock:
@@ -842,6 +857,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Raises:
             UpdateFailed: If fetching or processing data fails.
         """
+        self._event_snapshot = None
         if self._instance_type == INSTANCE_TYPE_STATE:
             data = await self._update_state_mode()
         elif self._instance_type == INSTANCE_TYPE_ZONE:
@@ -877,6 +893,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             return data
 
         # Detect new incidents and fire events
+        self._event_snapshot = data
         await self._handle_new_incident_detection(data)
 
         # Unload or a newer location poll can supersede this result while the
@@ -926,10 +943,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         previous: CoordinatorData, current: CoordinatorData
     ) -> CoordinatorData:
         """Retain prior alerts and containment when coverage is incomplete."""
+        observed_nearby_by_id = {incident.id: incident for incident in current.incidents}
+        observed_containing_by_id = {
+            incident.id: incident for incident in current.containing_incidents
+        }
+        observed_by_id = {**observed_nearby_by_id, **observed_containing_by_id}
         current_ids = {incident.id for incident in current.incidents}
         incidents = [*current.incidents]
         incidents.extend(
-            incident for incident in previous.incidents if incident.id not in current_ids
+            incident
+            for incident in previous.incidents
+            if incident.id not in current_ids and incident.id not in observed_by_id
         )
         current_contained = {incident.id for incident in current.containing_incidents}
         containing = [*current.containing_incidents]
@@ -937,6 +961,58 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             incident
             for incident in previous.containing_incidents
             if incident.id not in current_contained
+        )
+        current_by_id = {incident.id: incident for incident in incidents}
+        current_containing_by_id = {incident.id: incident for incident in containing}
+        for previous_incident in previous.containing_incidents:
+            current_incident = observed_by_id.get(previous_incident.id)
+            if current_incident is None:
+                continue
+            previous_priority = ALERT_LEVEL_PRIORITY.get(previous_incident.alert_level, 0)
+            current_priority = ALERT_LEVEL_PRIORITY.get(current_incident.alert_level, 0)
+            if current_priority == previous_priority:
+                continue
+            retained = (
+                current_incident if current_priority > previous_priority else previous_incident
+            )
+            current_containing_by_id[previous_incident.id] = retained
+            containing = [
+                retained if incident.id == previous_incident.id else incident
+                for incident in containing
+            ]
+        incidents = list(current_by_id.values())
+        retained_containing_levels = [incident.alert_level for incident in containing]
+        if current.feed_incomplete:
+            current = replace(
+                current,
+                inside_polygon=bool(containing),
+                inside_emergency_warning=any(
+                    incident.alert_level == AlertLevel.EMERGENCY for incident in containing
+                ),
+                inside_watch_and_act=any(
+                    incident.alert_level in (AlertLevel.EMERGENCY, AlertLevel.WATCH_AND_ACT)
+                    for incident in containing
+                ),
+                inside_advice=any(
+                    incident.alert_level
+                    in (AlertLevel.EMERGENCY, AlertLevel.WATCH_AND_ACT, AlertLevel.ADVICE)
+                    for incident in containing
+                ),
+            )
+        retained_containing_official_tiers = [
+            incident.official_warning_tier
+            for incident in containing
+            if incident.official_warning_tier is not None
+        ]
+        retained_containing_highest = max(
+            retained_containing_levels,
+            key=lambda level: ALERT_LEVEL_PRIORITY.get(level, 0),
+            default="",
+        )
+        retained_official_highest = max(
+            retained_containing_official_tiers,
+            key=lambda tier: {"Advice": 1, "Watch and Act": 2, "Emergency Warning": 3}.get(tier, 0),
+            default="",
         )
         return replace(
             current,
@@ -970,12 +1046,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 (
                     previous.highest_containing_alert_level,
                     current.highest_containing_alert_level,
+                    retained_containing_highest,
                 ),
                 key=lambda level: ALERT_LEVEL_PRIORITY.get(level, 0),
             ),
             highest_containing_official_warning_tier=ABCEmergencyCoordinator._higher_official_tier(
-                previous.highest_containing_official_warning_tier,
-                current.highest_containing_official_warning_tier,
+                ABCEmergencyCoordinator._higher_official_tier(
+                    previous.highest_containing_official_warning_tier,
+                    current.highest_containing_official_warning_tier,
+                ),
+                retained_official_highest or "",
             ),
         )
 
@@ -1996,6 +2076,34 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         return event_type.lower().replace(" ", "_")
 
+    def _position_fields(self, incident: EmergencyIncident) -> dict[str, str | float | None]:
+        """Return the event fields that place an incident, unknown for a person.
+
+        The Recorder keeps events after entity purge and entry removal. Each
+        distance, direction or incident point narrows where a person was, and
+        several together can locate them closely. So none is published, and
+        no number stands in for an unknown one.
+        """
+        fields: dict[str, str | float | None] = {
+            "distance_km": incident.distance_km,
+            "direction": incident.direction,
+            "bearing": incident.bearing,
+            "latitude": incident.location.latitude,
+            "longitude": incident.location.longitude,
+        }
+        if self._instance_type == INSTANCE_TYPE_PERSON:
+            return dict.fromkeys(fields)
+        return fields
+
+    def _in_event_order(self, incidents: list[EmergencyIncident]) -> list[EmergencyIncident]:
+        """Return incidents in the order their events fire.
+
+        Snapshots are nearest first, which would rank them by a person's position.
+        """
+        if self._instance_type == INSTANCE_TYPE_PERSON:
+            return sorted(incidents, key=lambda incident: incident.id)
+        return incidents
+
     async def _fire_new_incident_events(
         self,
         new_incidents: list[EmergencyIncident],
@@ -2009,7 +2117,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Args:
             new_incidents: List of newly detected incidents.
         """
-        for incident in new_incidents:
+        for incident in self._in_event_order(new_incidents):
             event_data = {
                 "config_entry_id": self._entry.entry_id,
                 "instance_name": self._entry.title or "ABC Emergency",
@@ -2021,11 +2129,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 "alert_level": incident.alert_level,
                 "alert_text": incident.alert_text,
                 "hazard_severity": incident.hazard_severity,
-                "distance_km": incident.distance_km,
-                "direction": incident.direction,
-                "bearing": incident.bearing,
-                "latitude": incident.location.latitude,
-                "longitude": incident.location.longitude,
+                **self._position_fields(incident),
                 "status": incident.status,
                 "size": incident.size,
                 "source": incident.source,
@@ -2072,7 +2176,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # data.incidents (nearby) is left untouched so counts keep their meaning.
         current_incident_map = {inc.id: inc for inc in data.incidents}
         for inc in data.containing_incidents:
-            current_incident_map.setdefault(inc.id, inc)
+            current_incident_map[inc.id] = inc
 
         # Build set of currently containing incident IDs
         current_containing_ids = {inc.id for inc in data.containing_incidents}
@@ -2105,7 +2209,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Detect ENTERED polygons:
         # - New incident that contains the point, OR
         # - Existing incident that wasn't containing but now is (polygon expanded)
-        for incident_id in current_containing_ids:
+        for incident_id in sorted(current_containing_ids):
             incident = current_incident_map.get(incident_id)
             if not incident:  # pragma: no cover - defensive guard for impossible state
                 continue
@@ -2124,7 +2228,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # - Incident was containing and is now gone, OR
         # - Incident was containing and still exists but no longer contains (polygon shrank)
         for incident_id, prev_state in (
-            () if data.feed_incomplete else self._previous_containment_state.items()
+            () if data.feed_incomplete else sorted(self._previous_containment_state.items())
         ):
             if not prev_state[
                 "was_containing"
@@ -2144,12 +2248,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 self._fire_exited_polygon_event(incident, data, monitored_lat, monitored_lon)
 
         # Fire inside events for all currently containing incidents
-        for incident in data.containing_incidents:
+        for incident in self._in_event_order(data.containing_incidents):
             self._fire_inside_polygon_event(incident, data, monitored_lat, monitored_lon)
 
         # Check for severity changes while inside polygon (Issue #92)
         # Fire severity_changed event when alert level changes for containing incidents
-        for incident_id in current_containing_ids:
+        for incident_id in sorted(current_containing_ids):
             incident = current_incident_map.get(incident_id)
             if not incident:  # pragma: no cover - defensive guard for impossible state
                 continue
@@ -2220,9 +2324,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Returns:
             Dictionary of event data.
         """
-        return {
+        # A person's position is never published: the Recorder keeps events
+        # after the entry is removed and after purge_entities.
+        if self._instance_type == INSTANCE_TYPE_PERSON:
+            monitored_lat = monitored_lon = None
+        event_data: dict[str, str | float | None] = {
             "config_entry_id": self._entry.entry_id,
             "instance_name": self._entry.title or "ABC Emergency",
+            "location_name": self._entry.data.get(CONF_ZONE_NAME)
+            or self._entry.data.get(CONF_PERSON_NAME)
+            or self._entry.title,
             "instance_type": self._instance_type,
             "incident_id": incident.id,
             "headline": incident.headline,
@@ -2232,8 +2343,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             "alert_text": incident.alert_text,
             "hazard_severity": incident.hazard_severity,
             "official_warning_tier": incident.official_warning_tier,
-            "latitude": incident.location.latitude,
-            "longitude": incident.location.longitude,
             "monitored_latitude": monitored_lat,
             "monitored_longitude": monitored_lon,
             "status": incident.status,
@@ -2241,6 +2350,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             "updated": incident.updated.isoformat() if incident.updated else None,
             "warning_url": incident.warning_url,
         }
+        # Containment events have no distance, direction or bearing to publish
+        place = self._position_fields(incident)
+        event_data["latitude"] = place["latitude"]
+        event_data["longitude"] = place["longitude"]
+        # Activity filters stored events on "entity_id"
+        if anchor := activity_anchor_entity_id(self.hass, self._entry.entry_id):
+            event_data["entity_id"] = anchor
+        return event_data
 
     def _fire_entered_polygon_event(
         self,

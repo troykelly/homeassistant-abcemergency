@@ -135,7 +135,8 @@ You can set the location by:
 
 ### Per-Incident-Type Radius
 
-Different emergency types have different area impacts. Zone Mode lets you configure separate alert radii for each type:
+Different emergency types have different area impacts. Zone Mode lets you configure separate alert radii for each type.
+Every radius accepts whole kilometres from 1 to 500. The Range column shows typical values, not limits:
 
 | Incident Type | Default | Range | Rationale |
 |---------------|---------|-------|-----------|
@@ -146,6 +147,19 @@ Different emergency types have different area impacts. Zone Mode lets you config
 | **Structure Fire** | 10 km | 1-50 km | Rarely affects distant areas unless major |
 | **Extreme Heat** | 100 km | 20-200 km | Heatwaves are regional events |
 | **Other** | 25 km | 5-100 km | Balanced default for miscellaneous |
+
+#### One Radius for All Types
+
+Setup and **Configure** first ask how you want to set the radii. Person Mode works the same way.
+
+- **Set each type separately** shows the seven fields. **Submit** saves them.
+- **Use one radius for all types** takes one value. You can tick types that keep their own value. A review shows the current (or default) value, the own value and the final value of each type. Nothing is saved until you select **Confirm**. You can also edit single values, change the shared radius, or cancel.
+
+If the radii are saved somewhere else while your **Configure** dialog is open, nothing is overwritten. The dialog shows a review with the latest values, keeps the values you typed, and asks you to confirm again. If this happens ten times in one dialog, the dialog closes without saving.
+
+The form ticks some types for you. It ticks a value that differs from the default and from a value that four or more types share. This is only a suggestion. Home Assistant does not store which values you chose yourself, so check the review.
+
+A radius sets which incidents count as nearby. It does not change warning-area coverage: the **Inside** sensors turn on when a warning area contains the location, whatever the radius.
 
 #### Adjusting Radii
 
@@ -164,8 +178,8 @@ After initial setup, you can modify options:
 2. Find **ABC Emergency**
 3. Click on your Zone instance
 4. Click **Configure**
-5. Adjust radii as needed
-6. Click **Submit**
+5. Choose how to set the radii (see [One Radius for All Types](#one-radius-for-all-types))
+6. Change the values, then **Submit**, or **Confirm** on the review
 
 ### Entities Created
 
@@ -217,7 +231,7 @@ Only `person.*` entities with location tracking appear in the dropdown. If your 
 - Person Mode uses existing Home Assistant location data
 - No additional tracking is introduced
 - Location data stays within your Home Assistant instance
-- The integration only reads location; it doesn't track or store history
+- The integration does not independently store raw person coordinates, but Home Assistant Recorder may store person states and ABC Emergency's location-derived sensor and marker states. Person-mode attributes such as direction and nearest distance are excluded from Recorder; those native states can still reveal or help infer past location. Use Recorder exclusions for the `person.*`, `device_tracker.*`, and ABC Emergency person entities if you do not want their history retained. See [Activity and Recorder history privacy](activity-timeline.md#location-privacy) and [Recorder history details](recorder-history.md).
 
 ### Best Use Cases
 

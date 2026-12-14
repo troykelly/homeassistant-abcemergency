@@ -327,3 +327,85 @@ async def test_trigger_with_empty_hazard_runs_for_any_hazard(
     await _poll(hass, entry)
 
     assert len(ran) == 1
+
+
+async def _run_on(
+    hass: HomeAssistant, trigger: dict[str, Any], *, negated: bool = False
+) -> list[Event]:
+    """Load one automation that gates ``trigger`` on the condition for the same entry."""
+    covered: dict[str, Any] = {
+        "condition": "abcemergency.currently_covered",
+        "options": {"config_entry_id": "watched"},
+    }
+    ran: list[Event] = []
+
+    @callback
+    def _record(event: Event) -> None:
+        ran.append(event)
+
+    hass.bus.async_listen(RAN, _record)
+    assert await async_setup_component(
+        hass,
+        "automation",
+        {
+            "automation": {
+                "alias": "gated",
+                "triggers": [trigger],
+                "conditions": [
+                    {"condition": "not", "conditions": [covered]} if negated else covered
+                ],
+                "actions": [{"event": RAN}],
+            }
+        },
+    )
+    await hass.async_block_till_done()
+    return ran
+
+
+ENTERED = {"trigger": "abcemergency.warning_entered", "options": {"config_entry_id": "watched"}}
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [ENTERED, {"trigger": "event", "event_type": "abc_emergency_new_incident"}],
+    ids=["warning_entered", "new_incident"],
+)
+async def test_condition_reads_the_snapshot_that_fired_the_event(
+    hass: HomeAssistant, feed: Feed, trigger: dict[str, Any]
+) -> None:
+    """The alert must not be dropped because the old snapshot had no warning."""
+    entry = await _add_zone(hass, SYDNEY)
+    ran = await _run_on(hass, trigger)
+
+    feed.warnings = [_warning(SYDNEY)]
+    await _poll(hass, entry)
+
+    assert len(ran) == 1
+
+
+async def test_condition_is_known_in_the_event_that_ends_a_failed_feed(
+    hass: HomeAssistant, feed: Feed
+) -> None:
+    entry = await _add_zone(hass, SYDNEY)
+    ran = await _run_on(hass, ENTERED)
+    feed.failed = {"nsw"}
+    await _poll(hass, entry)
+
+    feed.failed = set()
+    feed.warnings = [_warning(SYDNEY)]
+    await _poll(hass, entry)
+
+    assert len(ran) == 1
+
+
+async def test_negated_condition_passes_on_the_exit_event(hass: HomeAssistant, feed: Feed) -> None:
+    feed.warnings = [_warning(SYDNEY)]
+    entry = await _add_zone(hass, SYDNEY)
+    ran = await _run_on(
+        hass, {"trigger": "event", "event_type": "abc_emergency_exited_polygon"}, negated=True
+    )
+
+    feed.warnings = []
+    await _poll(hass, entry)
+
+    assert len(ran) == 1

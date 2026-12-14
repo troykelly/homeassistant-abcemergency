@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2402,8 +2403,8 @@ class TestContainmentDetection:
             "stateCount": 1,
         }
 
-    @pytest.fixture
-    def api_response_with_far_centroid_but_containing_polygon(self) -> dict:
+    @staticmethod
+    def _far_centroid_containing_response() -> dict:
         """API response where centroid is far but polygon still contains point.
 
         This tests the critical requirement from issue #73: containment must be
@@ -2649,6 +2650,11 @@ class TestContainmentDetection:
         data = await coordinator._async_update_data()
 
         assert data.inside_emergency_warning is True
+
+    @pytest.fixture
+    def api_response_with_far_centroid_but_containing_polygon(self) -> dict:
+        """Return a fresh far-centroid polygon response for tests."""
+        return self._far_centroid_containing_response()
 
     async def test_inside_watch_and_act_true_when_inside_severe(
         self,
@@ -7638,6 +7644,363 @@ class TestIssue247BoundedStateFetch:
             coordinator._fire_containment_events(returned)
         changed.assert_called_once()
         assert changed.call_args.kwargs["previous_alert_level"] == AlertLevel.ADVICE
+
+    async def test_partial_outside_upgrade_keeps_containment_tiers_consistent(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A partial outside emergency upgrade does not split sensor/event state."""
+        from custom_components.abcemergency.binary_sensor import (
+            CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS,
+            ABCEmergencyBinarySensor,
+        )
+        from custom_components.abcemergency.const import ContainmentState
+
+        prior = EmergencyIncident(
+            id="partial-upgrade",
+            headline="Synthetic partial upgrade",
+            alert_level=AlertLevel.ADVICE,
+            alert_text="Advice",
+            event_type="Bushfire",
+            event_icon="fire",
+            status="Active",
+            size=None,
+            source="Synthetic",
+            location=Coordinate(-37.1, 144.1),
+            updated=datetime.now(UTC),
+            distance_km=3,
+            official_warning_tier="Advice",
+        )
+        observed = replace(
+            prior,
+            alert_level=AlertLevel.EMERGENCY,
+            alert_text="Emergency Warning",
+            official_warning_tier="Emergency Warning",
+            distance_km=157.8,
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        coordinator._first_containment_check = False
+        coordinator._previous_containment_state = {
+            prior.id: ContainmentState(
+                was_containing=True,
+                alert_level=prior.alert_level,
+                alert_text=prior.alert_text,
+            )
+        }
+        coordinator._previously_containing_incidents = {prior.id: prior}
+        previous = CoordinatorData(
+            incidents=[prior],
+            containing_incidents=[prior],
+            inside_polygon=True,
+            inside_advice=True,
+            highest_containing_alert_level=AlertLevel.ADVICE,
+            instance_type=INSTANCE_TYPE_ZONE,
+            location_available=True,
+            current_latitude=-37.1,
+            current_longitude=144.1,
+        )
+        partial = CoordinatorData(
+            incidents=[observed],
+            feed_incomplete=True,
+            instance_type=INSTANCE_TYPE_ZONE,
+            location_available=True,
+            current_latitude=-37.1,
+            current_longitude=144.1,
+        )
+        retained = ABCEmergencyCoordinator._preserve_incomplete_snapshot(previous, partial)
+        coordinator.data = retained
+        emergency_description = next(
+            description
+            for description in CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS
+            if description.key == "inside_emergency_warning"
+        )
+        emergency_sensor = ABCEmergencyBinarySensor(
+            coordinator, mock_config_entry_zone, emergency_description
+        )
+        severity_events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed",
+            lambda event: severity_events.append(event),
+        )
+        coordinator._fire_containment_events(retained)
+        await hass.async_block_till_done()
+        assert emergency_sensor.is_on
+        assert retained.containing_incidents[0].alert_level == AlertLevel.EMERGENCY
+        assert retained.incidents[0].alert_level == AlertLevel.EMERGENCY
+        assert retained.inside_emergency_warning
+        assert retained.containing_incidents[0].distance_km == 157.8
+        assert retained.incidents[0].distance_km == 157.8
+        assert retained.containing_incidents[0].distance_km == observed.distance_km
+        current_containing_emergency = replace(observed, distance_km=277)
+        moved_out = replace(current_containing_emergency, alert_level=AlertLevel.ADVICE)
+        current_by_id_emergency = replace(current_containing_emergency, distance_km=180)
+        previous_advice = replace(
+            previous,
+            incidents=[prior],
+            containing_incidents=[prior],
+            highest_alert_level=AlertLevel.ADVICE,
+            highest_containing_alert_level=AlertLevel.ADVICE,
+        )
+        containing_only_upgrade = ABCEmergencyCoordinator._preserve_incomplete_snapshot(
+            previous_advice,
+            replace(
+                partial,
+                incidents=[],
+                containing_incidents=[observed],
+                incidents_by_type={"Bushfire": 1},
+            ),
+        )
+        assert containing_only_upgrade.containing_incidents[0].alert_level == AlertLevel.EMERGENCY
+        assert containing_only_upgrade.containing_incidents[0].distance_km == 157.8
+        current_by_id_snapshot = ABCEmergencyCoordinator._preserve_incomplete_snapshot(
+            previous,
+            replace(
+                partial,
+                incidents=[current_by_id_emergency],
+                containing_incidents=[current_by_id_emergency],
+            ),
+        )
+        assert current_by_id_snapshot.incidents[0].distance_km == 180
+        moved_out_snapshot = ABCEmergencyCoordinator._preserve_incomplete_snapshot(
+            previous,
+            replace(
+                partial,
+                incidents=[prior],
+                containing_incidents=[moved_out],
+                incidents_by_type={"Bushfire": 1},
+                highest_alert_level=AlertLevel.ADVICE,
+            ),
+        )
+        assert moved_out_snapshot.incidents[0].distance_km == 3
+        assert moved_out_snapshot.containing_incidents[0].distance_km == 277
+        assert len(severity_events) == 1
+        assert severity_events[0].data["new_alert_level"] == AlertLevel.EMERGENCY
+        assert (
+            coordinator._previous_containment_state[prior.id]["alert_level"] == AlertLevel.EMERGENCY
+        )
+
+    async def test_partial_outside_downgrade_keeps_sensor_and_events_conservative(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """Partial outside escalation must be reported after positive return."""
+        from custom_components.abcemergency.const import ContainmentState
+
+        incident = EmergencyIncident(
+            id="return-escalation",
+            headline="Alert",
+            alert_level=AlertLevel.EMERGENCY,
+            alert_text="Emergency Warning",
+            event_type="Bushfire",
+            event_icon="fire",
+            status="Active",
+            size=None,
+            source="ABC",
+            location=Coordinate(-37.1, 144.1),
+            updated=datetime.now(UTC),
+            distance_km=3,
+            hazard_severity="extreme",
+            official_warning_tier="Emergency Warning",
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-37.1,
+            longitude=144.1,
+        )
+        coordinator._first_containment_check = False
+        coordinator._previous_containment_state = {
+            incident.id: ContainmentState(
+                was_containing=True,
+                alert_level=AlertLevel.EMERGENCY,
+                alert_text="Emergency Warning",
+            )
+        }
+        coordinator._previously_containing_incidents = {incident.id: incident}
+        outside_partial = CoordinatorData(
+            incidents=[replace(incident, alert_level=AlertLevel.ADVICE, alert_text="Advice")],
+            feed_incomplete=True,
+            instance_type=INSTANCE_TYPE_ZONE,
+            location_available=True,
+            current_latitude=-37.1,
+            current_longitude=144.1,
+        )
+        previous_data = CoordinatorData(
+            incidents=[incident],
+            containing_incidents=[incident],
+            inside_polygon=True,
+            inside_emergency_warning=True,
+            inside_watch_and_act=True,
+            inside_advice=True,
+            highest_containing_alert_level=AlertLevel.EMERGENCY,
+            feed_incomplete=False,
+            instance_type=INSTANCE_TYPE_ZONE,
+            location_available=True,
+            current_latitude=-37.1,
+            current_longitude=144.1,
+        )
+        outside_partial = ABCEmergencyCoordinator._preserve_incomplete_snapshot(
+            previous_data, outside_partial
+        )
+        coordinator._fire_containment_events(outside_partial)
+        assert outside_partial.incidents[0].alert_level == AlertLevel.ADVICE
+        assert outside_partial.inside_emergency_warning
+        assert outside_partial.containing_incidents[0].alert_level == AlertLevel.EMERGENCY
+        assert outside_partial.highest_containing_alert_level == AlertLevel.EMERGENCY
+        assert outside_partial.highest_containing_official_warning_tier == "Emergency Warning"
+        assert (
+            coordinator._previous_containment_state[incident.id]["alert_level"]
+            == AlertLevel.EMERGENCY
+        )
+        returned = replace(
+            outside_partial,
+            containing_incidents=[incident],
+            inside_polygon=True,
+            feed_incomplete=False,
+        )
+        with patch.object(coordinator, "_fire_severity_changed_event") as changed:
+            coordinator._fire_containment_events(returned)
+        changed.assert_not_called()
+        assert (
+            coordinator._previous_containment_state[incident.id]["alert_level"]
+            == AlertLevel.EMERGENCY
+        )
+        from custom_components.abcemergency.binary_sensor import (
+            CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS,
+            ABCEmergencyBinarySensor,
+        )
+
+        emergency_sensor_description = next(
+            description
+            for description in CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS
+            if description.key == "inside_emergency_warning"
+        )
+        emergency_sensor = ABCEmergencyBinarySensor(
+            coordinator, mock_config_entry_zone, emergency_sensor_description
+        )
+        coordinator.data = outside_partial
+        assert emergency_sensor.is_on
+
+    async def test_partial_containment_only_downgrade_waits_for_complete_feed(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+    ) -> None:
+        """A far-centroid containing warning keeps its tier until complete coverage."""
+        from custom_components.abcemergency.binary_sensor import (
+            CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS,
+            ABCEmergencyBinarySensor,
+        )
+
+        api_response_with_far_centroid_but_containing_polygon = (
+            TestContainmentDetection._far_centroid_containing_response()
+        )
+        initial_response = deepcopy(api_response_with_far_centroid_but_containing_polygon)
+        initial_emergency = initial_response["emergencies"][0]
+        initial_emergency["alertLevelInfoPrepared"] = {
+            "text": "Emergency",
+            "level": "extreme",
+            "style": "extreme",
+        }
+        advice_response = deepcopy(api_response_with_far_centroid_but_containing_polygon)
+        advice_emergency = advice_response["emergencies"][0]
+        advice_emergency["alertLevelInfoPrepared"] = {
+            "text": "Advice",
+            "level": "moderate",
+            "style": "moderate",
+        }
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=initial_response)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        containment_events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed",
+            lambda event: containment_events.append(event),
+        )
+        emergency_sensor_description = next(
+            description
+            for description in CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS
+            if description.key == "inside_emergency_warning"
+        )
+        emergency_sensor = ABCEmergencyBinarySensor(
+            coordinator, mock_config_entry_zone, emergency_sensor_description
+        )
+
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert not coordinator.data.incidents
+        assert len(coordinator.data.containing_incidents) == 1
+        assert emergency_sensor.is_on
+
+        previous_data = coordinator.data
+        retained_nearby = ABCEmergencyCoordinator._preserve_incomplete_snapshot(
+            previous_data,
+            replace(
+                previous_data,
+                incidents=[
+                    replace(previous_data.containing_incidents[0], alert_level=AlertLevel.ADVICE)
+                ],
+                containing_incidents=[
+                    replace(previous_data.containing_incidents[0], alert_level=AlertLevel.ADVICE)
+                ],
+                feed_incomplete=True,
+            ),
+        )
+        assert retained_nearby.incidents[0].alert_level == AlertLevel.ADVICE
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=advice_response)
+        original_fetch = coordinator._fetch_states_filtered
+
+        async def partial_fetch(states: list[str]) -> tuple[list[Emergency], list[Feature], bool]:
+            emergencies, features, _ = await original_fetch(states)
+            coordinator._last_feed_incomplete = True
+            return emergencies, features, False
+
+        coordinator._fetch_states_filtered = partial_fetch  # type: ignore[method-assign]
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert coordinator.data.feed_incomplete
+        assert not coordinator.data.incidents
+        assert len(coordinator.data.containing_incidents) == 1
+        assert coordinator.data.containing_incidents[0].alert_level == AlertLevel.EMERGENCY
+        assert emergency_sensor.is_on
+        assert emergency_sensor.extra_state_attributes["count"] == 1
+        assert containment_events == []
+
+        async def complete_fetch(states: list[str]) -> tuple[list[Emergency], list[Feature], bool]:
+            emergencies, features, _ = await original_fetch(states)
+            coordinator._last_feed_incomplete = False
+            return emergencies, features, True
+
+        coordinator._fetch_states_filtered = complete_fetch  # type: ignore[method-assign]
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert not coordinator.data.feed_incomplete
+        assert len(coordinator.data.containing_incidents) == 1
+        assert coordinator.data.containing_incidents[0].alert_level == AlertLevel.ADVICE
+        assert not emergency_sensor.is_on
+        assert len(containment_events) == 1
+        assert containment_events[0].data["previous_alert_level"] == AlertLevel.EMERGENCY
+        assert containment_events[0].data["new_alert_level"] == AlertLevel.ADVICE
 
     async def test_partial_outside_then_complete_outside_fires_single_exit(
         self,

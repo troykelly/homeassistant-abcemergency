@@ -19,6 +19,7 @@ from homeassistant.helpers.typing import ConfigType
 from .const import CONF_PERSON_ENTITY_ID, DOMAIN, INSTANCE_TYPE_PERSON, INSTANCE_TYPE_STATE
 from .coordinator import SAME_LOCATION_KM, ABCEmergencyCoordinator
 from .helpers import calculate_distance
+from .models import CoordinatorData
 
 CONF_CONFIG_ENTRY_ID = "config_entry_id"
 CONF_EVENT_TYPE = "event_type"
@@ -66,14 +67,14 @@ if HAS_CLASS_CONDITION_API:
         def _async_check(self, **kwargs: Unpack[ConditionCheckParams]) -> bool:
             """Read the latest snapshot only; Core 2026.10 calls this on the condition itself."""
             coordinator = self._coordinator()
-            data = coordinator.data
+            data, succeeded = coordinator.latest_snapshot()
             if data is None:
                 raise ConditionErrorMessage("currently_covered", "no data snapshot available")
-            if not coordinator.last_update_success:
+            if not succeeded:
                 raise ConditionErrorMessage(
                     "currently_covered", "latest feed update failed; coverage unknown"
                 )
-            person = self._person_position(coordinator)
+            person = self._person_position(data)
             if (
                 not data.location_available
                 or data.instance_type == INSTANCE_TYPE_STATE
@@ -89,11 +90,8 @@ if HAS_CLASS_CONDITION_API:
                 raise ConditionErrorMessage("currently_covered", "coverage unknown")
             return covered
 
-        def _person_position(
-            self, coordinator: ABCEmergencyCoordinator
-        ) -> Literal["current", "moved", "lost"]:
+        def _person_position(self, data: CoordinatorData) -> Literal["current", "moved", "lost"]:
             """Compare the monitored person's position now with the snapshot."""
-            data = coordinator.data
             if data.instance_type != INSTANCE_TYPE_PERSON:
                 return "current"
             entry = self._hass.config_entries.async_get_entry(self._entry_id)

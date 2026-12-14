@@ -426,7 +426,8 @@ These sensors count incidents by Australian Warning System alert level. Availabl
 | `incidents` | list | Array of Emergency Warning incidents |
 | `entity_ids` | list | Array of geo_location entity IDs |
 | `containing_count` | int | Number of Emergency Warning polygons containing your location (Zone/Person only) |
-| `feed_complete` | bool | `false` when source data can omit warnings or records |
+| `feed_complete` | bool | `false` when source data can omit warnings or records. `true` does not mean that the count is exact |
+| `count_may_be_incomplete` | bool | `true` when an incident of this tier can be missing. See [zero and unknown](#tier-count-zero-and-unknown) |
 
 **Example attributes:**
 ```yaml
@@ -466,7 +467,8 @@ containing_count: 1
 | `incidents` | list | Array of Watch and Act incidents |
 | `entity_ids` | list | Array of geo_location entity IDs |
 | `containing_count` | int | Number of Watch and Act polygons containing your location (Zone/Person only) |
-| `feed_complete` | bool | `false` when source data can omit warnings or records |
+| `feed_complete` | bool | `false` when source data can omit warnings or records. `true` does not mean that the count is exact |
+| `count_may_be_incomplete` | bool | `true` when an incident of this tier can be missing. See [zero and unknown](#tier-count-zero-and-unknown) |
 
 ---
 
@@ -490,22 +492,43 @@ containing_count: 1
 | `incidents` | list | Array of Advice incidents |
 | `entity_ids` | list | Array of geo_location entity IDs |
 | `containing_count` | int | Number of Advice polygons containing your location (Zone/Person only) |
-| `feed_complete` | bool | `false` when source data can omit warnings or records |
+| `feed_complete` | bool | `false` when source data can omit warnings or records. `true` does not mean that the count is exact |
+| `count_may_be_incomplete` | bool | `true` when an incident of this tier can be missing. See [zero and unknown](#tier-count-zero-and-unknown) |
 
 #### Tier count zero and unknown
 
 This applies to `emergency_warnings`, `watch_and_acts` and `advices`.
 
-| State | `feed_complete` | Meaning |
-|-------|-----------------|---------|
-| `0` | `true` | No incident with this official tier is in your configured radius (or state). |
-| `1` or more | `true` | The number of incidents with this official tier in your configured radius (or state). |
-| `1` or more | `false` | Not exact. The count can include incidents kept from an earlier check, and can miss others. |
-| `unknown` | `false` | No incident with this tier was read, but the feed is incomplete. This is not zero. |
-| `unknown` | `true` | A warning area of this tier contains your location, but its reported point is outside your radius. |
+Each count includes incidents with that official tier that are inside your
+configured radius (or state). For zone and person entries it also includes a
+warning area of that tier that covers your location, when its reported point is
+outside the radius. `containing_count` counts the areas that cover you.
+
+`count_may_be_incomplete` is `true` when at least one of these is true:
+
+- The feed is incomplete (`feed_complete` is `false`).
+- A listed incident has no recognized official tier and is not a plain information record.
+- Records of one incident from different feeds disagree on tier or geometry.
+
+| State | `count_may_be_incomplete` | Meaning |
+|-------|---------------------------|---------|
+| `0` | `false` | No incident of this tier was found. This is not an all-clear. |
+| `1` or more | `false` | The number of incidents of this tier that were found. |
+| `1` or more | `true` | Not exact. It can miss incidents, or include incidents kept from an earlier check. |
+| `unknown` | `true` | No incident of this tier was found, but one can be missing. This is not zero. |
 | `unavailable` | — | The last check failed, or the location is not available. |
 
-`unknown` and `unavailable` are not an all-clear. Check official warnings. A `numeric_state` trigger or condition does not match these two states.
+`feed_complete` only says that the source records were read. It does not say
+that a count is exact or that you are safe. Check official warnings.
+
+A `numeric_state` trigger or condition does not match `unknown` or
+`unavailable`. A template such as `states(...) | int(0)` turns both into `0`.
+Replace it, and test with `has_value()` before you compare:
+
+```yaml
+{% set entity = 'sensor.abc_emergency_home_advices' %}
+{{ has_value(entity) and states(entity) | int > 0 }}
+```
 
 ---
 

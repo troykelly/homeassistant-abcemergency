@@ -295,29 +295,45 @@ def _get_incidents_list_by_alert_level_attrs(
     return result
 
 
-def _tier_count(data: CoordinatorData, alert_level: str) -> int | None:
-    """Return the official-tier count, or None when zero cannot be proven.
+def _tier_incidents(data: CoordinatorData, alert_level: str) -> list[dict[str, Any]]:
+    """Return the tier's incidents inside the radius or covering the location."""
+    nearby = _projection_incidents(data).by_level.get(alert_level, ())
+    ids = {attributes["id"] for attributes in nearby}
+    return [dict(attributes) for attributes in nearby] + [
+        _incident_to_dict(incident)
+        for incident in data.containing_incidents
+        if incident.alert_level == alert_level and incident.id not in ids
+    ]
 
-    Observed warnings stay numbers. A zero needs a complete feed and no
-    warning area of that tier around the monitored point, including one whose
-    centre is outside the radius (issue #150).
-    """
-    count = len(_projection_incidents(data).by_level.get(alert_level, ()))
+
+def _count_may_be_incomplete(data: CoordinatorData) -> bool:
+    """Whether an incident of some tier may be missing from the tier counts."""
+    return (
+        not data.feed_complete
+        or data.tier_conflict
+        or any(i.tier_unresolved for i in (*data.incidents, *data.containing_incidents))
+    )
+
+
+def _tier_count(data: CoordinatorData, alert_level: str) -> int | None:
+    """Return the official-tier count, or None when zero cannot be proven (#150)."""
+    count = len(_tier_incidents(data, alert_level))
     if count:
         return count
-    if not data.feed_complete or any(
-        incident.alert_level == alert_level for incident in data.containing_incidents
-    ):
-        return None
-    return 0
+    return None if _count_may_be_incomplete(data) else 0
 
 
 def _get_tier_count_attrs(data: CoordinatorData, alert_level: str) -> dict[str, Any]:
     """Get tier-count attributes, including whether the count can be exact."""
-    return {
-        **_get_incidents_list_by_alert_level_attrs(data, alert_level),
-        "feed_complete": data.feed_complete,
-    }
+    attrs = _get_incidents_list_by_alert_level_attrs(data, alert_level)
+    attrs["incidents"] = _tier_incidents(data, alert_level)
+    if data.instance_type != INSTANCE_TYPE_STATE:
+        attrs["containing_count"] = sum(
+            bool(incident["contains_point"]) for incident in attrs["incidents"]
+        )
+    attrs["feed_complete"] = data.feed_complete
+    attrs["count_may_be_incomplete"] = _count_may_be_incomplete(data)
+    return attrs
 
 
 # Sensors for all instance types

@@ -520,16 +520,19 @@ class TestPerSnapshotIncidentProjection:
                     "incidents": emergency_records,
                     "containing_count": None,
                     "feed_complete": True,
+                    "count_may_be_incomplete": False,
                 },
                 "watch_and_acts": {
                     "incidents": watch_records,
                     "containing_count": None,
                     "feed_complete": True,
+                    "count_may_be_incomplete": False,
                 },
                 "advices": {
                     "incidents": advice_records,
                     "containing_count": None,
                     "feed_complete": True,
+                    "count_may_be_incomplete": False,
                 },
             },
             INSTANCE_TYPE_ZONE: {
@@ -573,16 +576,19 @@ class TestPerSnapshotIncidentProjection:
                     "incidents": emergency_records,
                     "containing_count": 2,
                     "feed_complete": True,
+                    "count_may_be_incomplete": False,
                 },
                 "watch_and_acts": {
                     "incidents": watch_records,
                     "containing_count": 2,
                     "feed_complete": True,
+                    "count_may_be_incomplete": False,
                 },
                 "advices": {
                     "incidents": advice_records,
                     "containing_count": 1,
                     "feed_complete": True,
+                    "count_may_be_incomplete": False,
                 },
             },
             INSTANCE_TYPE_PERSON: {
@@ -626,16 +632,19 @@ class TestPerSnapshotIncidentProjection:
                     "incidents": emergency_records,
                     "containing_count": 2,
                     "feed_complete": True,
+                    "count_may_be_incomplete": False,
                 },
                 "watch_and_acts": {
                     "incidents": watch_records,
                     "containing_count": 2,
                     "feed_complete": True,
+                    "count_may_be_incomplete": False,
                 },
                 "advices": {
                     "incidents": advice_records,
                     "containing_count": 1,
                     "feed_complete": True,
+                    "count_may_be_incomplete": False,
                 },
             },
         }

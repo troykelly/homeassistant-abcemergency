@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
-- **Official-tier counts no longer report an unproven zero** - `sensor.*_emergency_warnings`, `sensor.*_watch_and_acts` and `sensor.*_advices` are now `unknown`, not `0`, when the feed is incomplete or a warning area of that tier contains the location from outside the radius. Observed counts stay numbers, and each sensor gains a `feed_complete` attribute. An automation that compares these sensors with `0` no longer matches in those cases. See [zero and unknown](docs/entities.md#tier-count-zero-and-unknown) (#150)
+- **Official-tier counts no longer report an unproven zero** - `sensor.*_emergency_warnings`, `sensor.*_watch_and_acts` and `sensor.*_advices` are now `unknown`, not `0`, when the feed is incomplete, a listed incident has no recognized official tier, or feeds disagree on one incident. A warning area that covers the location now counts even when its reported point is outside the radius. Each sensor gains `feed_complete` and `count_may_be_incomplete`. Automations that compare with `0` no longer match while the count is `unknown`, and templates with `int(0)` still read it as `0`: check them. See [zero and unknown](docs/entities.md#tier-count-zero-and-unknown) (#150)
 
 ### Added
 

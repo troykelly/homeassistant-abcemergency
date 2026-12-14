@@ -2,25 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from homeassistant.core import HomeAssistant
+from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
+from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
     CONF_STATE,
+    CONF_ZONE_NAME,
     DOMAIN,
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
-    AlertLevel,
 )
-from custom_components.abcemergency.models import CoordinatorData, EmergencyIncident
-from custom_components.abcemergency.sensor import COMMON_SENSOR_DESCRIPTIONS
 
 _TIER_KEYS = ("advices", "watch_and_acts", "emergency_warnings")
 _TEXT = {"moderate": "Advice", "severe": "Watch and Act", "extreme": "Emergency", "minor": ""}
@@ -79,7 +79,7 @@ def _response(*levels: str, unreadable: int = 0) -> dict[str, Any]:
     }
 
 
-Poll = Callable[[dict[str, Any]], Awaitable[dict[str, tuple[str, object]]]]
+Poll = Any
 
 
 @pytest.fixture
@@ -98,6 +98,8 @@ async def poll(hass: HomeAssistant) -> Any:
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
+        flags: dict[str, object] = {}
+
         async def _poll(response: dict[str, Any]) -> dict[str, tuple[str, object]]:
             client.async_get_emergencies_by_state.return_value = response
             await hass.data[DOMAIN][entry.entry_id].async_refresh()
@@ -112,8 +114,10 @@ async def poll(hass: HomeAssistant) -> Any:
                 state = hass.states.get(entity_id)
                 assert state is not None
                 result[key] = (state.state, state.attributes.get("feed_complete"))
+                flags[key] = state.attributes.get("count_may_be_incomplete")
             return result
 
+        _poll.incomplete = lambda: dict(flags)  # type: ignore[attr-defined]
         yield _poll
         assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -150,18 +154,142 @@ async def test_zero_returns_after_the_feed_recovers(poll: Poll) -> None:
     assert await poll(_response()) == dict.fromkeys(_TIER_KEYS, ("0", True))
 
 
+def _unofficial(text: str, severity: str) -> dict[str, Any]:
+    """Return a feed with one card whose tier text and severity are given."""
+    response = _response("moderate")
+    response["emergencies"][0]["alertLevelInfoPrepared"] = {
+        "text": text,
+        "level": severity,
+        "style": severity,
+    }
+    del response["features"][0]["properties"]["alertLevel"]
+    return response
+
+
 @pytest.mark.parametrize(
-    ("key", "level"),
+    ("text", "severity"),
+    [("Warning", "moderate"), ("Prepare now", "minor"), ("", "severe"), ("", "catastrophic")],
+)
+async def test_unresolved_tier_never_gives_a_zero(poll: Poll, text: str, severity: str) -> None:
+    """An incident without a resolved tier could belong to any tier."""
+    result = await poll(_unofficial(text, severity))
+    assert result == dict.fromkeys(_TIER_KEYS, ("unknown", True))
+    assert poll.incomplete() == dict.fromkeys(_TIER_KEYS, True)
+
+
+@pytest.mark.parametrize("text", ["", "Information"])
+async def test_information_incident_does_not_hide_a_zero(poll: Poll, text: str) -> None:
+    """A recognised information record is not a warning."""
+    assert await poll(_unofficial(text, "minor")) == dict.fromkeys(_TIER_KEYS, ("0", True))
+    assert poll.incomplete() == dict.fromkeys(_TIER_KEYS, False)
+
+
+async def test_observed_count_beside_an_unresolved_tier_is_flagged(poll: Poll) -> None:
+    """An observed number stays, and is marked as possibly incomplete."""
+    response = _response("moderate", "severe")
+    response["emergencies"][1]["alertLevelInfoPrepared"]["text"] = "Warning"
+    del response["features"][1]["properties"]["alertLevel"]
+    result = await poll(response)
+    assert result["advices"] == ("1", True)
+    assert result["watch_and_acts"] == ("unknown", True)
+    assert poll.incomplete() == dict.fromkeys(_TIER_KEYS, True)
+
+
+@asynccontextmanager
+async def _zone(
+    hass: HomeAssistant, client: MagicMock, feed_states: list[str]
+) -> AsyncIterator[Callable[[str], State]]:
+    """Load a zone entry over synthetic feeds and yield a state reader."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="ABC Emergency (Home)",
+        data={
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE,
+            CONF_ZONE_NAME: "Home",
+            CONF_LATITUDE: -33.87,
+            CONF_LONGITUDE: 151.2,
+        },
+        unique_id="abc_emergency_zone_home",
+        version=3,
+    )
+    entry.add_to_hass(hass)
+    with (
+        patch("custom_components.abcemergency.ABCEmergencyClient", return_value=client),
+        patch(
+            "custom_components.abcemergency.coordinator.get_states_for_radius",
+            return_value=feed_states,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        def _state(key: str) -> State:
+            entity_id = er.async_get(hass).async_get_entity_id(
+                "sensor", DOMAIN, f"{entry.entry_id}_{key}"
+            )
+            assert entity_id is not None
+            state = hass.states.get(entity_id)
+            assert state is not None
+            return state
+
+        yield _state
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+def _zone_response(*, nearby: bool) -> dict[str, Any]:
+    """Return an Emergency Warning area over the zone, reported far away."""
+    response = _response(*("extreme",) * (2 if nearby else 1))
+    ring = [[151.0, -34.0], [151.4, -34.0], [151.4, -33.7], [151.0, -33.7], [151.0, -34.0]]
+    area = {"type": "MultiPolygon", "coordinates": [[ring]]}
+    far = {"type": "Point", "coordinates": [149.0, -33.87]}
+    response["emergencies"][0]["geometry"]["geometries"] = [far, area]
+    response["features"][0]["geometry"] = {"type": "GeometryCollection", "geometries": [far, area]}
+    return response
+
+
+@pytest.mark.parametrize(("nearby", "count"), [(False, "1"), (True, "2")])
+async def test_covering_warning_outside_the_radius_is_counted(
+    hass: HomeAssistant, nearby: bool, count: str
+) -> None:
+    """A warning area over the zone is never hidden by the radius."""
+    client = MagicMock()
+    client.async_get_emergencies_by_state = AsyncMock(return_value=_zone_response(nearby=nearby))
+    async with _zone(hass, client, ["nsw"]) as states:
+        state = states("emergency_warnings")
+        assert state.state == count
+        assert state.attributes["containing_count"] == 1
+        assert len(state.attributes["incidents"]) == int(count)
+        assert state.attributes["count_may_be_incomplete"] is False
+
+
+def _feed(state: str, level: str) -> dict[str, Any]:
+    """Return one state's record of the incident that both feeds list."""
+    response = _response(level)
+    for record in (*response["emergencies"], *response["features"]):
+        record["id"] = "SYNTH-DUP"
+    properties = response["features"][0]["properties"]
+    properties["id"] = "SYNTH-DUP"
+    properties["state"] = state
+    return response
+
+
+@pytest.mark.parametrize(
+    ("levels", "counts"),
     [
-        ("advices", AlertLevel.ADVICE),
-        ("watch_and_acts", AlertLevel.WATCH_AND_ACT),
-        ("emergency_warnings", AlertLevel.EMERGENCY),
+        (("moderate", "extreme"), ("1", "unknown", "unknown")),
+        (("extreme", "moderate"), ("unknown", "unknown", "1")),
+        (("moderate", "moderate"), ("1", "0", "0")),
     ],
 )
-def test_containing_warning_outside_the_radius_is_not_counted_as_zero(key: str, level: str) -> None:
-    """A warning area around the location forbids a zero for its tier."""
-    containing = MagicMock(spec=EmergencyIncident)
-    containing.alert_level = level
-    data = CoordinatorData(instance_type=INSTANCE_TYPE_ZONE, containing_incidents=[containing])
-    values = {d.key: d.value_fn(data) for d in COMMON_SENSOR_DESCRIPTIONS if d.key in _TIER_KEYS}
-    assert values == {other: None if other == key else 0 for other in _TIER_KEYS}
+async def test_conflicting_feeds_never_give_a_zero(
+    hass: HomeAssistant, levels: tuple[str, str], counts: tuple[str, str, str]
+) -> None:
+    """Feeds that disagree on one incident prove no tier absent, in either order."""
+    feeds = dict(zip(("nsw", "vic"), map(_feed, ("nsw", "vic"), levels), strict=True))
+    client = MagicMock()
+    client.async_get_emergencies_by_state = AsyncMock(side_effect=lambda state: feeds[state])
+    conflict = levels[0] != levels[1]
+    async with _zone(hass, client, ["nsw", "vic"]) as states:
+        assert tuple(states(key).state for key in _TIER_KEYS) == counts
+        for key in _TIER_KEYS:
+            assert states(key).attributes["count_may_be_incomplete"] is conflict

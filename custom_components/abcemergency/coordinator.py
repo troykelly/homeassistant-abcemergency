@@ -428,6 +428,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
+        self._last_tier_conflict: bool = False
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
         self._geometry_work_generation = 0
         self._geometry_cache_valid = True
@@ -872,6 +873,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if data.feed_incomplete:
             self._last_feed_incomplete = True
             data = replace(data, alert_unclassified=True)
+        data = replace(data, tier_conflict=self._last_tier_conflict)
 
         # Ignore a refresh that completes after the entry was unloaded or removed.
         if not self._is_current_entry() or self._history_removed:
@@ -1187,10 +1189,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Raises:
             UpdateFailed: If every requested state fetch fails.
         """
-        self._last_feed_incomplete = False
+        self._last_feed_incomplete = self._last_tier_conflict = False
         filtered_all: list[Emergency] = []
         features_all: list[Feature] = []
-        seen_ids: set[str] = set()
+        seen: dict[str, tuple[object, object]] = {}
         failures: list[tuple[str, Exception]] = []
 
         async def fetch(
@@ -1227,11 +1229,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             features = response.get("features", [])
             features_all.extend(features)
             emergencies = response["emergencies"]
+            mapped = self._feature_alert_metadata(features)
             for emergency in self._filter_emergencies_by_state(emergencies, features, state):
                 emergency_id = emergency.get("id", "")
-                if emergency_id and emergency_id in seen_ids:
+                matched = mapped.get(emergency_id, _EMPTY_FEATURE_METADATA)
+                facts = (
+                    (emergency.get("alertLevelInfoPrepared"), emergency.get("geometry")),
+                    (matched.alert_level, matched.alert_type, matched.alert_info),
+                )
+                if emergency_id and emergency_id in seen:
+                    # The first record is kept, so the other one's tier is lost.
+                    self._last_tier_conflict |= seen[emergency_id] != facts
                     continue
-                seen_ids.add(emergency_id)
+                seen[emergency_id] = facts
                 filtered_all.append(emergency)
 
         # Partial failure keeps successful incidents (issue #122), but the snapshot is
@@ -1808,6 +1818,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             alert_text=warning_levels.alert_text,
             hazard_severity=warning_levels.hazard_severity,
             official_warning_tier=warning_levels.official_warning_tier,
+            tier_unresolved=warning_levels.tier_unresolved,
             warning_freshness=freshness,
             warning_age_seconds=age_seconds,
             event_type=emergency["eventLabelPrepared"]["labelText"],

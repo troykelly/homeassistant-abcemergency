@@ -17,6 +17,7 @@ class WarningLevels:
     alert_level: str
     alert_text: str
     official_warning_tier: str | None
+    tier_unresolved: bool = False
 
 
 _OFFICIAL_TIER_TO_LEVEL: dict[str, tuple[str, str]] = {
@@ -67,6 +68,7 @@ def resolve_warning_levels(
         raw_tier = nested_text.strip().casefold()
     else:
         raw_tier = ""
+    stated = (prepared_text or feature_alert_level or nested_text).strip().casefold()
     if alert_type and alert_type.casefold() not in {"warning", "watch", "advice"}:
         raw_tier = ""
 
@@ -79,6 +81,8 @@ def resolve_warning_levels(
             alert_level="minor" if hazard_severity == "minor" else "",
             alert_text="",
             official_warning_tier=None,
+            # Only a plain information record is known not to be a warning.
+            tier_unresolved=not (hazard_severity == "minor" and stated in {"", "information"}),
         )
 
     alert_level, official_tier = resolved

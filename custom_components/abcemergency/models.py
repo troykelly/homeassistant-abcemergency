@@ -85,6 +85,7 @@ class EmergencyIncident:
     updated: datetime
     hazard_severity: str = ""
     official_warning_tier: str | None = None
+    tier_unresolved: bool = False
     warning_freshness: str = "current"
     warning_age_seconds: int | None = None
     instructions: str | None = None
@@ -174,6 +175,7 @@ class CoordinatorData:
             or None before the first success. Separate from incident update times.
         feed_complete: Whether all source records could be parsed.
         feed_incomplete: Whether source data may omit warnings or records.
+        tier_conflict: Whether records of one incident disagree on tier or geometry.
     """
 
     incidents: list[EmergencyIncident] = field(default_factory=list)
@@ -200,6 +202,7 @@ class CoordinatorData:
     last_successful_feed_check: datetime | None = None
     alert_unclassified: bool = False
     feed_incomplete: bool = False
+    tier_conflict: bool = False
     geometry_generation: int | None = None
     _sensor_projection: object | None = field(default=None, init=False, repr=False, compare=False)
     _binary_projection: object | None = field(default=None, init=False, repr=False, compare=False)

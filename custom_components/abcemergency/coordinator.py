@@ -1615,11 +1615,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Determine compatibility alert level and explicit official AWS tier.
         highest_alert_level = self._get_highest_alert_level(nearby_incidents)
         highest_official_warning_tier = self._get_highest_official_warning_tier(nearby_incidents)
-        # Raw hazard covers both sets: a covering polygon can have a distant
-        # centroid (issue #278). Official tiers below stay as they were.
-        highest_severity = highest_hazard_severity(
-            [i.hazard_severity for i in (*nearby_incidents, *containing_incidents)]
-        )
+        highest_severity = highest_hazard_severity([i.hazard_severity for i in nearby_incidents])
 
         # Count incidents by type (for nearby incidents)
         incidents_by_type: dict[str, int] = {}

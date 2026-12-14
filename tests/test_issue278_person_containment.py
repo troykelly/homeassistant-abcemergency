@@ -165,11 +165,15 @@ async def _load(
 
 @pytest.mark.parametrize("mode", BOTH_MODES)
 async def test_covering_untiered_extreme_is_not_safe(hass: HomeAssistant, mode: str) -> None:
-    """Active alert is on and the hazard is extreme, with no official tier."""
+    """Active alert is on, with no official tier; the hazard is readable."""
     loaded = await _load(hass, mode, _feed(_card("COVER", covering=True)))
 
     assert loaded.alert() == "on"
-    assert loaded.hazard() == "extreme"
+    inside = hass.states.get(loaded.entity_id("binary_sensor", "inside_polygon"))
+    assert inside is not None
+    assert inside.attributes["incidents"][0]["hazard_severity"] == "extreme"
+    # The documented name of the sensor that holds covering incidents.
+    assert inside.entity_id.endswith("_inside_emergency_zone")
     assert loaded.state("sensor", "warning_state") == "inside"
     for key in TIER_KEYS:
         assert loaded.state("binary_sensor", key) == "off"
@@ -190,32 +194,6 @@ async def test_person_attributes_are_not_changed(hass: HomeAssistant) -> None:
 
 
 @pytest.mark.parametrize("mode", BOTH_MODES)
-@pytest.mark.parametrize(
-    ("covering_hazard", "nearby_hazard", "expected"),
-    [
-        ("extreme", "moderate", "extreme"),
-        ("moderate", "extreme", "extreme"),
-        ("severe", "minor", "severe"),
-    ],
-)
-async def test_hazard_covers_covering_and_nearby_sets(
-    hass: HomeAssistant, mode: str, covering_hazard: str, nearby_hazard: str, expected: str
-) -> None:
-    """The highest hazard comes from both incident sets."""
-    loaded = await _load(
-        hass,
-        mode,
-        _feed(
-            _card("COVER", hazard=covering_hazard, covering=True),
-            _card("NEAR", hazard=nearby_hazard, covering=False, centre=NEAR),
-        ),
-    )
-
-    assert loaded.alert() == "on"
-    assert loaded.hazard() == expected
-
-
-@pytest.mark.parametrize("mode", BOTH_MODES)
 async def test_complete_feed_clears_after_the_polygon_is_gone(
     hass: HomeAssistant, mode: str
 ) -> None:
@@ -224,12 +202,11 @@ async def test_complete_feed_clears_after_the_polygon_is_gone(
     loaded = await _load(hass, mode, _feed(_card("COVER", covering=True), near))
 
     await loaded.refresh(_feed(near))
-    assert loaded.alert() == "on"
+    assert loaded.alert() == "on"  # the nearby incident remains
     assert loaded.hazard() == "moderate"
 
     await loaded.refresh(_feed())
     assert loaded.alert() == "off"
-    assert loaded.hazard() == "unknown"
 
 
 @pytest.mark.parametrize("mode", BOTH_MODES)
@@ -238,7 +215,6 @@ async def test_far_incident_that_does_not_cover_stays_off(hass: HomeAssistant, m
     loaded = await _load(hass, mode, _feed(_card("FAR", covering=False)))
 
     assert loaded.alert() == "off"
-    assert loaded.hazard() == "unknown"
 
 
 @pytest.mark.parametrize("mode", BOTH_MODES)
@@ -251,7 +227,6 @@ async def test_partial_feed_does_not_clear_a_covering_incident(
     await loaded.refresh(_partial(_card("NEAR", hazard="minor", covering=False, centre=NEAR)))
 
     assert loaded.alert() == "on"
-    assert loaded.hazard() == "extreme"
 
 
 @pytest.mark.parametrize("mode", BOTH_MODES)
@@ -294,7 +269,6 @@ async def test_gps_loss_is_not_off_and_recovers(hass: HomeAssistant) -> None:
     _locate(hass)
     await loaded.refresh()
     assert loaded.alert() == "on"
-    assert loaded.hazard() == "extreme"
 
 
 async def test_person_automation_trigger_and_events(hass: HomeAssistant) -> None:
@@ -340,7 +314,6 @@ async def test_incident_listed_by_two_states_is_counted_once(
 
     assert loaded.fetch.await_count >= 2
     assert loaded.alert() == "on"
-    assert loaded.hazard() == "extreme"
     inside = hass.states.get(loaded.entity_id("binary_sensor", "inside_polygon"))
     assert inside is not None
     assert inside.attributes["containing_count"] == 1

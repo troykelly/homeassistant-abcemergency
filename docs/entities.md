@@ -1146,9 +1146,11 @@ This includes:
 - A map entry without a shape that fits records at two places is used for neither.
 - A ring with an edge that crosses the 180th meridian is not supported. It proves nothing and `feed_complete` is `false`.
 - Differences of case and spacing between map entries are not a disagreement.
-- A fault in a listed record (unreadable field, empty or unknown shape, missing map entry) holds only that record. Cleared incidents leave at once.
+- A fault in a listed record (unreadable field, empty or unknown shape, missing map entry) holds that record and every earlier record that the poll does not list. Another warning that is still listed and has moved away leaves at once.
 - Every point of a map entry must agree with the record. A map tier higher than the card states is not used, and `feed_complete` is `false`.
 - A cancelled copy never stands for an active copy of the same ID and tier.
+- Cards of one ID that name different agencies disagree.
+- `abc_emergency_containment_severity_changed` needs the same agency and the same warning link, or an unchanged place when a link is missing. Otherwise the record gets `abc_emergency_entered_polygon`.
 - When another agency reuses an ID, its warning gets an `abc_emergency_entered_polygon` event, not a severity change.
 - A state tag removes a record only when every map entry of its ID is verified and names a known state. Otherwise the record is kept and `feed_complete` is `false`.
 - When map data contradicts a record, for example another area, two different IDs, or `incident` for a record with a stated tier, `feed_complete` is `false`. No tier is taken from that entry. The tier that the card itself states stays. These are disagreements, not a failed check.

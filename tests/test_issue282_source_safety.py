@@ -1743,7 +1743,7 @@ def test_a_map_area_that_cannot_be_built_is_not_the_same_place() -> None:
 
 
 @pytest.mark.parametrize("mode", LOCATION_MODES)
-async def test_a_record_fault_retains_no_count_or_nearest_of_a_cleared_warning(
+async def test_a_record_fault_cannot_prove_an_absent_warning_gone(
     hass: HomeAssistant, mode: str
 ) -> None:
     cleared = [_emergency(incident_id="GONE-1"), _emergency(incident_id="GONE-2")]
@@ -1754,12 +1754,10 @@ async def test_a_record_fault_retains_no_count_or_nearest_of_a_cleared_warning(
     await loaded.refresh(_by_state(nsw=_feed(broken)))
 
     assert loaded.complete() is False
-    assert loaded.sensor("incidents_nearby").state == "1"
-    assert loaded.sensor("incidents_total").state == "1"
+    assert loaded.sensor("incidents_nearby").state == "3"
+    assert loaded.sensor("incidents_total").state == "3"
     listed = loaded.sensor("incidents_nearby").attributes["incidents"]
-    assert [item["id"] for item in listed] == ["OTHER"]
-    nearest = loaded.sensor("nearest_incident")
-    assert "GONE" not in str(dict(nearest.attributes))
+    assert {item["id"] for item in listed} == {"GONE-1", "GONE-2", "OTHER"}
 
 
 @pytest.mark.parametrize("reverse", ORDERS)
@@ -2125,3 +2123,269 @@ async def test_a_card_without_a_usable_id_is_not_counted(
     loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=feed))
 
     assert loaded.complete() is False
+
+
+@pytest.mark.parametrize("mode", ALL_MODES)
+@pytest.mark.parametrize("reverse", ORDERS)
+async def test_count_gap_keeps_covering_emergency_with_lost_identity(hass, freezer, mode, reverse):
+    old = _emergency(incident_id="LOCAL", covering=True)
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old)))
+    before = loaded.sensor("last_successful_feed_check").state
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    a, b = _card("A", centre=FAR), _card("B", centre=FAR)
+    feed = _feed(*(b, a) if reverse else (a, b))
+    # 'B' still provides a real, usable ID. A record with an unreadable icon must
+    # not manufacture a count gap if ABC's count really describes those IDs.
+    del b["eventLabelPrepared"]["icon"]
+    feed["incidentsNumber"] = 3
+    freezer.tick(timedelta(minutes=5))
+    await loaded.refresh(_by_state(nsw=feed))
+    assert (
+        loaded.complete(),
+        loaded.binary("emergency_warning"),
+        loaded.sensor("last_successful_feed_check").state,
+        len(exits),
+    ) == (False, "on", before, 0)
+
+
+@pytest.mark.parametrize("mode", ALL_MODES)
+@pytest.mark.parametrize("reverse", ORDERS)
+async def test_agency_only_reuse_cannot_establish_old_emergency_downgrade(
+    hass, freezer, mode, reverse
+):
+    old = _emergency("DUP") if False else _emergency(covering=True, source="First Agency")
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old)))
+    level = async_capture_events(hass, "abc_emergency_containment_severity_changed")
+    a = _advice(covering=True, source="Second Agency")
+    b = deepcopy(a)
+    b["cardBody"]["source"] = "Third Agency"
+    feed = _feed(*(b, a) if reverse else (a, b))
+    freezer.tick(timedelta(minutes=5))
+    await loaded.refresh(_by_state(nsw=feed))
+    observed = (
+        loaded.complete(),
+        loaded.binary("emergency_warning"),
+        [e.data["new_alert_level"] for e in level],
+    )
+    assert observed[0] is False and observed[1] != "off" and "moderate" not in observed[2], observed
+
+
+@pytest.mark.parametrize("mode", [INSTANCE_TYPE_ZONE, INSTANCE_TYPE_PERSON])
+@pytest.mark.parametrize("reverse", ORDERS)
+async def test_count_gap_same_agency_different_impact_area_cannot_fake_escalation(
+    hass, mode, reverse
+):
+    old = _advice(covering=True)
+    old["to"] = "/emergency/warning/local-advice"
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old)))
+    level = async_capture_events(hass, "abc_emergency_containment_severity_changed")
+    new = _emergency(covering=True)
+    new["to"] = "/emergency/warning/different-emergency"
+    new["geometry"]["geometries"][1]["coordinates"] = [_square(LON + 0.05, LAT, 0.09)]
+    irrelevant = _card(centre=FAR, source="Another agency")
+    feed = _feed(*(irrelevant, new) if reverse else (new, irrelevant))
+    feed["incidentsNumber"] = 2
+    await loaded.refresh(_by_state(nsw=feed))
+    assert not loaded.complete()
+    assert loaded.binary("inside_emergency_warning") == "on"
+    assert not level, [
+        (
+            e.data["source"],
+            e.data["warning_url"],
+            e.data["previous_alert_level"],
+            e.data["new_alert_level"],
+        )
+        for e in level
+    ]
+
+
+def _reverse_keys(item):
+    if isinstance(item, dict):
+        return {k: _reverse_keys(v) for k, v in reversed(tuple(item.items()))}
+    if isinstance(item, list):
+        return [_reverse_keys(v) for v in item]
+    return item
+
+
+@pytest.mark.parametrize("mode", ALL_MODES)
+@pytest.mark.parametrize("reverse", ORDERS)
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "outer",
+        "nested",
+        "tier",
+        "status",
+        "agency",
+        "cancel",
+        "time",
+        "numeric",
+        "equality",
+        "unicode",
+    ],
+)
+async def test_missing_count_keeps_known_positive(hass, freezer, mode, reverse, kind):
+    old = _emergency(incident_id="ORIGINAL", covering=True)
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old)))
+    before = loaded.sensor("last_successful_feed_check").state
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    severity = async_capture_events(hass, "abc_emergency_containment_severity_changed")
+    a = _card("OTHER", centre=FAR)
+    b = deepcopy(a)
+    if kind == "outer":
+        b = dict(reversed(tuple(b.items())))
+    elif kind == "nested":
+        b = {k: _reverse_keys(v) for k, v in b.items()}
+    elif kind == "tier":
+        b["alertLevelInfoPrepared"].update(text="Advice", level="moderate", style="moderate")
+    elif kind == "status":
+        b["cardBody"]["status"] = "Contained"
+    elif kind == "agency":
+        b["cardBody"]["source"] = "Another agency"
+    elif kind == "cancel":
+        b["alertLevelInfoPrepared"]["text"] = "Cancelled"
+        b["cardBody"]["status"] = "Cancelled"
+    elif kind == "time":
+        b["emergencyTimestampPrepared"]["updatedTime"] = "2026-12-01T00:00:00Z"
+    elif kind == "numeric":
+        a["extra"], b["extra"] = 1, 1.0
+    elif kind == "equality":
+        a["extra"], b["extra"] = 1, True
+    elif kind == "unicode":
+        a["cardBody"]["source"], b["cardBody"]["source"] = "Café Agency", "Cafe\u0301 Agency"
+    feed = _feed(*(b, a) if reverse else (a, b))
+    feed.update(incidentsNumber=2, stateCount=177)
+    freezer.tick(timedelta(minutes=5))
+    await loaded.refresh(_by_state(nsw=feed))
+    assert (
+        loaded.complete(),
+        loaded.binary("emergency_warning"),
+        loaded.sensor("last_successful_feed_check").state,
+        len(exits),
+        len(severity),
+    ) == (False, "on", before, 0, 0)
+    if mode != INSTANCE_TYPE_STATE:
+        assert loaded.sensor("warning_state").state == "inside"
+        assert loaded.binary("inside_emergency_warning") == "on"
+
+
+@pytest.mark.parametrize("mode", ALL_MODES)
+@pytest.mark.parametrize("reverse", ORDERS)
+async def test_legitimate_id_reuse_does_not_move_tier_across_geometries(hass, mode, reverse):
+    advice = _advice(covering=True, source="Local Agency")
+    emergency = _emergency(source="External Agency")
+    loaded = await _load(hass, mode, _by_state())
+    entered = async_capture_events(hass, "abc_emergency_entered_polygon")
+    severity = async_capture_events(hass, "abc_emergency_containment_severity_changed")
+    cards = [advice, emergency][:: -1 if reverse else 1]
+    feed = _feed(*cards)
+    feed["features"] = [_mapped(c) for c in cards[::-1]]
+    feed["incidentsNumber"] = 2
+    await loaded.refresh(_by_state(nsw=feed))
+    assert not loaded.complete()
+    assert loaded.binary("emergency_warning") == "on"
+    assert [m.attributes["source_name"] for m in loaded.markers()] == ["External Agency"]
+    assert not severity
+    if mode != INSTANCE_TYPE_STATE:
+        assert loaded.binary("inside_advice") == "on"
+        assert loaded.binary("inside_emergency_warning") != "on"
+        assert [(e.data["source"], e.data["official_warning_tier"]) for e in entered] == [
+            ("Local Agency", "Advice")
+        ]
+        if mode == INSTANCE_TYPE_PERSON:
+            assert all(
+                entered[0].data.get(k) is None
+                for k in (
+                    "latitude",
+                    "longitude",
+                    "monitored_latitude",
+                    "monitored_longitude",
+                    "distance_km",
+                    "direction",
+                    "bearing",
+                )
+            )
+
+
+@pytest.mark.parametrize("mode", ALL_MODES)
+@pytest.mark.parametrize("bad_id", [None, [], {}, 1, 1.0, True, ""])
+async def test_unusable_id_does_not_answer_count_or_suppress_positive(hass, mode, bad_id):
+    good, bad = (
+        _emergency("GOOD") if False else _emergency(incident_id="GOOD", covering=True),
+        _card("BAD", centre=FAR),
+    )
+    feed = _feed(good, bad)
+    if bad_id is None:
+        bad.pop("id")
+    else:
+        bad["id"] = bad_id
+    feed["features"] = feed["features"][:1]
+    loaded = await _load(hass, mode, _by_state(nsw=feed))
+    assert not loaded.complete()
+    assert loaded.binary("emergency_warning") == "on"
+    assert all(
+        m.attributes["official_warning_tier"] == "Emergency Warning" for m in loaded.markers()
+    )
+
+
+@pytest.mark.parametrize("mode", ALL_MODES)
+@pytest.mark.parametrize("wanted_count", [None, 0, 2, 2.0, 3, "2", False, -1, 1.5])
+async def test_count_semantics_and_exact_id_equality(hass, mode, wanted_count):
+    feed = _feed(_card("Café"), _card("Cafe\u0301"))
+    feed.update(incidentsNumber=wanted_count, stateCount=999)
+    loaded = await _load(hass, mode, _by_state(nsw=feed))
+    assert loaded.sensor("incidents_total").state == "2"
+    assert loaded.complete() is (
+        wanted_count is None or (type(wanted_count) in (int, float) and wanted_count <= 2)
+    )
+
+
+@pytest.mark.parametrize("mode", ALL_MODES)
+@pytest.mark.parametrize("reverse", ORDERS)
+async def test_bad_field_in_listed_card_cannot_hide_different_missing_record(
+    hass, freezer, mode, reverse
+):
+    old = _emergency(incident_id="ORIGINAL", covering=True)
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old)))
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    a, b = _card("A", centre=FAR), _card("B", centre=FAR)
+    feed = _feed(*(b, a) if reverse else (a, b))
+    del b["eventLabelPrepared"]["icon"]
+    freezer.tick(timedelta(minutes=5))
+    await loaded.refresh(_by_state(nsw=feed))
+    assert not loaded.complete()
+    observed = (loaded.binary("emergency_warning"), [e.data["incident_id"] for e in exits])
+    assert observed == ("on", []), observed
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+@pytest.mark.parametrize("change", ["polygon", "cancelled_copy", "no_source", "same"])
+async def test_a_severity_change_needs_the_same_warning(
+    hass: HomeAssistant, mode: str, change: str
+) -> None:
+    old = _advice(covering=True)
+    new = _emergency(covering=True)
+    old["to"] = new["to"] = "/emergency/warning/local"
+    if change == "no_source":
+        del old["to"], new["to"]
+        old["cardBody"]["source"] = new["cardBody"]["source"] = ""
+        new["geometry"]["geometries"][1]["coordinates"] = [_square(LON + 0.05, LAT, 0.09)]
+    elif change == "polygon":
+        new["geometry"]["geometries"][1]["coordinates"] = [_square(LON + 0.05, LAT, 0.09)]
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old)))
+    level = async_capture_events(hass, "abc_emergency_containment_severity_changed")
+    entered = async_capture_events(hass, "abc_emergency_entered_polygon")
+    cards = [new]
+    if change == "cancelled_copy":
+        cards.append(_emergency(covering=True, status="Cancelled"))
+
+    await loaded.refresh(_by_state(nsw=_feed(*cards)))
+
+    assert loaded.binary("inside_emergency_warning") == "on"
+    if change == "no_source":
+        # Neither the agency nor the area shows that this is the same warning.
+        assert not level
+        assert len(entered) == 1
+    else:
+        assert [e.data["new_alert_level"] for e in level] == ["extreme"]
+        assert not entered

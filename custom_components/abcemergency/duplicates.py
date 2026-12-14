@@ -8,6 +8,7 @@ choice does not depend on feed order.
 from __future__ import annotations
 
 from .models import EmergencyIncident
+from .sources import agency_name
 
 _TIER_RANK: dict[str, int] = {"Emergency Warning": 3, "Watch and Act": 2, "Advice": 1}
 _HAZARD_RANK: dict[str, int] = {"extreme": 4, "severe": 3, "moderate": 2, "minor": 1}
@@ -17,6 +18,7 @@ def _facts(incident: EmergencyIncident) -> str:
     """Return the safety facts of a record; copies that differ here conflict."""
     return repr(
         (
+            agency_name(incident.source),
             incident.official_warning_tier,
             incident.alert_level,
             incident.hazard_severity,

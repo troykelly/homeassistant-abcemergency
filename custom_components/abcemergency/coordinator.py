@@ -172,6 +172,25 @@ def _same_record(first: EmergencyIncident, second: EmergencyIncident) -> bool:
     )
 
 
+def _other_warning(first: EmergencyIncident, second: EmergencyIncident) -> bool:
+    """Return whether two records of one ID name different agencies or warnings."""
+    return agency_name(first.source) != agency_name(second.source) or bool(
+        first.warning_url and second.warning_url and first.warning_url != second.warning_url
+    )
+
+
+def _same_warning(first: EmergencyIncident, second: EmergencyIncident) -> bool:
+    """Return whether a later record of one ID is verifiably the same warning.
+
+    The warning link ties them. Without it on both, only an unchanged place does.
+    """
+    if _other_warning(first, second):
+        return False
+    if first.warning_url and second.warning_url:
+        return True
+    return (first.location, first.polygons) == (second.location, second.polygons)
+
+
 # Priority order for alert levels (highest to lowest)
 ALERT_LEVEL_PRIORITY: dict[str, int] = {
     AlertLevel.EMERGENCY: 4,
@@ -475,6 +494,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._disputed_ids: set[str] = set()
         # Listed records with unreadable or missing data of their own.
         self._flawed_ids: set[str] = set()
+        self._listed_ids: set[str] = set()
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
         self._geometry_work_generation = 0
         self._geometry_cache_valid = True
@@ -622,8 +642,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         search, and a count that cannot be read proves nothing.
         """
         count: object = response.get("incidentsNumber")
-        if count is None:
-            return
         cards: object = response.get("emergencies")
         listed = {
             card["id"]
@@ -631,6 +649,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             # A card without a usable ID is never published, so it is lost.
             if isinstance(card, dict) and isinstance(card.get("id"), str) and card["id"]
         }
+        self._listed_ids |= listed
+        if count is None:
+            return
         # Written so that a count that is not a number (NaN) also fails.
         if isinstance(count, bool) or not (isinstance(count, int | float) and count <= len(listed)):
             self._last_feed_incomplete = True
@@ -970,6 +991,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             or self._person_location_matches(self.data, data)
         )
         if data.feed_incomplete and not data.conflict_only and preserve_snapshot:
+            if self._flawed_ids and data.unproven_ids is not None:
+                # An unreadable record makes the poll no proof of absence. Only
+                # a warning that is still listed can be seen to have left.
+                earlier = [*self.data.incidents, *self.data.containing_incidents]
+                absent = {i.id for i in earlier} - self._listed_ids
+                data = replace(data, unproven_ids=data.unproven_ids | absent)
             previous = self._unproven_snapshot(self.data, data.unproven_ids)
             data = self._preserve_incomplete_snapshot(previous, data)
             data = self._preserve_previous_aggregates(previous, data)
@@ -1340,7 +1367,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             raise UpdateFailed("API error: ABC Emergency API request failed") from err
 
         self._last_feed_incomplete = self._last_feed_disputed = False
-        self._disputed_ids, self._flawed_ids = set(), set()
+        self._disputed_ids, self._flawed_ids, self._listed_ids = set(), set(), set()
         self._logged_failure_signature = ()
         self._check_counts(response)
         cards = self._readable_cards(response.get("emergencies"))
@@ -1385,7 +1412,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             UpdateFailed: If every requested state fetch fails.
         """
         self._last_feed_incomplete = self._last_feed_disputed = False
-        self._disputed_ids, self._flawed_ids = set(), set()
+        self._disputed_ids, self._flawed_ids, self._listed_ids = set(), set(), set()
         kept: list[tuple[Emergency, Feature]] = []
         other_state: list[tuple[Emergency, Feature]] = []
         failures: list[tuple[str, Exception]] = []
@@ -2504,7 +2531,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     was_containing=True,
                     alert_level=inc.alert_level,
                     alert_text=inc.alert_text,
-                    source=inc.source,
                 )
                 for inc in data.containing_incidents
             }
@@ -2561,12 +2587,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
             # Was containing, now not containing - fire exit event
             # Use current incident if still exists, otherwise cached incident.
-            # Another agency's record under this ID is not what was left.
+            # Another warning under this ID is not what was left.
             incident = self._previously_containing_incidents.get(incident_id)
             current = current_incident_map.get(incident_id)
-            if current and (
-                incident is None or agency_name(current.source) == agency_name(incident.source)
-            ):
+            if current and (incident is None or not _other_warning(incident, current)):
                 incident = current
             if incident:
                 self._fire_exited_polygon_event(incident, data, monitored_lat, monitored_lon)
@@ -2598,10 +2622,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 # New containment or wasn't containing - no severity comparison
                 continue
 
-            if agency_name(prev_state.get("source", incident.source)) != agency_name(
-                incident.source
+            # Only the same warning can change level. Another agency's record,
+            # or a level on a record that is not verifiably it, is new here.
+            left = self._previously_containing_incidents.get(incident_id)
+            if (
+                left
+                and not _same_warning(left, incident)
+                and (
+                    agency_name(left.source) != agency_name(incident.source)
+                    or prev_state["alert_level"] != incident.alert_level
+                )
             ):
-                # Another agency reused the ID: its warning is new here.
                 self._fire_entered_polygon_event(incident, data, monitored_lat, monitored_lon)
                 continue
 
@@ -2637,7 +2668,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 was_containing=is_containing,
                 alert_level=incident.alert_level,
                 alert_text=incident.alert_text,
-                source=incident.source,
             )
 
         for incident_id, previous_state in self._previous_containment_state.items():

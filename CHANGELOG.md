@@ -35,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Lost records are noticed** - A response that counts more incidents than it lists IDs is incomplete (#282)
 - **No false alarm across the date line** - An area that crosses the 180th meridian is no longer drawn across the mainland (#282)
 - **Exit events name the warning you left** - Not another agency's warning that reused its ID (#282)
+- **Level changes need the same warning** - A record with another warning link, or with no link and another area, is reported as newly entered (#282)
 - **A reused incident ID is not an escalation** - A warning of another agency under the same ID is reported as newly entered (#282)
 - **No "level reduced" while records disagree** - A lower level for an incident is not announced until its copies agree. A nearby record never raises or lowers the tier of the record that covers you (#282)
 - **Extra map data is matched, not guessed** - A tier, agency or state from the map data is used only when more than the incident ID ties it to the record. Contradicting map data marks the data incomplete and cannot lower or remove a warning that the card states (#282)

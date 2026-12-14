@@ -184,7 +184,7 @@ async def test_a_second_recovery_soon_after_is_delayed_not_dropped(load: Any) ->
     await person.hass.async_block_till_done()
     assert person.feed.requests == requests
 
-    async_fire_time_changed(person.hass, dt_util.utcnow() + timedelta(seconds=11))
+    async_fire_time_changed(person.hass, dt_util.utcnow() + timedelta(seconds=61))
     await person.hass.async_block_till_done()
 
     assert person.feed.requests == requests + 1
@@ -201,7 +201,7 @@ async def test_unload_cancels_a_delayed_recovery_check(load: Any) -> None:
     requests = person.feed.requests
     assert await person.hass.config_entries.async_unload(person.entry.entry_id)
 
-    async_fire_time_changed(person.hass, dt_util.utcnow() + timedelta(seconds=11))
+    async_fire_time_changed(person.hass, dt_util.utcnow() + timedelta(seconds=61))
     await person.hass.async_block_till_done()
 
     assert person.feed.requests == requests

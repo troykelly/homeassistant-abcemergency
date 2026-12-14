@@ -218,7 +218,7 @@ async def _async_fetch_state(
 
 
 # Seconds between extra checks for a person whose location returns.
-_RECOVERY_COOLDOWN = 10.0
+_RECOVERY_COOLDOWN = 60.0
 
 
 def _has_position(state: State | None) -> bool:
@@ -1447,7 +1447,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         latitude = person_state.attributes.get("latitude")
         longitude = person_state.attributes.get("longitude")
 
-        if not _has_position(person_state):
+        if not _has_position(person_state) or latitude is None or longitude is None:
             # Unknown location cannot prove that any previously known alert cleared.
             # Keep last known snapshot; entity availability communicates stale data.
             _LOGGER.debug("Configured person has no current location")

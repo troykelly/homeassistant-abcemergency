@@ -48,7 +48,7 @@ from .const import (
     SETUP_FAILURES,
 )
 from .coordinator import ABCEmergencyCoordinator
-from .coverage import failure_reason
+from .coverage_status import failure_reason
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry

@@ -23,7 +23,7 @@ from .const import (
     SOURCE,
     EventLabelLiteral,
 )
-from .coverage import assess_coverage
+from .coverage_status import assess_coverage
 from .entity import entity_source_for_entry
 
 if TYPE_CHECKING:

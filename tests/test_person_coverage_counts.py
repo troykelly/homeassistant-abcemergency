@@ -20,8 +20,15 @@ from custom_components.abcemergency.const import (
     CONF_PERSON_NAME,
     DOMAIN,
     INSTANCE_TYPE_PERSON,
+    INSTANCE_TYPE_STATE,
+    INSTANCE_TYPE_ZONE,
+)
+from custom_components.abcemergency.dashboard_state import (
+    dashboard_state_unknown_attributes,
+    proven_count,
 )
 from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
+from custom_components.abcemergency.models import CoordinatorData
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -284,3 +291,12 @@ async def test_incomplete_feed_retains_known_warning_and_counts(load: Any) -> No
     await person.refresh()
 
     assert person.counts() == dict.fromkeys(COUNT_KEYS, "0")
+
+
+@pytest.mark.parametrize("instance_type", [INSTANCE_TYPE_ZONE, INSTANCE_TYPE_STATE])
+def test_zone_and_state_counts_are_unchanged(instance_type: str) -> None:
+    """Only person entries turn an unproven zero into unknown."""
+    data = CoordinatorData(instance_type=instance_type, feed_incomplete=True)
+
+    assert proven_count(data, 0) == 0
+    assert dashboard_state_unknown_attributes(instance_type)["inside_count"] == 0

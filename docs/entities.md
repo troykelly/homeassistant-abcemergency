@@ -1142,7 +1142,10 @@ This includes:
 - The ID alone does not tie extra map data to a record. No fact is taken from an entry unless the agency does not differ, the location does not contradict the record, and the location or agency name matches. This covers tier, state, area, summary and source links. When several entries fit, only values that they all share are used.
 - Two areas must be the same valid area, holes included. Extra points on an edge do not matter. A point must be covered by the area. Two points without an area must be at most 200 m apart. An area that cannot be built, such as a ring that crosses itself, matches nothing and marks the data incomplete.
 - A map entry without an agency name that fits records of two agencies is used for neither.
-- A response that counts incidents but lists none has lost records. So has a map entry with no ID or no listed card: it can be a warning that is missing from the list. `feed_complete` is `false` and all exit events wait.
+- A response whose `incidentsNumber` is higher than the number of different listed records has lost records. `stateCount` is not used. So has a map entry with no ID or no listed card: it can be a warning that is missing from the list. `feed_complete` is `false` and all exit events wait.
+- A map entry without a shape that fits records at two places is used for neither.
+- A ring with an edge that crosses the 180th meridian is not supported. It proves nothing and `feed_complete` is `false`.
+- Differences of case and spacing between map entries are not a disagreement.
 - A fault in a listed record (unreadable field, empty or unknown shape, missing map entry) holds only that record. Cleared incidents leave at once.
 - Every point of a map entry must agree with the record. A map tier higher than the card states is not used, and `feed_complete` is `false`.
 - A cancelled copy never stands for an active copy of the same ID and tier.

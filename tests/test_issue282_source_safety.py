@@ -1791,3 +1791,141 @@ def test_an_area_that_cannot_be_combined_proves_nothing() -> None:
 
     assert "alertLevel" not in joined[0]["properties"]
     assert disputed
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("mistake", ["truncated", "duplicate-padding", "state-count-only"])
+async def test_counts_and_real_coverage(hass, freezer, reverse, mistake):
+    old = _emergency(incident_id="LOCAL", covering=True)
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_feed(old)))
+    success = loaded.sensor("last_successful_feed_check").state
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    other = _card("OTHER")
+    peer = deepcopy(other) if mistake == "duplicate-padding" else _card("SECOND")
+    feed = _feed(*(peer, other) if reverse else (other, peer))
+    feed["incidentsNumber"] = 3 if mistake == "truncated" else 2
+    feed["stateCount"] = 125
+    freezer.tick(timedelta(minutes=5))
+    await loaded.refresh(_by_state(nsw=feed))
+    outcome = (
+        loaded.complete(),
+        loaded.binary("inside_emergency_warning"),
+        len(exits),
+        loaded.sensor("last_successful_feed_check").state == success,
+    )
+    if mistake == "state-count-only":
+        assert outcome == (True, "off", 1, False), outcome
+    else:
+        assert outcome == (False, "on", 0, True), outcome
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_valid_marker_for_different_agency_does_not_stain_peer(hass, reverse):
+    local = _advice(incident_id="DUP", covering=True, source="Local Bureau")
+    far = _card("DUP", centre=FAR, source="External Bureau")
+    # Both are in the same search harvest, but a same-ID feature at the local site
+    # cannot verify either record when it names the other agency.
+    wrong = _mapped(local, orgName="External Bureau", alertLevel="Emergency", alertType="warning")
+    outsider = _card("OTHER")
+    loaded = await _load(
+        hass,
+        INSTANCE_TYPE_ZONE,
+        _raw(
+            [local, far, outsider],
+            [_mapped(local), wrong, _mapped(far), _mapped(outsider)],
+            reverse,
+        ),
+    )
+    assert not loaded.complete()
+    assert loaded.binary("inside_advice") == "on"
+    assert loaded.binary("inside_emergency_warning") != "on"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_geometryless_map_cannot_prove_tier_across_records_of_same_agency(hass, reverse):
+    old = _advice(covering=True)
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_feed(old)))
+    escalations = async_capture_events(hass, "abc_emergency_containment_severity_changed")
+    local, far = _card(covering=True), _card(centre=FAR, source=" SYNTHETIC bureau ")
+    nsw, vic = _feed(local), _feed(far, state="vic")
+    urgent = _mapped(far, orgName="Synthetic Bureau", alertLevel="Emergency", alertType="warning")
+    urgent.pop("geometry")
+    nsw["features"] = [urgent]
+    if reverse:
+        nsw, vic = vic, nsw
+        nsw["features"][0]["properties"]["state"] = "nsw"
+        vic["features"][0]["properties"]["state"] = "vic"
+    await loaded.refresh(_by_state(nsw=nsw, vic=vic))
+    outcome = (
+        loaded.complete(),
+        loaded.binary("inside_emergency_warning"),
+        [e.data.get("new_alert_level") for e in escalations],
+    )
+    assert outcome[0] is False and outcome[1] != "on" and "extreme" not in outcome[2], outcome
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_reused_id_exit_uses_actual_exiting_record(hass, reverse):
+    old = _emergency(incident_id="DUP", covering=True, source="Old Agency")
+    old["headline"] = "Old agency local warning"
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_feed(old)))
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    replacement = _advice(incident_id="DUP", source="New Agency")
+    replacement["headline"] = "New agency unrelated incident"
+    other = _card("OTHER")
+    await loaded.refresh(
+        _raw([replacement, other], [_mapped(replacement), _mapped(other)], reverse)
+    )
+    assert loaded.complete()
+    assert len(exits) == 1
+    assert "Old agency local warning" in str(exits[0].data), exits[0].data
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_partial_type_count_agrees_with_published_incidents(hass, reverse):
+    old = _emergency(incident_id="LOCAL", covering=True)
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_feed(old)))
+    new = _emergency(incident_id="NEW", covering=True)
+    feed = _feed(new)
+    transport = ABCEmergencyConnectionError("synthetic")
+    if reverse:
+        feed["features"][0]["properties"]["state"] = "vic"
+        feeds = _by_state(nsw=transport, vic=feed)
+    else:
+        feeds = _by_state(nsw=feed, vic=transport)
+    await loaded.refresh(feeds)
+    fires = loaded.sensor("bushfires")
+    assert {i["id"] for i in fires.attributes["incidents"]} == {"LOCAL", "NEW"}
+    assert fires.state == "2", fires
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_dateline_shape_does_not_cover_mainland(hass, reverse):
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state())
+    entries = async_capture_events(hass, "abc_emergency_entered_polygon")
+    far = _emergency(incident_id="TASMAN", covering=True, centre=(179.5, LAT))
+    ring = [[179, -36.4], [-179, -36.4], [-179, -35.8], [179, -35.8], [179, -36.4]]
+    far["geometry"]["geometries"][1]["coordinates"] = [ring[::-1] if reverse else ring]
+    other = _card("OTHER")
+    await loaded.refresh(_raw([far, other], [_mapped(far), _mapped(other)], reverse))
+    outcome = (
+        loaded.complete(),
+        loaded.binary("inside_emergency_warning"),
+        [e.data["incident_id"] for e in entries],
+    )
+    assert outcome[1] != "on" and "TASMAN" not in outcome[2], outcome
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_semantically_identical_case_variant_map_does_not_drop_positive(hass, reverse):
+    local = _card(covering=True)
+    other = _card("OTHER")
+    one = _mapped(local, alertLevel="Emergency", alertType="warning")
+    two = _mapped(
+        local, alertLevel="EMERGENCY", alertType="WARNING", orgName="  synthetic   BUREAU  "
+    )
+    loaded = await _load(
+        hass, INSTANCE_TYPE_ZONE, _raw([local, other], [one, two, _mapped(other)], reverse)
+    )
+    outcome = loaded.complete(), loaded.binary("inside_emergency_warning")
+    assert outcome == (True, "on"), outcome

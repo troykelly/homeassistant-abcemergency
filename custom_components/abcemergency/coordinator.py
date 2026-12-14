@@ -613,9 +613,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         return cards
 
     def _check_counts(self, response: EmergencySearchResponse) -> None:
-        """A response that counts incidents but lists none has lost records."""
+        """A response that counts more incidents than it lists has lost records.
+
+        A card repeated word for word lists no further incident. Zero is not a
+        count, and ``stateCount`` covers more than the search.
+        """
         count = response.get("incidentsNumber")
-        if isinstance(count, int) and count > 0 and not response.get("emergencies"):
+        cards = response.get("emergencies")
+        listed = {repr(card) for card in cards} if isinstance(cards, list) else set()
+        if isinstance(count, int) and count > len(listed):
             self._last_feed_incomplete = True
 
     def _readable_features(self, features: object) -> list[Feature]:
@@ -957,8 +963,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             data = self._preserve_incomplete_snapshot(previous, data)
             data = self._preserve_previous_aggregates(previous, data)
             # Retained records add to the listed ones, so count the union.
+            by_type: dict[str, int] = {}
+            for incident in data.incidents:
+                by_type[incident.event_type] = by_type.get(incident.event_type, 0) + 1
             data = replace(
                 data,
+                incidents_by_type=data.incidents_by_type
+                | {
+                    kind: max(number, data.incidents_by_type.get(kind, 0))
+                    for kind, number in by_type.items()
+                },
                 total_count=max(data.total_count, len(data.incidents)),
                 nearby_count=None
                 if data.nearby_count is None
@@ -2535,10 +2549,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 continue
 
             # Was containing, now not containing - fire exit event
-            # Use current incident if still exists, otherwise cached incident
-            incident = current_incident_map.get(
-                incident_id
-            ) or self._previously_containing_incidents.get(incident_id)
+            # Use current incident if still exists, otherwise cached incident.
+            # Another agency's record under this ID is not what was left.
+            incident = self._previously_containing_incidents.get(incident_id)
+            current = current_incident_map.get(incident_id)
+            if current and (
+                incident is None or agency_name(current.source) == agency_name(incident.source)
+            ):
+                incident = current
             if incident:
                 self._fire_exited_polygon_event(incident, data, monitored_lat, monitored_lon)
 

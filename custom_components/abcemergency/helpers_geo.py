@@ -8,6 +8,7 @@ efficient repeated containment checks.
 from __future__ import annotations
 
 import logging
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
 from shapely.geometry import Point, Polygon
@@ -38,6 +39,15 @@ def stored_polygon_to_shapely(poly_data: StoredPolygon) -> Polygon:
     return Polygon(shell, holes)
 
 
+def crosses_antimeridian(ring: list[list[float]]) -> bool:
+    """Return whether an edge jumps more than half way round the globe.
+
+    A flat geometry library would draw such an edge the long way, across places
+    that the area does not cover.
+    """
+    return any(abs(a[0] - b[0]) > 180 for a, b in pairwise(ring))
+
+
 def _build_prepared_polygons(polygons: list[StoredPolygon]) -> list[Any]:
     """Build prepared Shapely polygon objects for efficient containment checks.
 
@@ -51,7 +61,10 @@ def _build_prepared_polygons(polygons: list[StoredPolygon]) -> list[Any]:
     for poly_data in polygons:
         try:
             polygon = stored_polygon_to_shapely(poly_data)
-            if polygon.is_valid:
+            rings = [polygon.exterior, *polygon.interiors]
+            if polygon.is_valid and not any(
+                crosses_antimeridian([list(p) for p in ring.coords]) for ring in rings
+            ):
                 prepared.append(prep(polygon))
         except Exception:
             # Skip malformed polygons

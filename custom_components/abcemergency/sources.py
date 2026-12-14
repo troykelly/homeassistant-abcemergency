@@ -20,6 +20,7 @@ from shapely.ops import unary_union
 
 from .const import STATES, AlertLevelInfo, Emergency, Feature
 from .helpers import calculate_distance
+from .helpers_geo import crosses_antimeridian
 from .warning_levels import resolve_warning_levels
 
 _TEXT_FIELDS = (
@@ -286,6 +287,8 @@ def _parts(record: object) -> tuple[list[list[float]], list[list[list[list[float
 
 def _area(polygons: list[list[list[list[float]]]]) -> BaseGeometry | None:
     """Return the area that the polygons cover, or None if one is not valid."""
+    if any(crosses_antimeridian(ring) for rings in polygons for ring in rings):
+        return None
     try:
         parts = [
             Polygon([p[:2] for p in rings[0]], [[p[:2] for p in ring] for ring in rings[1:]])
@@ -373,6 +376,31 @@ def _proves(card: Emergency, feature: Feature) -> bool:
     )
 
 
+def _ambiguous(feature: Feature, cards: list[Emergency]) -> bool:
+    """Return whether an entry fits several records and cannot say which.
+
+    Without an agency name it cannot choose between agencies, and without a
+    geometry it cannot choose between places.
+    """
+    provers = [card for card in cards if _proves(card, feature)]
+    if _feature_agency(feature) is None and len({_source(card) for card in provers}) > 1:
+        return True
+    return cast("dict[str, object]", feature).get("geometry") is None and any(
+        _shape(first) != _shape(second) and _place(first, cast(Feature, second)) is not True
+        for first in provers
+        for second in provers
+    )
+
+
+def _comparable(value: object) -> object:
+    """Return a map value without differences of case and spacing."""
+    if isinstance(value, str):
+        return " ".join(value.split()).casefold()
+    if isinstance(value, dict):
+        return {key: _comparable(item) for key, item in value.items()}
+    return value
+
+
 def _holds_fact(feature: Feature) -> bool:
     properties = cast("dict[str, object]", feature.get("properties") or {})
     return _holds_tier(properties) or any(
@@ -451,14 +479,7 @@ def join_features(
         card_id = card.get("id")
         same_id = by_id.get(card_id or "", [])
         same_id_cards = [c for c in peers or emergencies if c.get("id") == card_id]
-        # An entry that names no agency and fits records of different agencies
-        # cannot be attributed to either.
-        unattributable = [
-            f
-            for f in same_id
-            if _feature_agency(f) is None
-            and len({_source(c) for c in same_id_cards if _proves(c, f)}) > 1
-        ]
+        unattributable = [f for f in same_id if _ambiguous(f, same_id_cards)]
         candidates = [f for f in same_id if _compatible(card, f) and f not in unattributable]
         if candidates and len(cards_by_id[card_id]) > 1:
             candidates = _candidates(card, cards_by_id[card_id], candidates)
@@ -500,8 +521,9 @@ def join_features(
                     values[-1] = {}
             if not values:
                 continue
-            if all(value == values[0] for value in values):
-                merged |= values[0]
+            if all(_comparable(value) == _comparable(values[0]) for value in values):
+                # The same spelling in every input order.
+                merged |= min(values, key=repr)
             elif group == _TIER_FIELDS and not _states_tier(card):
                 disputed = True
         any_disputed = any_disputed or disputed

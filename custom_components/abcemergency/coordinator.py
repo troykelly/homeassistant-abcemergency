@@ -92,7 +92,7 @@ from .helpers import (
 )
 from .helpers_geo import point_in_incident, prepare_incident_geometry
 from .models import Coordinate, CoordinatorData, EmergencyIncident
-from .notification import select_notification_incident
+from .notification import AnnouncedWarnings, select_notification_incident
 from .warning_levels import (
     abc_local_radio_url,
     highest_hazard_severity,
@@ -446,6 +446,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_feed_incomplete: bool = False
         # Set only during a refresh, so a retry does not read the same feeds again.
         self._person_feeds: dict[tuple[str, ...], _PersonFeed] | None = None
+        self._announced_warnings = AnnouncedWarnings()
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
         self._geometry_work_generation = 0
         self._geometry_cache_valid = True
@@ -845,6 +846,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 ):
                     self.async_update_listeners()
                 raise
+            finally:
+                # Only a failed refresh publishes unavailable. Core 2024.12 keeps
+                # the state on a cancel, so its number must stay too (#286).
+                if not self.last_update_success:
+                    self._announced_warnings.interrupt()
             self._remember_seen_warnings()
 
     def _remember_seen_warnings(self) -> None:
@@ -868,7 +874,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     current_latitude=self._latitude,
                     current_longitude=self._longitude,
                 )
-            return await self._async_update_data_serialized()
+            # Marked last, so only a snapshot that is returned is remembered.
+            return self._announced_warnings.mark(await self._async_update_data_serialized())
 
     async def _async_update_data_serialized(self) -> CoordinatorData:
         """Fetch and process data while holding the refresh lock.

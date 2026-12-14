@@ -165,6 +165,9 @@ async def test_new_incident_in_flight_is_announced_exactly_once(load: Any, barri
     assert events.count("new_bushfire") == 1
     assert events.count("entered_polygon") == 1
     assert "exited_polygon" not in events
+    # A discarded result uses no notice number (issue #286).
+    record = person.entity("nearest_incident").attributes["notification_incident"]
+    assert record["notice_id"] == 1
 
 
 @pytest.mark.parametrize("barrier", BARRIERS)

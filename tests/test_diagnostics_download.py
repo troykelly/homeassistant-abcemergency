@@ -1,25 +1,35 @@
 """The file that Home Assistant really serves for a diagnostics download (issue #253).
 
-These tests cover the ``data`` section, which the integration writes. Newer
-Core also appends an ``issues`` section with every repair issue of the domain,
-which an integration cannot filter (issue #288). Nothing here claims that
-the whole file is free of another entry's details.
+Most of these tests cover the ``data`` section, which the integration writes.
+Newer Core also appends an ``issues`` section with every repair issue of the
+domain (issue #288). An integration can ask Core to redact keys there only on a
+Core with ``ISSUE_KEYS_TO_REDACT``. Nothing here claims that the whole file is
+free of another entry's details.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Generator
+from pathlib import Path
+from string import Formatter
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from homeassistant.components import diagnostics as core_diagnostics
+from homeassistant.components.diagnostics import REDACTED, async_redact_data
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
 
+from custom_components.abcemergency import diagnostics
 from custom_components.abcemergency.const import CONF_STATE, DOMAIN
+
+CORE_CAN_REDACT_ISSUES = (
+    "issue_keys_to_redact" in core_diagnostics.DiagnosticsPlatformData.__dataclass_fields__
+)
 
 EMPTY = {
     "emergencies": [],
@@ -128,3 +138,69 @@ async def test_download_holds_no_upstream_label(
 
     assert '"unrecognised": 1' in served
     assert "Wallaby" not in served
+
+
+def test_every_repair_placeholder_is_marked_for_redaction() -> None:
+    """A repair text added later cannot reach another entry's file unnoticed."""
+    strings = json.loads(
+        (Path(diagnostics.__file__).parent / "strings.json").read_text(encoding="utf-8")
+    )
+    placeholders = {
+        field
+        for issue in strings["issues"].values()
+        for text in issue.values()
+        if isinstance(text, str)
+        for _, field, _, _ in Formatter().parse(text)
+        if field
+    }
+
+    assert placeholders
+    assert placeholders <= set(diagnostics.ISSUE_KEYS_TO_REDACT)
+
+
+async def test_redaction_keys_hide_the_areas_and_leave_the_repair_unchanged(
+    hass: HomeAssistant,
+) -> None:
+    """Core's redaction helper removes the areas from the export copy only."""
+    entry = _migrating_entry()
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    registry = ir.async_get(hass)
+    issue_id = f"legacy_v2_restore_{entry.entry_id}"
+    issue = registry.async_get_issue(DOMAIN, issue_id)
+    assert issue is not None
+    before = issue.to_json()
+
+    exported = async_redact_data(
+        issue.to_json()["translation_placeholders"], diagnostics.ISSUE_KEYS_TO_REDACT
+    )
+
+    assert exported == {"restore": REDACTED}
+    assert registry.async_get_issue(DOMAIN, issue_id) is issue
+    assert issue.to_json() == before
+
+
+async def test_served_file_of_another_entry(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator
+) -> None:
+    """The whole file hides the areas only where Core offers the redaction hook.
+
+    Without the hook this records the Core limit of #288, not a wanted result.
+    """
+    assert await async_setup_component(hass, "diagnostics", {})
+    migrated, other = _migrating_entry(), _state_entry()
+    for entry in (migrated, other):
+        entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+
+    client = await hass_client()
+    response = await client.get(f"/api/diagnostics/config_entry/{other.entry_id}")
+    assert response.status == 200
+    served = json.loads(await response.text())
+
+    if "issues" not in served:  # Core 2024.12 adds no issues section
+        assert "Secret Farm" not in json.dumps(served)
+    else:
+        assert ("Secret Farm" in json.dumps(served)) is not CORE_CAN_REDACT_ISSUES

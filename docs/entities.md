@@ -1138,9 +1138,6 @@ Navigate to **ABC Emergency** → **[Your Instance]** → **Download Diagnostics
 
 Or manually: **Settings** → **Devices & Services** → **ABC Emergency** → **[Your Instance]** → **Download Diagnostics**
 
-This includes:
-- Current sensor states
-- Cached incident data
-- Configuration options
-- Last update timestamp
-- API response information
+The `data` section of the file holds status fields, coverage codes and counts. It holds no incidents, locations, names, configuration options or API responses. See [Troubleshooting](troubleshooting.md#download-diagnostics).
+
+If you share diagnostics, share only the `data` section. Other sections can name another entry's areas ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288)).

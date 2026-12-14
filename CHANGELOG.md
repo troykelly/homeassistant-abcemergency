@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Added
 
 - **Incident entry, level changes and exit in Activity** - Each zone and person entry now writes readable Activity rows, filterable through a new `sensor.abc_emergency_*_warning_activity` entity (state `Event log`), with a stock-card dashboard recipe. Containment events gain `location_name` and `entity_id`; event names do not change. See [Activity timeline](docs/activity-timeline.md) (#151)
+- **Diagnostics say why coverage is incomplete** - The diagnostics download now has `coverage_status`, `coverage_reason`, `feed_incomplete` and `counts_basis`, including for entries whose first check failed. A zero or "not inside" count is now `null` instead of `0` or `false`, and unknown event types are counted as `unrecognised`. Entities do not change. See [Troubleshooting](docs/troubleshooting.md#coverage-codes) (#253)
 - **Set all alert radii together and keep individual values** - Zone and person setup and options can apply one radius to all incident types, keep selected types at their own value, and show a review before anything is saved. Cancel leaves the entry unchanged. Radii are whole kilometres from 1 to 500; stored keys and entity IDs do not change. If radii are saved elsewhere while an options dialog is open, it shows the newer values on a review and needs a new confirmation, also when one key press sends the form twice. Saving radii keeps any other stored options (#254)
 
 ### Changed

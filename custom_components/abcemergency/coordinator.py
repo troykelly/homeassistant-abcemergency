@@ -76,7 +76,11 @@ from .const import (
     TopLevelPolygonGeometry,
 )
 from .entity_ids import MarkerEntityIds
-from .exceptions import ABCEmergencyAPIError, ABCEmergencyConnectionError
+from .exceptions import (
+    ABCEmergencyAPIError,
+    ABCEmergencyConnectionError,
+    PersonEntityNotFoundError,
+)
 from .helpers import (
     bearing_to_direction,
     calculate_distance,
@@ -450,6 +454,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Last time an ABC response was fetched and processed successfully (UTC).
         # Not advanced by failed requests, parse failures, or skipped GPS polls.
         self._last_successful_feed_check: datetime | None = None
+        # Last snapshot that listed warnings, for diagnostics only (#253)
+        self.seen_snapshot: CoordinatorData | None = None
 
         # Containment tracking for enter/exit events
         # Maps incident ID to its previous containment state (was_containing, alert_level)
@@ -500,11 +506,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             The state/territory code used for state mode, otherwise None.
         """
         return self._state
-
-    @property
-    def person_entity_id(self) -> str | None:
-        """Return the monitored person entity ID, or None outside person mode."""
-        return self._person_entity_id
 
     @property
     def largest_radius_km(self) -> int:
@@ -830,6 +831,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 ):
                     self.async_update_listeners()
                 raise
+            self._remember_seen_warnings()
+
+    def _remember_seen_warnings(self) -> None:
+        """Keep listed warnings until a later check without a gap lists none."""
+        data = self.data
+        if not self.last_update_success or data is None or not data.location_available:
+            return
+        if data.total_count or data.containing_incidents:
+            self.seen_snapshot = data
+        elif not data.feed_incomplete:
+            self.seen_snapshot = None
 
     async def _async_update_data(self) -> CoordinatorData:
         """Serialize each fetch and processing transaction for HA refreshes."""
@@ -1326,7 +1338,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Get person's current location
         person_state = self.hass.states.get(self._person_entity_id)
         if person_state is None:
-            raise UpdateFailed("Configured person entity was not found")
+            raise PersonEntityNotFoundError("Configured person entity was not found")
 
         latitude = person_state.attributes.get("latitude")
         longitude = person_state.attributes.get("longitude")

@@ -9,14 +9,20 @@ headlines or upstream payloads.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 from homeassistant.util import slugify
 
-from .const import DOMAIN, INSTANCE_TYPE_STATE, SETUP_FAILURES, SOURCE
+from .const import (
+    DOMAIN,
+    INSTANCE_TYPE_STATE,
+    SETUP_FAILURES,
+    SOURCE,
+    EventLabelLiteral,
+)
 from .coverage import assess_coverage
 from .entity import entity_source_for_entry
 
@@ -25,6 +31,8 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from .coordinator import ABCEmergencyCoordinator
+
+_EVENT_TYPES: frozenset[str] = frozenset(get_args(EventLabelLiteral))
 
 # Snapshot fields whose empty value would read as "no warnings".
 _NEGATIVE_UNPROVEN_KEYS = (
@@ -37,6 +45,15 @@ _NEGATIVE_UNPROVEN_KEYS = (
 
 # Settings domains where Home Assistant itself stores a "should_expose" flag.
 _ASSISTANTS = frozenset({"conversation", "cloud.alexa", "cloud.google_assistant"})
+
+
+def _known_types(counts: dict[str, int]) -> dict[str, int]:
+    """Count by known event type, so that no upstream text reaches the file."""
+    known: dict[str, int] = {}
+    for label, count in counts.items():
+        key = label if label in _EVENT_TYPES else "unrecognised"
+        known[key] = known.get(key, 0) + count
+    return known
 
 
 def _is_customised(row: er.RegistryEntry) -> bool:
@@ -183,19 +200,24 @@ async def async_get_config_entry_diagnostics(
     coverage = assess_coverage(coordinator)
     diagnostics["coverage_status"] = coverage.status
     diagnostics["coverage_reason"] = coverage.reason
-    diagnostics["counts_basis"] = coverage.counts_basis
-    diagnostics["feed_incomplete"] = coverage.counts_basis != "last_check"
+    # Never False: completeness cannot be proven while #282 is open
+    diagnostics["feed_incomplete"] = None if coverage.counts_basis == "latest_check" else True
 
+    basis = coverage.counts_basis
     if data is not None:
         diagnostics["location_available"] = data.location_available
+        seen = coordinator.seen_snapshot
+        if seen is not None and not (data.total_count or data.containing_incidents):
+            # This snapshot lists none: keep reporting the earlier warnings
+            data, basis = seen, "earlier_check"
         diagnostics["total_count"] = data.total_count
         diagnostics["nearby_count"] = data.nearby_count
         diagnostics["containing_count"] = len(data.containing_incidents)
         diagnostics["inside_polygon"] = data.inside_polygon
-        diagnostics["incidents_by_type"] = dict(data.incidents_by_type)
-        if coverage.counts_basis != "last_check":
-            # With a data gap, a zero or "not inside" proves nothing.
-            for key in _NEGATIVE_UNPROVEN_KEYS:
-                diagnostics[key] = diagnostics[key] or None
+        diagnostics["incidents_by_type"] = _known_types(data.incidents_by_type)
+        # A zero or "not inside" proves nothing
+        for key in _NEGATIVE_UNPROVEN_KEYS:
+            diagnostics[key] = diagnostics[key] or None
+    diagnostics["counts_basis"] = basis
 
     return diagnostics

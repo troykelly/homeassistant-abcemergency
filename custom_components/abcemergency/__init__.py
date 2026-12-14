@@ -22,7 +22,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
-from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import slugify
 
@@ -49,9 +49,11 @@ from .const import (
 )
 from .coordinator import ABCEmergencyCoordinator
 from .coverage import failure_reason
+from .restore_notices import async_record_restore_notice, async_restore_notices
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
+    from homeassistant.helpers.typing import ConfigType
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -77,6 +79,15 @@ PLATFORMS: list[Platform] = [
 ]
 
 
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Set up the integration before its entries."""
+    await async_restore_notices(hass)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up ABC Emergency from a config entry.
 
@@ -88,6 +99,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         True if setup was successful.
     """
     hass.data.setdefault(DOMAIN, {})
+    # The code of an earlier attempt does not describe this one
+    failures: dict[str, str] = hass.data.setdefault(SETUP_FAILURES, {})
+    failures.pop(entry.entry_id, None)
 
     # Freeze the entity-identity source for an entry created before #143
     # added CONF_ENTITY_SOURCE, using its current title. This runs once per
@@ -146,13 +160,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # already announced before a restart are not announced again.
     await coordinator.async_load_seen_incidents()
     # A failed first check leaves no coordinator, so keep its code for diagnostics
-    failures: dict[str, str] = hass.data.setdefault(SETUP_FAILURES, {})
     try:
         await coordinator.async_config_entry_first_refresh()
     except ConfigEntryNotReady:
         failures[entry.entry_id] = failure_reason(coordinator)
         raise
-    failures.pop(entry.entry_id, None)
 
     hass.data[DOMAIN][entry.entry_id] = coordinator
 
@@ -310,16 +322,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if restore_zone:
             restore_parts.append(f"zone: {old_data.get(CONF_ZONE_NAME, 'Zone')}")
         if restore_parts:
-            ir.async_create_issue(
-                hass,
-                DOMAIN,
-                f"legacy_v2_restore_{entry.entry_id}",
-                is_fixable=False,
-                is_persistent=True,
-                severity=ir.IssueSeverity.WARNING,
-                translation_key="legacy_v2_restore",
-                translation_placeholders={"restore": "; ".join(restore_parts)},
-            )
+            await async_record_restore_notice(hass, entry.entry_id, "; ".join(restore_parts))
             _LOGGER.warning("Migrated v2 entry; restore required for configured options")
 
         _LOGGER.info("Migration from v2 to v3 successful")

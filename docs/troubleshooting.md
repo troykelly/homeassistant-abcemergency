@@ -368,11 +368,11 @@ It does not contain coordinates, zone or person names, person entity IDs, incide
 
 ### Coverage codes
 
-`coverage_status` and `coverage_reason` say how far the data can be trusted. They are not a warning level. `no_gap_detected` means that the integration found no gap in the latest check. It does **not** prove that there are no warnings.
+`coverage_status` and `coverage_reason` say how far the data can be trusted. They are not a warning level. No code proves that there are no warnings. `completeness_unverified` is the best result: the integration found no gap, but conflicting or undated source records can still hide a warning.
 
 | `coverage_status` | `coverage_reason` | What to do |
 |---|---|---|
-| `no_gap_detected` | `no_gap_detected` | Nothing. Still follow official warnings. |
+| `completeness_unverified` | `completeness_unverified` | Nothing to repair. Still follow official warnings. |
 | `incomplete` | `data_incomplete` | A state request or some records could not be read. Check your local emergency service. |
 | `failed`, `setup_failed` | `connection_failed` | Check the internet connection of Home Assistant. Check your local emergency service until it recovers. |
 | `failed`, `setup_failed` | `api_error` | ABC Emergency returned an error. Check your local emergency service until it recovers. |
@@ -384,16 +384,16 @@ It does not contain coordinates, zone or person names, person entity IDs, incide
 | `no_data` | `no_data` | The entry has no result. Reload it. |
 | `not_loaded` | `not_loaded` | The entry is disabled or not loaded. |
 
-`feed_incomplete` is `true` when the latest check cannot show the whole picture, and `null` when the entry is not loaded. `counts_basis` says what the reported counts stand for:
+`feed_incomplete` is `true` when a gap or failure is known, and `null` when completeness is unknown or the entry is not loaded. It is never `false`. `counts_basis` says what the reported counts stand for:
 
 | `counts_basis` | Meaning |
 |---|---|
-| `last_check` | From the latest check. No gap was detected. |
+| `latest_check` | From the latest check. Completeness is not verified. |
 | `unconfirmed` | Warnings seen or retained. There can be more, and a retained one may no longer be active. |
-| `earlier_check` | From before the failed check. |
+| `earlier_check` | From an earlier check: the latest one failed or lists none here. Kept until a later check without a gap lists none, or a restart. |
 | `null` | No data. |
 
-Unless `counts_basis` is `last_check`, a zero or "not inside" value is reported as `null`, because it proves nothing.
+A zero or "not inside" value is always reported as `null`, because it proves nothing. Event types that the integration does not know are counted as `unrecognised`.
 
 ### Marker registry counts
 

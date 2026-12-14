@@ -156,19 +156,20 @@ def _coverage(report: dict[str, object]) -> tuple[object, object, object, object
     )
 
 
-async def test_complete_and_empty(hass: HomeAssistant, fetch: AsyncMock) -> None:
-    """A complete empty check keeps its zeros and claims no more than 'no gap detected'."""
+async def test_clean_empty_check_reports_no_absence(hass: HomeAssistant, fetch: AsyncMock) -> None:
+    """Completeness cannot be proven (#282), so no zero or "not inside" is reported."""
     entry = _zone_entry()
     await _load(hass, entry)
 
     report = await _report(hass, entry)
 
-    assert _coverage(report) == ("no_gap_detected", "no_gap_detected", False, "last_check")
-    assert report["total_count"] == 0
-    assert report["nearby_count"] == 0
-    assert report["containing_count"] == 0
-    assert report["inside_polygon"] is False
-    assert report["incidents_by_type"] == {}
+    assert _coverage(report) == (
+        "completeness_unverified",
+        "completeness_unverified",
+        None,
+        "latest_check",
+    )
+    assert [report[key] for key in GAP_COUNT_KEYS] == [None] * len(GAP_COUNT_KEYS)
 
 
 async def test_partial_keeps_the_real_warning(hass: HomeAssistant, fetch: AsyncMock) -> None:
@@ -230,8 +231,13 @@ async def test_total_failure_after_success_then_recovery(
     await _refresh(hass, entry)
     recovered = await _report(hass, entry)
 
-    assert _coverage(recovered) == ("no_gap_detected", "no_gap_detected", False, "last_check")
-    assert recovered["total_count"] == 0
+    assert _coverage(recovered) == (
+        "completeness_unverified",
+        "completeness_unverified",
+        None,
+        "latest_check",
+    )
+    assert recovered["total_count"] is None
 
 
 async def test_gps_loss_after_success(hass: HomeAssistant, fetch: AsyncMock) -> None:
@@ -320,7 +326,7 @@ async def test_never_successful_then_retry_then_unload(
     fetch.side_effect = None
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    assert (await _report(hass, entry))["coverage_status"] == "no_gap_detected"
+    assert (await _report(hass, entry))["coverage_status"] == "completeness_unverified"
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     unloaded = await _report(hass, entry)
@@ -398,3 +404,151 @@ async def test_disabled_during_setup_retry_is_not_loaded(
     report = await _report(hass, entry)
 
     assert _coverage(report) == ("not_loaded", "not_loaded", None, None)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_conflicting_duplicates_never_read_as_complete(
+    hass: HomeAssistant, fetch: AsyncMock, reverse: bool
+) -> None:
+    """Two records with one ID that disagree (#282) give no completeness claim."""
+    far = _emergency()
+    far["geometry"]["geometries"][0]["coordinates"] = [141.0, -33.0]  # type: ignore[index]
+    records = [far, _emergency()]
+    if reverse:
+        records.reverse()
+    fetch.return_value = _response(*records)
+    entry = _zone_entry()
+    await _load(hass, entry)
+
+    report = await _report(hass, entry)
+
+    assert report["feed_incomplete"] is None
+    assert report["coverage_status"] == "completeness_unverified"
+    assert not any(
+        report[key] in (0, False, {}) for key in GAP_COUNT_KEYS if report[key] is not None
+    )
+
+
+async def test_undated_record_never_reads_as_complete(
+    hass: HomeAssistant, fetch: AsyncMock
+) -> None:
+    """A record without a source time (#282) gives no completeness claim."""
+    undated = _emergency()
+    undated["emergencyTimestampPrepared"] = {}
+    fetch.return_value = _response(undated)
+    entry = _zone_entry()
+    await _load(hass, entry)
+
+    report = await _report(hass, entry)
+
+    assert report["feed_incomplete"] is not False
+    assert report["coverage_status"] != "no_gap_detected"
+
+
+async def test_upstream_event_labels_are_not_copied(hass: HomeAssistant, fetch: AsyncMock) -> None:
+    """Only known event types are keys; upstream text never reaches the download."""
+    hostile = _emergency("AUREMER-hostile")
+    hostile["eventLabelPrepared"] = {"icon": "fire", "labelText": "Wallaby -33.8 Quokka"}
+    other = _emergency("AUREMER-other")
+    other["eventLabelPrepared"] = {"icon": "fire", "labelText": "Zanzibar"}
+    fetch.return_value = _response(_emergency(), hostile, other)
+    entry = _zone_entry()
+    await _load(hass, entry)
+
+    report = await _report(hass, entry)
+
+    assert report["incidents_by_type"] == {"Bushfire": 1, "unrecognised": 2}
+
+
+async def test_reason_is_recorded_at_refresh_time(hass: HomeAssistant, fetch: AsyncMock) -> None:
+    """A later change of the person entity does not rewrite why a check failed."""
+    _place_person(hass, LATITUDE, LONGITUDE)
+    entry = _person_entry()
+    await _load(hass, entry)
+    fetch.side_effect = ABCEmergencyConnectionError(RAW_ERROR)
+    await _refresh(hass, entry)
+
+    hass.states.async_remove(PERSON)
+
+    assert (await _report(hass, entry))["coverage_reason"] == "connection_failed"
+
+    await _refresh(hass, entry)
+    _place_person(hass, LATITUDE, LONGITUDE)
+
+    assert (await _report(hass, entry))["coverage_reason"] == "location_source_missing"
+
+
+async def test_first_failure_reason_is_recorded_at_refresh_time(
+    hass: HomeAssistant, fetch: AsyncMock
+) -> None:
+    """A failed first check keeps its cause when the person entity goes later."""
+    fetch.side_effect = ABCEmergencyConnectionError(RAW_ERROR)
+    _place_person(hass, LATITUDE, LONGITUDE)
+    entry = _person_entry()
+    await _load(hass, entry)
+
+    hass.states.async_remove(PERSON)
+
+    assert (await _report(hass, entry))["coverage_reason"] == "connection_failed"
+
+
+@pytest.mark.parametrize("then_fail", [False, True])
+async def test_leaving_coverage_keeps_earlier_warnings(
+    hass: HomeAssistant, fetch: AsyncMock, then_fail: bool
+) -> None:
+    """Warnings seen before leaving Australia stay, marked as from an earlier check."""
+    fetch.return_value = _response(_emergency())
+    _place_person(hass, LATITUDE, LONGITUDE)
+    entry = _person_entry()
+    await _load(hass, entry)
+
+    _place_person(hass, 51.5, -0.12)
+    await _refresh(hass, entry)
+    if then_fail:
+        hass.states.async_remove(PERSON)
+        await _refresh(hass, entry)
+    report = await _report(hass, entry)
+
+    assert report["counts_basis"] == "earlier_check"
+    assert report["total_count"] == 1
+    assert report["nearby_count"] == 1
+    assert report["incidents_by_type"] == {"Bushfire": 1}
+
+    # A restart forgets them, and still reports no zero.
+    _place_person(hass, 51.5, -0.12)
+    fetch.return_value = _response()
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    restarted = await _report(hass, entry)
+
+    assert [restarted[key] for key in GAP_COUNT_KEYS] == [None] * len(GAP_COUNT_KEYS)
+
+
+async def test_a_later_clean_empty_check_drops_earlier_warnings(
+    hass: HomeAssistant, fetch: AsyncMock
+) -> None:
+    """Earlier warnings do not outlive a later check that lists none."""
+    fetch.return_value = _response(_emergency())
+    entry = _zone_entry()
+    await _load(hass, entry)
+    fetch.return_value = _response()
+    await _refresh(hass, entry)
+    fetch.side_effect = ABCEmergencyConnectionError(RAW_ERROR)
+    await _refresh(hass, entry)
+
+    assert (await _report(hass, entry))["total_count"] is None
+
+
+async def test_earlier_warnings_stay_with_their_entry(
+    hass: HomeAssistant, fetch: AsyncMock
+) -> None:
+    """One entry never reports another entry's warnings."""
+    fetch.return_value = _response(_emergency())
+    person = _person_entry()
+    _place_person(hass, 51.5, -0.12)
+    zone = _zone_entry()
+    await _load(hass, zone)
+    await _load(hass, person)
+
+    assert (await _report(hass, zone))["total_count"] == 1
+    assert (await _report(hass, person))["total_count"] is None

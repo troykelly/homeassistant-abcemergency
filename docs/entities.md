@@ -63,7 +63,7 @@ Binary sensors are ideal for automation triggers because the state change from `
 
 ### Person counts that are not proven
 
-A person entry reads `unknown`, not `0`, when nothing shows that there is no incident: the person is outside the supported states, or part of a feed is missing. This applies to the total, nearby, per-type and per-level count sensors. The `containing_count`, `inside_count` and `nearby_count` attributes, and `inside_polygon` on the count sensors, are `null` in the same cases. A count above `0` stays, and can be lower than the real number while data is missing. After lost GPS or a failed check, the count sensors are `unavailable`. GPS counts as lost when the person state is `unknown` or `unavailable`, even if old coordinates remain. Zone and state entries are not changed.
+A person entry reads `unknown`, not `0`, when nothing shows that there is no incident: the person is outside the supported states, or part of a feed is missing. This applies to the total, nearby, per-type and per-level count sensors. The `containing_count`, `inside_count` and `nearby_count` attributes, and `inside_polygon` on the count sensors, are `null` in the same cases. A count above `0` stays, and can be lower than the real number while data is missing. After lost GPS or a failed check, the count sensors are `unavailable`. GPS counts as lost when the person state is `unknown` or `unavailable`, even if old coordinates remain. When the location returns, the integration checks again at once, at most once every 10 seconds. Zone and state entries are not changed.
 
 The `incidents` list is empty outside the supported states. An empty list, or a template that counts it, does not prove that there is no incident. Check that the count sensor is a number first.
 

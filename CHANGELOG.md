@@ -30,7 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
-- **Person counts no longer read `0` where nothing was checked** - Outside the supported states, or with a missing state feed, a person entry's count sensors read `unknown` and their zero count attributes are `null`. Counts above `0` stay. A person whose state is `unknown` or `unavailable` is treated as lost GPS, even with old coordinates, so a warning is not cleared. Automations that use `int(0)` still read this as zero; see [Person counts that are not proven](docs/entities.md#person-counts-that-are-not-proven) (#287)
+- **Person counts no longer read `0` where nothing was checked** - Outside the supported states, or with a missing state feed, a person entry's count sensors read `unknown` and their zero count attributes are `null`. Counts above `0` stay. A person whose state is `unknown` or `unavailable` is treated as lost GPS, even with old coordinates, so a warning is not cleared. When the location returns, the warnings there are checked at once (at most one extra check every 10 seconds), not at the next poll. Automations that use `int(0)` still read this as zero; see [Person counts that are not proven](docs/entities.md#person-counts-that-are-not-proven) (#287)
 
 - **Restore repair asks Home Assistant to redact its area names** - The diagnostics file of one entry can hold the "setup needs restoring" repair of another entry. The integration now asks Home Assistant to redact the area names there. This has no effect on Home Assistant 2026.12.2 or earlier, and the other entry's ID stays in the file. Share only the `data` section. Your repair does not change (#288)
 

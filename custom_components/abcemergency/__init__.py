@@ -166,6 +166,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # A refresh still running after unload must not write history or fire events
     entry.async_on_unload(coordinator.async_retire_history)
 
+    if entry.data.get(CONF_INSTANCE_TYPE) == INSTANCE_TYPE_PERSON:
+        entry.async_on_unload(coordinator.async_watch_person(entry.data[CONF_PERSON_ENTITY_ID]))
+
     # Register update listener for options
     entry.async_on_unload(entry.add_update_listener(async_update_options))
 

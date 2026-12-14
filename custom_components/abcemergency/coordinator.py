@@ -22,8 +22,18 @@ from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
+from homeassistant.core import (
+    CALLBACK_TYPE,
+    CoreState,
+    Event,
+    EventStateChangedData,
+    HassJob,
+    HomeAssistant,
+    State,
+    callback,
+)
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.json import json_bytes
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
@@ -205,6 +215,24 @@ async def _async_fetch_state(
             request.task.cancel()
     # The last caller can take the original; the others need their own copy
     return _copy_response(response) if request.waiters else response
+
+
+# Seconds between extra checks for a person whose location returns.
+_RECOVERY_COOLDOWN = 10.0
+
+
+def _has_position(state: State | None) -> bool:
+    """Whether a person state carries a current location.
+
+    An unusable state can keep old coordinates; they are not a current position
+    (issue #287).
+    """
+    return (
+        state is not None
+        and state.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE)
+        and state.attributes.get("latitude") is not None
+        and state.attributes.get("longitude") is not None
+    )
 
 
 class _ContainmentSummary(TypedDict):
@@ -444,6 +472,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Core 2024.12 lets refreshes overlap: see _async_refresh (#260).
         # Held around the whole refresh, outside _refresh_lock.
         self._publish_lock = asyncio.Lock()
+        # One check for a returned person location, at most every cooldown.
+        self._recovery_queued = False
+        self._recovery_timer: CALLBACK_TYPE | None = None
+        self._recovery_not_before = 0.0
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
@@ -744,6 +776,67 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._persisted_seen_incidents = snapshot
             self._has_persisted_seen_incidents = True
 
+    @callback
+    def async_watch_person(self, entity_id: str) -> CALLBACK_TYPE:
+        """Check again as soon as the person's location returns (issue #287).
+
+        Without this the warnings at a recovered position wait for the next poll,
+        and one withdrawn before then is never announced. Losing the location or
+        moving asks for nothing.
+        """
+
+        @callback
+        def changed(event: Event[EventStateChangedData]) -> None:
+            if not _has_position(event.data["old_state"]) and _has_position(
+                event.data["new_state"]
+            ):
+                self._async_check_recovered_position()
+
+        unsubscribe = async_track_state_change_event(self.hass, entity_id, changed)
+        # The location can return between the first check and this listener.
+        if (
+            self.data is not None
+            and not self.data.location_available
+            and _has_position(self.hass.states.get(entity_id))
+        ):
+            self._async_check_recovered_position()
+
+        @callback
+        def stop() -> None:
+            unsubscribe()
+            if self._recovery_timer is not None:
+                self._recovery_timer()
+                self._recovery_timer = None
+
+        return stop
+
+    @callback
+    def _async_check_recovered_position(self) -> None:
+        """Check now, or after the cooldown if a check was just made for this."""
+        if self._recovery_queued or self._recovery_timer is not None:
+            return
+        wait = self._recovery_not_before - self.hass.loop.time()
+        if wait > 0:
+            self._recovery_timer = async_call_later(
+                self.hass,
+                wait,
+                HassJob(self._async_start_recovery_check, cancel_on_shutdown=True),
+            )
+            return
+        self._async_start_recovery_check()
+
+    @callback
+    def _async_start_recovery_check(self, _now: datetime | None = None) -> None:
+        """Queue one fresh check, behind any refresh already running.
+
+        Not async_request_refresh: Core 2024.12 drops a request made while its
+        own refresh runs.
+        """
+        self._recovery_timer = None
+        self._recovery_not_before = self.hass.loop.time() + _RECOVERY_COOLDOWN
+        self._recovery_queued = True
+        self._entry.async_create_task(self.hass, self.async_refresh())
+
     async def async_retire_history(self) -> None:
         """Stop history writes and events, and wait for a write in progress."""
         self._history_removed = True
@@ -814,6 +907,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         refresh path, scheduled or requested, goes through this method.
         """
         async with self._publish_lock:
+            # This refresh reads the person from here on; a later return queues
+            # another.
+            self._recovery_queued = False
             was_successful = self.last_update_success
             try:
                 await super()._async_refresh(
@@ -1351,13 +1447,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         latitude = person_state.attributes.get("latitude")
         longitude = person_state.attributes.get("longitude")
 
-        # An unusable person state can keep old coordinates; they are not a
-        # current position (issue #287).
-        if (
-            person_state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE)
-            or latitude is None
-            or longitude is None
-        ):
+        if not _has_position(person_state):
             # Unknown location cannot prove that any previously known alert cleared.
             # Keep last known snapshot; entity availability communicates stale data.
             _LOGGER.debug("Configured person has no current location")

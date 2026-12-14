@@ -407,7 +407,7 @@ CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS: tuple[ABCEmergencyBinarySensorEntityDesc
 class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
     """Binary sensor entity for ABC Emergency."""
 
-    _unrecorded_attributes = frozenset({"incidents"})
+    _unrecorded_attributes = frozenset({"incidents", "nearest_distance_km", "nearest_direction"})
 
     entity_description: ABCEmergencyBinarySensorEntityDescription
 

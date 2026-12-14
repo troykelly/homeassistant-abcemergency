@@ -78,7 +78,7 @@ class TestABCEmergencyGeolocationEvent:
     def test_recorder_excludes_only_live_geometry_and_warning_age(self) -> None:
         """Recorder must keep map geometry and warning age live-only."""
         assert ABCEmergencyGeolocationEvent._unrecorded_attributes == frozenset(
-            {"geojson", "warning_age_seconds", "warning_age_text"}
+            {"geojson", "warning_age_seconds", "warning_age_text", "direction"}
         )
 
     def test_live_geometry_and_warning_age_remain_available(
@@ -99,6 +99,7 @@ class TestABCEmergencyGeolocationEvent:
         assert attrs is not None
         assert "warning_age_seconds" in attrs
         assert "alert_level" in attrs
+        assert "direction" in attrs
         assert attrs["warning_age_seconds"] == mock_incident_bushfire.warning_age_seconds
         assert attrs["geojson"] == {"type": "Polygon", "coordinates": [ring]}
 

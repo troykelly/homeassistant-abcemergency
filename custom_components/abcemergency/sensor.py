@@ -491,7 +491,20 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
     """Sensor entity for ABC Emergency."""
 
     _unrecorded_attributes = frozenset(
-        {"incidents", "notification_incident", "warning_age_seconds", "warning_age_text"}
+        {
+            "incidents",
+            "notification_incident",
+            "warning_age_seconds",
+            "warning_age_text",
+            "direction",
+            "nearest_distance_km",
+            "distance_km",
+            "nearest_direction",
+            "inside_count",
+            "nearby_count",
+            "inside_official_warning_tier",
+            "nearby_official_warning_tier",
+        }
     )
 
     entity_description: ABCEmergencySensorEntityDescription

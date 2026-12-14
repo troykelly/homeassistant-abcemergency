@@ -29,7 +29,7 @@ from pytest_homeassistant_custom_component.common import (
 from sqlalchemy import select
 
 from custom_components.abcemergency.binary_sensor import ABCEmergencyBinarySensor
-from custom_components.abcemergency.const import CONF_ENTITY_SOURCE, DOMAIN
+from custom_components.abcemergency.const import CONF_ENTITY_SOURCE, CONF_PERSON_NAME, DOMAIN
 from custom_components.abcemergency.geo_location import ABCEmergencyGeolocationEvent
 from custom_components.abcemergency.sensor import ABCEmergencySensor
 
@@ -153,18 +153,24 @@ def _assert_live_payloads(hass: HomeAssistant) -> None:
     assert len(total.attributes["incidents"]) == 2
 
 
-def _stored_state_values(hass: HomeAssistant, entity_ids: list[str]) -> dict[str, list[str]]:
-    """Read state values from Recorder's persisted state table."""
+def _stored_states(
+    hass: HomeAssistant, entity_ids: list[str]
+) -> dict[str, list[tuple[str, dict[str, object]]]]:
+    """Read state values and attributes from Recorder's persisted tables."""
     with get_instance(hass).get_session() as session:
         rows = session.execute(
-            select(States.state, StatesMeta.entity_id)
+            select(States.state, StatesMeta.entity_id, StateAttributes.shared_attrs)
             .select_from(States)
             .join(StatesMeta, States.metadata_id == StatesMeta.metadata_id)
+            .outerjoin(StateAttributes, States.attributes_id == StateAttributes.attributes_id)
             .where(StatesMeta.entity_id.in_(entity_ids))
+            .order_by(States.last_updated_ts, States.state_id)
         ).all()
-    values = {entity_id: [] for entity_id in entity_ids}
-    for value, entity_id in rows:
-        values[entity_id].append(value)
+    values: dict[str, list[tuple[str, dict[str, object]]]] = {
+        entity_id: [] for entity_id in entity_ids
+    }
+    for value, entity_id, attributes in rows:
+        values[entity_id].append((value, json.loads(attributes or "{}")))
     return values
 
 
@@ -210,14 +216,16 @@ async def test_person_mode_recorder_exposes_location_derived_states(
         data={
             **mock_config_entry_data_person,
             CONF_PERSON_ENTITY_ID: "person.synthetic",
+            CONF_PERSON_NAME: "John",
             CONF_ENTITY_SOURCE: "ABC Emergency (Synthetic Person)",
         },
-        title="Synthetic person",
+        title="John",
         unique_id="recorder-277",
         entry_id="recorder_277",
         version=3,
     )
     person_state_id = "sensor.abc_emergency_john_nearest_incident"
+    binary_state_id = "binary_sensor.abc_emergency_john_emergency_warning"
     marker_id = "geo_location.abc_emergency_synthetic_person_synthetic_small"
 
     async with async_test_recorder(hass):
@@ -226,7 +234,7 @@ async def test_person_mode_recorder_exposes_location_derived_states(
             client_cls.return_value.async_get_emergencies_by_state = fetch
             for latitude, longitude, sample_time in (
                 (-33.8688, 151.2093, sample_times[0]),
-                (-32.9000, 151.5000, sample_times[1]),
+                (-33.9000, 151.2500, sample_times[1]),
             ):
                 freezer.move_to(sample_time)
                 hass.states.async_set(
@@ -242,28 +250,71 @@ async def test_person_mode_recorder_exposes_location_derived_states(
                 else:
                     await hass.data[DOMAIN][entry.entry_id].async_refresh()
                 await _commit(hass)
+            person_entities = [
+                state.entity_id
+                for state in hass.states.async_all()
+                if state.entity_id.startswith("sensor.abc_emergency_john_")
+                or state.entity_id.startswith("binary_sensor.abc_emergency_john_")
+            ]
+            person_entities.extend(
+                f"geo_location.abc_emergency_synthetic_person_{incident_id.lower().replace('-', '_')}"
+                for incident_id in (SMALL_ID, LARGE_ID)
+            )
             recorded = await get_instance(hass).async_add_executor_job(
-                _stored_state_values, hass, [person_state_id, marker_id]
+                _stored_states, hass, person_entities
             )
             live_values = {
                 person_state_id: hass.states.get(person_state_id).state,
                 marker_id: hass.states.get(marker_id).state,
             }
+            live_nearest_attributes = dict(hass.states.get(person_state_id).attributes)
+            live_marker_attributes = dict(hass.states.get(marker_id).attributes)
+            live_binary_attributes = dict(
+                hass.states.get("binary_sensor.abc_emergency_john_emergency_warning").attributes
+            )
             assert await hass.config_entries.async_unload(entry.entry_id)
             await _commit(hass)
 
     # This documents the unavoidable exposure: live values are unchanged, and
     # Recorder retains the location-dependent native state values in history.
     numeric_sensor_states = {
-        value for value in recorded[person_state_id] if value not in {"unknown", "unavailable"}
+        state for state, _ in recorded[person_state_id] if state not in {"unknown", "unavailable"}
     }
     numeric_marker_states = {
-        value for value in recorded[marker_id] if value not in {"unknown", "unavailable"}
+        state for state, _ in recorded[marker_id] if state not in {"unknown", "unavailable"}
     }
     assert len(numeric_sensor_states) >= 2
-    assert len(numeric_marker_states) >= 1
-    assert float(recorded[person_state_id][0]) != float(live_values[person_state_id])
-    assert live_values[person_state_id] == "111.055282859826"
+    assert len(numeric_marker_states) >= 2
+    assert len(recorded[binary_state_id]) >= 1
+    assert float(recorded[person_state_id][0][0]) != float(live_values[person_state_id])
+    assert live_values[person_state_id] == "5.11381489857886"
+    # Every position-derived attribute is absent from Recorder rows, while live
+    # states and attributes remain available to automations and dashboards.
+    position_fields = {
+        "direction",
+        "distance_km",
+        "nearest_distance_km",
+        "nearest_direction",
+        "inside_count",
+        "nearby_count",
+        "inside_official_warning_tier",
+        "nearby_official_warning_tier",
+    }
+    assert all(
+        not position_fields.intersection(attributes)
+        for states in recorded.values()
+        for _, attributes in states
+    )
+    assert "direction" not in recorded[person_state_id][0][1]
+    assert "distance_km" not in recorded[person_state_id][0][1]
+    assert "nearest_distance_km" not in recorded[binary_state_id][0][1]
+    assert "nearest_direction" not in recorded[binary_state_id][0][1]
+    assert "direction" in live_nearest_attributes
+    assert "nearest_distance_km" in live_binary_attributes
+    marker_rows = recorded[marker_id]
+    assert len(marker_rows) >= 2
+    assert all("direction" not in attrs for _, attrs in marker_rows)
+    assert "direction" in live_marker_attributes
 
 
 @pytest.mark.parametrize("exclusions", [False, True], ids=["before", "after"])
@@ -293,6 +344,7 @@ async def test_recorder_rows_across_polls_and_restart(
     start = datetime.now(UTC)
     updated = (start - timedelta(minutes=1)).isoformat()
     entry_data = {**mock_config_entry_data_zone, CONF_ENTITY_SOURCE: SOURCE}
+    live_zone_marker_attributes: dict[str, object] = {}
 
     def make_entry() -> MockConfigEntry:
         return MockConfigEntry(
@@ -314,6 +366,13 @@ async def test_recorder_rows_across_polls_and_restart(
             assert await hass.config_entries.async_setup(entry.entry_id)
             await _commit(hass)
             _assert_live_payloads(hass)
+            live_zone_nearest = hass.states.get("sensor.abc_emergency_home_nearest_incident")
+            assert live_zone_nearest is not None
+            assert "direction" in live_zone_nearest.attributes
+            live_zone_marker_attributes.update(hass.states.get(SMALL_GEO).attributes)
+            live_zone_binary = hass.states.get("binary_sensor.abc_emergency_home_emergency_warning")
+            assert live_zone_binary is not None
+            assert "nearest_distance_km" in live_zone_binary.attributes
 
             # The same warnings age across polls; the last poll downgrades one.
             for level in ("extreme", "extreme", "extreme", "severe"):
@@ -371,6 +430,8 @@ async def test_recorder_rows_across_polls_and_restart(
                     & json.loads(json.dumps(dict(state.attributes))).keys()
                 )
         assert all(state.attributes.get("has_polygon") for state in small)
+        assert all("direction" not in state.attributes for state in small)
+        assert "direction" in live_zone_marker_attributes
         # Without geometry the large marker stays under the size limit.
         assert any(state.attributes.get("alert_level") == "severe" for state in large)
         assert any(state.attributes.get("containing_entity_ids") for state in inside)

@@ -411,7 +411,7 @@ These sensors count incidents by Australian Warning System alert level. Availabl
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_emergency_warnings` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` ([zero and unknown](#tier-count-zero-and-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
@@ -426,6 +426,7 @@ These sensors count incidents by Australian Warning System alert level. Availabl
 | `incidents` | list | Array of Emergency Warning incidents |
 | `entity_ids` | list | Array of geo_location entity IDs |
 | `containing_count` | int | Number of Emergency Warning polygons containing your location (Zone/Person only) |
+| `feed_complete` | bool | `false` when source data can omit warnings or records |
 
 **Example attributes:**
 ```yaml
@@ -450,7 +451,7 @@ containing_count: 1
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_watch_and_acts` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` ([zero and unknown](#tier-count-zero-and-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
@@ -465,6 +466,7 @@ containing_count: 1
 | `incidents` | list | Array of Watch and Act incidents |
 | `entity_ids` | list | Array of geo_location entity IDs |
 | `containing_count` | int | Number of Watch and Act polygons containing your location (Zone/Person only) |
+| `feed_complete` | bool | `false` when source data can omit warnings or records |
 
 ---
 
@@ -473,7 +475,7 @@ containing_count: 1
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_advices` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` ([zero and unknown](#tier-count-zero-and-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
@@ -488,6 +490,22 @@ containing_count: 1
 | `incidents` | list | Array of Advice incidents |
 | `entity_ids` | list | Array of geo_location entity IDs |
 | `containing_count` | int | Number of Advice polygons containing your location (Zone/Person only) |
+| `feed_complete` | bool | `false` when source data can omit warnings or records |
+
+#### Tier count zero and unknown
+
+This applies to `emergency_warnings`, `watch_and_acts` and `advices`.
+
+| State | `feed_complete` | Meaning |
+|-------|-----------------|---------|
+| `0` | `true` | No incident with this official tier is in your configured radius (or state). |
+| `1` or more | `true` | The number of incidents with this official tier in your configured radius (or state). |
+| `1` or more | `false` | Not exact. The count can include incidents kept from an earlier check, and can miss others. |
+| `unknown` | `false` | No incident with this tier was read, but the feed is incomplete. This is not zero. |
+| `unknown` | `true` | A warning area of this tier contains your location, but its reported point is outside your radius. |
+| `unavailable` | — | The last check failed, or the location is not available. |
+
+`unknown` and `unavailable` are not an all-clear. Check official warnings. A `numeric_state` trigger or condition does not match these two states.
 
 ---
 

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **Official-tier counts no longer report an unproven zero** - `sensor.*_emergency_warnings`, `sensor.*_watch_and_acts` and `sensor.*_advices` are now `unknown`, not `0`, when the feed is incomplete or a warning area of that tier contains the location from outside the radius. Observed counts stay numbers, and each sensor gains a `feed_complete` attribute. An automation that compares these sensors with `0` no longer matches in those cases. See [zero and unknown](docs/entities.md#tier-count-zero-and-unknown) (#150)
+
 ### Added
 
 - **Incident entry, level changes and exit in Activity** - Each zone and person entry now writes readable Activity rows, filterable through a new `sensor.abc_emergency_*_warning_activity` entity (state `Event log`), with a stock-card dashboard recipe. Containment events gain `location_name` and `entity_id`; event names do not change. See [Activity timeline](docs/activity-timeline.md) (#151)

@@ -295,6 +295,31 @@ def _get_incidents_list_by_alert_level_attrs(
     return result
 
 
+def _tier_count(data: CoordinatorData, alert_level: str) -> int | None:
+    """Return the official-tier count, or None when zero cannot be proven.
+
+    Observed warnings stay numbers. A zero needs a complete feed and no
+    warning area of that tier around the monitored point, including one whose
+    centre is outside the radius (issue #150).
+    """
+    count = len(_projection_incidents(data).by_level.get(alert_level, ()))
+    if count:
+        return count
+    if not data.feed_complete or any(
+        incident.alert_level == alert_level for incident in data.containing_incidents
+    ):
+        return None
+    return 0
+
+
+def _get_tier_count_attrs(data: CoordinatorData, alert_level: str) -> dict[str, Any]:
+    """Get tier-count attributes, including whether the count can be exact."""
+    return {
+        **_get_incidents_list_by_alert_level_attrs(data, alert_level),
+        "feed_complete": data.feed_complete,
+    }
+
+
 # Sensors for all instance types
 _KNOWN_ALERT_STATES: frozenset[str] = frozenset(
     {
@@ -418,21 +443,15 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
         key="emergency_warnings",
         translation_key="emergency_warnings",
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: len(
-            _projection_incidents(data).by_level.get(AlertLevel.EMERGENCY, ())
-        ),
-        attr_fn=lambda data: _get_incidents_list_by_alert_level_attrs(data, AlertLevel.EMERGENCY),
+        value_fn=lambda data: _tier_count(data, AlertLevel.EMERGENCY),
+        attr_fn=lambda data: _get_tier_count_attrs(data, AlertLevel.EMERGENCY),
     ),
     ABCEmergencySensorEntityDescription(
         key="watch_and_acts",
         translation_key="watch_and_acts",
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: len(
-            _projection_incidents(data).by_level.get(AlertLevel.WATCH_AND_ACT, ())
-        ),
-        attr_fn=lambda data: _get_incidents_list_by_alert_level_attrs(
-            data, AlertLevel.WATCH_AND_ACT
-        ),
+        value_fn=lambda data: _tier_count(data, AlertLevel.WATCH_AND_ACT),
+        attr_fn=lambda data: _get_tier_count_attrs(data, AlertLevel.WATCH_AND_ACT),
     ),
     ABCEmergencySensorEntityDescription(
         key="last_successful_feed_check",
@@ -444,8 +463,8 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
         key="advices",
         translation_key="advices",
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: len(_projection_incidents(data).by_level.get(AlertLevel.ADVICE, ())),
-        attr_fn=lambda data: _get_incidents_list_by_alert_level_attrs(data, AlertLevel.ADVICE),
+        value_fn=lambda data: _tier_count(data, AlertLevel.ADVICE),
+        attr_fn=lambda data: _get_tier_count_attrs(data, AlertLevel.ADVICE),
     ),
 )
 

@@ -519,14 +519,17 @@ class TestPerSnapshotIncidentProjection:
                 "emergency_warnings": {
                     "incidents": emergency_records,
                     "containing_count": None,
+                    "feed_complete": True,
                 },
                 "watch_and_acts": {
                     "incidents": watch_records,
                     "containing_count": None,
+                    "feed_complete": True,
                 },
                 "advices": {
                     "incidents": advice_records,
                     "containing_count": None,
+                    "feed_complete": True,
                 },
             },
             INSTANCE_TYPE_ZONE: {
@@ -569,14 +572,17 @@ class TestPerSnapshotIncidentProjection:
                 "emergency_warnings": {
                     "incidents": emergency_records,
                     "containing_count": 2,
+                    "feed_complete": True,
                 },
                 "watch_and_acts": {
                     "incidents": watch_records,
                     "containing_count": 2,
+                    "feed_complete": True,
                 },
                 "advices": {
                     "incidents": advice_records,
                     "containing_count": 1,
+                    "feed_complete": True,
                 },
             },
             INSTANCE_TYPE_PERSON: {
@@ -619,14 +625,17 @@ class TestPerSnapshotIncidentProjection:
                 "emergency_warnings": {
                     "incidents": emergency_records,
                     "containing_count": 2,
+                    "feed_complete": True,
                 },
                 "watch_and_acts": {
                     "incidents": watch_records,
                     "containing_count": 2,
+                    "feed_complete": True,
                 },
                 "advices": {
                     "incidents": advice_records,
                     "containing_count": 1,
+                    "feed_complete": True,
                 },
             },
         }

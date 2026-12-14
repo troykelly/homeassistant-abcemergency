@@ -146,11 +146,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     hass.data[DOMAIN][entry.entry_id] = coordinator
 
-    # Markers first, so the first state of each referencing entity names them (#255)
-    await hass.config_entries.async_forward_entry_setups(entry, [Platform.GEO_LOCATION])
-    await hass.config_entries.async_forward_entry_setups(
-        entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
-    )
+    try:
+        # Markers first, so the first state of each referencing entity names them (#255)
+        await hass.config_entries.async_forward_entry_setups(entry, [Platform.GEO_LOCATION])
+        await hass.config_entries.async_forward_entry_setups(
+            entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
+        )
+    except BaseException:
+        # A lost request cancels setup. Entities already added, or added later,
+        # must not report that there is no alert (#272).
+        coordinator.setup_interrupted = True
+        coordinator.async_update_listeners()
+        raise
 
     # A refresh still running after unload must not write history or fire events
     entry.async_on_unload(coordinator.async_retire_history)

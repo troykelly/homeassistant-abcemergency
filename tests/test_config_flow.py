@@ -1711,6 +1711,38 @@ class TestDisconnectDuringRealSetup:
         assert registered() == before
         await _stop_refresh(hass)
 
+    @pytest.mark.parametrize("stage", ["geo_location", "sensor", "binary_sensor"])
+    async def test_entities_of_an_unfinished_entry_are_unavailable(
+        self, hass: HomeAssistant, held_feed: _HeldFeed, stage: str
+    ) -> None:
+        """An entry whose setup stopped never reads as "no alert"."""
+        for domain in (DOMAIN, *PLATFORMS):
+            assert await async_setup_component(hass, domain, {})
+        held_feed.release.set()
+        entry = await _lose_request_during(hass, await _state_flow(hass), stage)
+
+        def states() -> dict[str, str]:
+            """Return the states of the entities of the entry."""
+            return {
+                item.entity_id: state.state
+                for item in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+                if (state := hass.states.get(item.entity_id)) is not None
+            }
+
+        # Core 2024.12 can swallow the cancel and finish the setup.
+        if entry.state is config_entries.ConfigEntryState.SETUP_ERROR:
+            assert stage == "geo_location" or states()
+            assert set(states().values()) <= {"unavailable"}
+            coordinator = hass.data[DOMAIN][entry.entry_id]
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+            assert set(states().values()) <= {"unavailable"}
+        else:
+            assert "unavailable" not in {
+                state for entity_id, state in states().items() if entity_id.startswith("binary_")
+            }
+        await _stop_refresh(hass)
+
     @pytest.mark.parametrize("action", ["disable", "reload"])
     async def test_a_user_change_survives_a_new_submit(
         self, hass: HomeAssistant, held_feed: _HeldFeed, action: str

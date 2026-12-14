@@ -533,7 +533,7 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         first refresh, since there is no data at all to derive a value from.
         """
         if self.entity_description.reports_own_unknown:
-            return self.coordinator.data is not None
+            return not self.setup_interrupted and self.coordinator.data is not None
         return super().available
 
     @property

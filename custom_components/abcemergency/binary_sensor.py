@@ -432,6 +432,9 @@ class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
     @property
     def available(self) -> bool:
         """Unknown incomplete coverage is unavailable, never a false safe state."""
+        if self.setup_interrupted:
+            # Keep a warning that is on visible; never claim there is none.
+            return self.has_location_data and bool(self.entity_description.is_on_fn(self.data))
         if not super().available:
             return False
         if self.data.feed_incomplete:

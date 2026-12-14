@@ -8,13 +8,14 @@ or upstream payloads.
 
 These statements do not cover the whole file. Home Assistant adds other
 sections, and on some versions every repair of this integration, with another
-entry's area names and ID (#288).
+entry's area names and ID (#288). ``ISSUE_KEYS_TO_REDACT`` removes the area
+names only on a Core that reads it. It never removes the entry ID.
 """
 
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING, Final, get_args
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
@@ -36,6 +37,11 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from .coordinator import ABCEmergencyCoordinator
+
+# Public Core hook: Core redacts these placeholders in its copy of each repair
+# that it adds to the file. The stored repair does not change. Core 2026.12.2 and
+# earlier releases do not read it (#288). List each placeholder in strings.json.
+ISSUE_KEYS_TO_REDACT: Final[tuple[str, ...]] = ("restore",)
 
 _EVENT_TYPES: frozenset[str] = frozenset(get_args(EventLabelLiteral))
 

@@ -366,7 +366,11 @@ The `data` section of this file contains only status information:
 
 The `data` section does not contain coordinates, zone or person names, person entity IDs, incident IDs, headlines, or raw upstream data.
 
-**The statements above are about the `data` section only, not the whole file. Share only the `data` section.** Home Assistant adds other sections. On some versions, an `issues` section holds every ABC Emergency repair in the file of every entry. A "setup needs restoring" repair there names the areas of another entry and holds its entry ID ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288)). This integration cannot filter it.
+**The statements above are about the `data` section only, not the whole file. Share only the `data` section.** Home Assistant adds other sections. On some versions, an `issues` section holds every ABC Emergency repair in the file of every entry. A "setup needs restoring" repair there can name the areas of another entry and holds its entry ID ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288)).
+
+This integration asks Home Assistant to redact the area names in that section. Home Assistant 2026.12.2 and earlier releases ignore the request. The change that reads it is in the Home Assistant development code ([home-assistant/core#196585](https://github.com/home-assistant/core/pull/196585)). The entry ID stays in the section even then.
+
+Before you share anything from a diagnostics file, delete everything except the `data` section. Your repair in Home Assistant does not change.
 
 ### Coverage codes
 

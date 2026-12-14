@@ -12,7 +12,7 @@ import pytest
 from aiohttp import web
 from homeassistant import config_entries
 from homeassistant.components import sensor
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryDisabler
 from homeassistant.const import (
     CONF_LATITUDE,
     CONF_LONGITUDE,
@@ -1847,6 +1847,37 @@ class TestDisconnectDuringRealSetup:
         assert result["reason"] == "already_configured"
         assert hass.config_entries.async_entries(DOMAIN) == [entry]
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+    async def test_a_disabled_entry_is_kept(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """A user who disabled the incomplete entry keeps it."""
+        assert await async_setup_component(hass, DOMAIN, {})
+        held_feed.release.set()
+        flow_id = await _state_flow(hass)
+        target, hold = _stage("sensor")
+        with patch(target, hold.patched()):
+            browser = _Browser(hass, flow_id)
+            await browser.post()
+            async with asyncio.timeout(10):
+                await hold.reached.wait()
+            await browser.disconnect()
+            await browser.close()
+            hold.release.set()
+            await hass.async_block_till_done()
+        (entry,) = hass.config_entries.async_entries(DOMAIN)
+        if coordinator := hass.data[DOMAIN].get(entry.entry_id):
+            await coordinator.async_shutdown()
+        hass.config_entries.async_update_entry(entry, disabled_by=ConfigEntryDisabler.USER)
+        with suppress(UnknownFlow):
+            hass.config_entries.flow.async_abort(flow_id)
+
+        result = await hass.config_entries.flow.async_configure(
+            await _state_flow(hass), {CONF_STATE: "nsw"}
+        )
+
+        assert result["reason"] == "already_configured"
+        assert hass.config_entries.async_entries(DOMAIN) == [entry]
 
     async def test_an_older_entry_is_never_removed(
         self, hass: HomeAssistant, held_feed: _HeldFeed

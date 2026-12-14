@@ -729,7 +729,7 @@ Event data:
 
 1. **Verify location** - Check your configured location is correct
 2. **Check for incidents** - There may be no incidents with polygons currently
-3. **View diagnostics** - Download diagnostics to see polygon data
+3. **View diagnostics** - The `data` section of the diagnostics file shows the containing and inside-polygon counts. It holds no polygon data
 
 ### Automations Not Triggering
 

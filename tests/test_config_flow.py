@@ -1523,3 +1523,32 @@ class TestDuplicateSubmit:
         assert second["reason"] == "already_in_progress"
         assert (await first)["type"] is FlowResultType.CREATE_ENTRY
         assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+    async def test_lost_request_never_removes_an_older_entry(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """An entry that existed before the lost request is kept."""
+        older = MockConfigEntry(domain=DOMAIN, unique_id="abc_emergency_state_nsw")
+        unloading = asyncio.Event()
+
+        async def stuck_unload(entry_id: str) -> bool:
+            unloading.set()
+            await asyncio.Event().wait()
+            return True
+
+        flow_id = await _state_flow(hass)
+        first = asyncio.create_task(
+            hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+        )
+        await held_feed.started.wait()
+        # It appears after the duplicate check, so Home Assistant would replace it.
+        older.add_to_hass(hass)
+        with patch.object(hass.config_entries, "async_unload", stuck_unload):
+            held_feed.release.set()
+            await unloading.wait()
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        await hass.async_block_till_done()
+
+        assert hass.config_entries.async_entries(DOMAIN) == [older]

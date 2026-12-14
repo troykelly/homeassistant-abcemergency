@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import partial
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
@@ -474,10 +475,11 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 self._release_submit()
             running.set_result(outcome)
             if creates_entry and self._submit_task is not None:
-                self._submit_task.add_done_callback(self._discard_lost_entry)
+                older = {e.entry_id for e in self.hass.config_entries.async_entries(DOMAIN)}
+                self._submit_task.add_done_callback(partial(self._discard_lost_entry, older))
 
     @callback
-    def _discard_lost_entry(self, _task: asyncio.Task[object]) -> None:
+    def _discard_lost_entry(self, older: set[str], _task: asyncio.Task[object]) -> None:
         """Remove the entry of a creating request that ended before the flow.
 
         Home Assistant cancels a request when its client disconnects. A cancel
@@ -488,7 +490,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         if self._removed.is_set() or self.hass.is_stopping or self.unique_id is None:
             return
         entry = self.hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, self.unique_id)
-        if entry is not None:
+        if entry is not None and entry.entry_id not in older:
             self._discarding = self.hass.async_create_task(
                 self.hass.config_entries.async_remove(entry.entry_id)
             )

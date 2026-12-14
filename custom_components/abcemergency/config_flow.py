@@ -74,7 +74,6 @@ from .const import (
     STATE_NAMES,
     STATES,
 )
-from .creation import async_load_platforms, async_remove_unfinished, async_track_creation
 from .exceptions import ABCEmergencyAPIError, ABCEmergencyConnectionError
 from .helpers import get_state_from_coordinates
 
@@ -449,10 +448,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         outcome: ConfigFlowResult | Exception | None = None
         ends_flow = False
         try:
-            await self._remove_unfinished_entry(self.unique_id)
             result = await step(user_input)
-            if result["type"] is _core_flow.FlowResultType.CREATE_ENTRY:
-                await self._prepare_creation()
             # The dialog was closed during the step. Core 2024.12 would still
             # create the entry; newer Core raises the same error itself.
             if self._removed.is_set() and result["type"] is not _core_flow.FlowResultType.ABORT:
@@ -471,22 +467,6 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 # Form, error or cancellation: allow a new submit.
                 self._release_submit()
             running.set_result(outcome)
-
-    async def _prepare_creation(self) -> None:
-        """Get ready to add an entry from this request."""
-        # Imported here: the package imports this module.
-        from . import PLATFORMS
-
-        await async_load_platforms(self.hass, PLATFORMS)
-        async_track_creation(self.hass, self.flow_id)
-
-    async def _remove_unfinished_entry(self, unique_id: str | None) -> None:
-        """Remove an entry for this target that was interrupted while created."""
-        if unique_id is not None:
-            # Imported here: the package imports this module.
-            from . import PLATFORMS
-
-            await async_remove_unfinished(self.hass, self.flow_id, unique_id, PLATFORMS)
 
     def _release_submit(self) -> None:
         """Drop the claim and the unique ID that the claiming submit set."""
@@ -601,7 +581,6 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
 
             # Create unique ID for state instance
             unique_id = f"abc_emergency_state_{state}"
-            await self._remove_unfinished_entry(unique_id)
             await self.async_set_unique_id(unique_id)
             self._abort_if_unique_id_configured()
 
@@ -624,7 +603,6 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
             if not errors:
                 # Another flow can take this target during the API call. Home
                 # Assistant would then replace that entry.
-                await self._remove_unfinished_entry(self.unique_id)
                 self._abort_if_unique_id_configured()
                 self._data[CONF_STATE] = state
                 state_name = STATE_NAMES.get(state, state.upper())
@@ -687,7 +665,6 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 else:
                     # Check for duplicate zone name
                     unique_id = f"abc_emergency_zone_{slugify(zone_name)}"
-                    await self._remove_unfinished_entry(unique_id)
                     await self.async_set_unique_id(unique_id)
                     self._abort_if_unique_id_configured()
 
@@ -774,7 +751,6 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 # Check for duplicate person
                 entity_slug = slugify(person_entity_id.replace(".", "_"))
                 unique_id = f"abc_emergency_person_{entity_slug}"
-                await self._remove_unfinished_entry(unique_id)
                 await self.async_set_unique_id(unique_id)
                 self._abort_if_unique_id_configured()
 

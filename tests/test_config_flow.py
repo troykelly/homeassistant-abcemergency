@@ -21,12 +21,10 @@ from homeassistant.const import (
 )
 from homeassistant.data_entry_flow import FlowResultType, InvalidData, UnknownFlow
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.helpers.http import current_request
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.abcemergency import PLATFORMS
 from custom_components.abcemergency.config_flow import ABCEmergencyConfigFlow
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
@@ -1640,67 +1638,162 @@ class _Browser:
         await self._runner.cleanup()
 
 
+async def _lose_request_during(hass: HomeAssistant, flow_id: str, stage: str) -> ConfigEntry:
+    """Disconnect the creating request while the real setup is at a stage."""
+    target, hold = _stage(stage)
+    with patch(target, hold.patched()):
+        browser = _Browser(hass, flow_id)
+        await browser.post()
+        async with asyncio.timeout(10):
+            await hold.reached.wait()
+        await browser.disconnect()
+        await browser.close()
+        hold.release.set()
+        await hass.async_block_till_done()
+    (entry,) = hass.config_entries.async_entries(DOMAIN)
+    return entry
+
+
+async def _stop_refresh(hass: HomeAssistant) -> None:
+    """Stop the refresh timers that a half set up entry leaves behind."""
+    for coordinator in hass.data.get(DOMAIN, {}).values():
+        await coordinator.async_shutdown()
+
+
+def _is_open(hass: HomeAssistant, flow_id: str) -> bool:
+    """Return True if the flow is still open."""
+    return any(flow["flow_id"] == flow_id for flow in hass.config_entries.flow.async_progress())
+
+
 @pytest.mark.usefixtures("synthetic_feed", "socket_enabled")
 class TestDisconnectDuringRealSetup:
-    """A lost creating request is replaced by the next submit (#272)."""
+    """A lost creating request never removes or falsely reports an entry (#272)."""
 
     @pytest.mark.parametrize("stage", ["first_refresh", "geo_location", "sensor", "binary_sensor"])
     @pytest.mark.parametrize("warm", [False, True])
     @pytest.mark.parametrize("new_dialog", [False, True])
-    async def test_a_new_submit_recovers(
+    async def test_a_new_submit_keeps_the_entry(
         self,
         hass: HomeAssistant,
-        hass_storage: dict[str, object],
         held_feed: _HeldFeed,
         stage: str,
         warm: bool,
         new_dialog: bool,
     ) -> None:
-        """The same dialog, or a new one, ends with one complete saved entry."""
+        """The next submit says so; it does not replace or report success."""
         if warm:
             assert await async_setup_component(hass, DOMAIN, {})
         held_feed.release.set()
         flow_id = await _state_flow(hass)
-        target, hold = _stage(stage)
-        with patch(target, hold.patched()):
-            browser = _Browser(hass, flow_id)
-            await browser.post()
-            async with asyncio.timeout(10):
-                await hold.reached.wait()
-            await browser.disconnect()
-            await browser.close()
-            hold.release.set()
-            await hass.async_block_till_done()
-
-        # A reloaded page leaves the lost flow open. Core 2024.12 can also
-        # finish it despite the cancel.
-        if new_dialog or not any(
-            f["flow_id"] == flow_id for f in hass.config_entries.flow.async_progress()
-        ):
+        entry = await _lose_request_during(hass, flow_id, stage)
+        lost_flow_open = _is_open(hass, flow_id)
+        if new_dialog or not lost_flow_open:
             flow_id = await _state_flow(hass)
+
         result = await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+
+        assert result["type"] is FlowResultType.ABORT
+        # A lost flow that is still open holds the target for a new dialog.
+        assert result["reason"] == (
+            "already_in_progress" if new_dialog and lost_flow_open else "already_configured"
+        )
+        assert hass.config_entries.async_entries(DOMAIN) == [entry]
+        await _stop_refresh(hass)
+
+    @pytest.mark.parametrize("action", ["disable", "reload"])
+    async def test_a_user_change_survives_a_new_submit(
+        self, hass: HomeAssistant, held_feed: _HeldFeed, action: str
+    ) -> None:
+        """What the user does with the incomplete entry stays."""
+        assert await async_setup_component(hass, DOMAIN, {})
+        held_feed.release.set()
+        flow_id = await _state_flow(hass)
+        entry = await _lose_request_during(hass, flow_id, "first_refresh")
+        await _stop_refresh(hass)
+        if action == "disable":
+            await hass.config_entries.async_set_disabled_by(
+                entry.entry_id, ConfigEntryDisabler.USER
+            )
+        else:
+            await hass.config_entries.async_reload(entry.entry_id)
+        if not _is_open(hass, flow_id):
+            flow_id = await _state_flow(hass)
+
+        result = await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+
+        assert result["reason"] == "already_configured"
+        assert hass.config_entries.async_entries(DOMAIN) == [entry]
+        assert (entry.disabled_by is ConfigEntryDisabler.USER) == (action == "disable")
+        await _stop_refresh(hass)
+
+    @pytest.mark.parametrize("stage", ["first_refresh", "sensor", "binary_sensor"])
+    async def test_deleting_the_entry_and_adding_it_again_recovers(
+        self, hass: HomeAssistant, held_feed: _HeldFeed, stage: str
+    ) -> None:
+        """The recovery that a user has: delete the incomplete entry, then add."""
+        assert await async_setup_component(hass, DOMAIN, {})
+        held_feed.release.set()
+        flow_id = await _state_flow(hass)
+        entry = await _lose_request_during(hass, flow_id, stage)
+        await _stop_refresh(hass)
+        await hass.config_entries.async_remove(entry.entry_id)
+        with suppress(UnknownFlow):
+            hass.config_entries.flow.async_abort(flow_id)
+
+        result = await hass.config_entries.flow.async_configure(
+            await _state_flow(hass), {CONF_STATE: "nsw"}
+        )
         await hass.async_block_till_done()
 
         assert result["type"] is FlowResultType.CREATE_ENTRY
-        (entry,) = hass.config_entries.async_entries(DOMAIN)
-        assert entry.entry_id == result["result"].entry_id
-        assert not hass.config_entries.flow.async_progress()
-        assert entry.state is config_entries.ConfigEntryState.LOADED
-        # The removed entry holds no platform slot and no entities.
-        for platform in PLATFORMS:
-            assert set(hass.data["entity_components"][platform]._platforms) <= {
-                platform,
-                DOMAIN,
-                entry.entry_id,
-            }
-        assert not any(
-            platform.entities
-            for platform in async_get_platforms(hass, DOMAIN)
-            if platform.config_entry and platform.config_entry.entry_id != entry.entry_id
+        assert result["result"].state is config_entries.ConfigEntryState.LOADED
+        assert {"sensor", "binary_sensor"} <= _live_domains(hass, result["result"])
+        assert await hass.config_entries.async_unload(result["result"].entry_id)
+
+    async def test_a_target_taken_during_a_cold_platform_load_is_not_replaced(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """No entry can move to the target between the last check and the add."""
+        old = MockConfigEntry(
+            domain=DOMAIN,
+            unique_id="abc_emergency_state_tas",
+            data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "tas"},
+            options={"keep": 7},
+            version=3,
         )
-        assert {"sensor", "binary_sensor"} <= _live_domains(hass, entry)
-        assert await _saved_entry_ids(hass, hass_storage) == [entry.entry_id]
-        assert await hass.config_entries.async_unload(entry.entry_id)
+        old.add_to_hass(hass)
+        held_feed.release.set()
+        flow_id = await _state_flow(hass)
+        reached, release = asyncio.Event(), asyncio.Event()
+        real_setup = sensor.async_setup
+
+        async def slow_setup(*args: object) -> bool:
+            reached.set()
+            await release.wait()
+            return await real_setup(*args)
+
+        with patch.object(sensor, "async_setup", slow_setup):
+            first = asyncio.create_task(
+                hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+            )
+            async with asyncio.timeout(10):
+                await reached.wait()
+            flow = await hass.config_entries.flow.async_init(
+                DOMAIN,
+                context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": old.entry_id},
+            )
+            moved = await hass.config_entries.flow.async_configure(
+                flow["flow_id"], {CONF_STATE: "nsw"}
+            )
+            release.set()
+            async with asyncio.timeout(10):
+                await first
+        await hass.async_block_till_done()
+
+        assert moved["reason"] == "already_configured"
+        assert hass.config_entries.async_get_entry(old.entry_id) is old
+        assert old.options == {"keep": 7}
+        await _stop_refresh(hass)
 
     @pytest.mark.parametrize("warm", [False, True])
     async def test_a_deadline_cancels_as_without_this_feature(
@@ -1726,221 +1819,15 @@ class TestDisconnectDuringRealSetup:
             async with asyncio.timeout(5):
                 await asyncio.wait({first})
 
-        (entry,) = hass.config_entries.async_entries(DOMAIN)
-        assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
-        # Core 2024.12 catches a cancel of an entry setup itself, but only when
-        # the integration was already loaded.
-        if warm and __version__.startswith("2024.12."):
-            assert first.result()["type"] is FlowResultType.CREATE_ENTRY
-        else:
-            with pytest.raises(TimeoutError):
-                first.result()
-        hold.release.set()
-        await hass.async_block_till_done()
-
-        if __version__.startswith("2024.12.") and warm:
-            flow_id = await _state_flow(hass)
-        result = await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
-        assert result["type"] is FlowResultType.CREATE_ENTRY
-        assert result["result"].state is config_entries.ConfigEntryState.LOADED
-        assert await hass.config_entries.async_unload(result["result"].entry_id)
-
-    @pytest.mark.parametrize("close_dialog", [False, True])
-    async def test_nothing_is_created_if_lost_while_a_platform_loads(
-        self, hass: HomeAssistant, held_feed: _HeldFeed, close_dialog: bool
-    ) -> None:
-        """A first load carries on, and a new attempt works."""
-        held_feed.release.set()
-        flow_id = await _state_flow(hass)
-        reached, release = asyncio.Event(), asyncio.Event()
-
-        async def slow_setup(*args: object) -> bool:
-            reached.set()
-            await release.wait()
-            return await real_setup(*args)
-
-        real_setup = sensor.async_setup
-        with patch.object(sensor, "async_setup", slow_setup):
-            browser = _Browser(hass, flow_id)
-            await browser.post()
-            async with asyncio.timeout(10):
-                await reached.wait()
-            if close_dialog:
-                hass.config_entries.flow.async_abort(flow_id)
-                release.set()
-                await browser.close()
+            # Core 2024.12 catches a cancel of an entry setup itself, but only
+            # when the integration was already loaded.
+            if warm and __version__.startswith("2024.12."):
+                assert first.result()["type"] is FlowResultType.CREATE_ENTRY
             else:
-                await browser.disconnect()
-                await browser.close()
-                release.set()
-            await hass.async_block_till_done()
-
-        assert not hass.config_entries.async_entries(DOMAIN)
-        if close_dialog:
-            flow_id = await _state_flow(hass)
-        result = await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
-        await hass.async_block_till_done()
-        assert {"sensor", "binary_sensor"} <= _live_domains(hass, result["result"])
-        assert await hass.config_entries.async_unload(result["result"].entry_id)
-
-    async def test_a_late_platform_of_a_replaced_entry_adds_nothing(
-        self, hass: HomeAssistant, held_feed: _HeldFeed
-    ) -> None:
-        """A platform that is still running cannot bring the old entry back."""
-        assert await async_setup_component(hass, DOMAIN, {})
-        held_feed.release.set()
-        flow_id = await _state_flow(hass)
-        target, hold = _stage("sensor")
-        with patch(target, hold.patched()):
-            browser = _Browser(hass, flow_id)
-            await browser.post()
-            async with asyncio.timeout(10):
-                await hold.reached.wait()
-            (old,) = hass.config_entries.async_entries(DOMAIN)
-            await browser.disconnect()
-            await browser.close()
-        if not any(f["flow_id"] == flow_id for f in hass.config_entries.flow.async_progress()):
-            flow_id = await _state_flow(hass)
-        result = await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
-        hold.release.set()
-        await hass.async_block_till_done()
-
-        (entry,) = hass.config_entries.async_entries(DOMAIN)
-        assert entry.entry_id == result["result"].entry_id != old.entry_id
-        assert not er.async_entries_for_config_entry(er.async_get(hass), old.entry_id)
-        assert old.entry_id not in hass.data[DOMAIN]
-        assert {"sensor", "binary_sensor"} <= _live_domains(hass, entry)
-        assert await hass.config_entries.async_unload(entry.entry_id)
-
-    async def test_a_reloaded_entry_is_kept(
-        self, hass: HomeAssistant, held_feed: _HeldFeed
-    ) -> None:
-        """Once an interrupted entry has had a complete setup it is not replaced."""
-        assert await async_setup_component(hass, DOMAIN, {})
-        held_feed.release.set()
-        flow_id = await _state_flow(hass)
-        target, hold = _stage("sensor")
-        with patch(target, hold.patched()):
-            browser = _Browser(hass, flow_id)
-            await browser.post()
-            async with asyncio.timeout(10):
-                await hold.reached.wait()
-            await browser.disconnect()
-            await browser.close()
+                with pytest.raises(TimeoutError):
+                    first.result()
+            (entry,) = hass.config_entries.async_entries(DOMAIN)
+            assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
             hold.release.set()
             await hass.async_block_till_done()
-        (entry,) = hass.config_entries.async_entries(DOMAIN)
-        if entry.state is not config_entries.ConfigEntryState.LOADED:
-            # A restart sets the entry up again; platforms must be unloaded.
-            await hass.data[DOMAIN].pop(entry.entry_id).async_shutdown()
-            for platform in PLATFORMS:
-                with suppress(ValueError):
-                    await hass.config_entries.async_forward_entry_unload(entry, platform)
-        assert await hass.config_entries.async_reload(entry.entry_id)
-        with suppress(UnknownFlow):
-            hass.config_entries.flow.async_abort(flow_id)
-
-        result = await hass.config_entries.flow.async_configure(
-            await _state_flow(hass), {CONF_STATE: "nsw"}
-        )
-
-        assert result["reason"] == "already_configured"
-        assert hass.config_entries.async_entries(DOMAIN) == [entry]
-        assert await hass.config_entries.async_unload(entry.entry_id)
-
-    async def test_a_disabled_entry_is_kept(
-        self, hass: HomeAssistant, held_feed: _HeldFeed
-    ) -> None:
-        """A user who disabled the incomplete entry keeps it."""
-        assert await async_setup_component(hass, DOMAIN, {})
-        held_feed.release.set()
-        flow_id = await _state_flow(hass)
-        target, hold = _stage("sensor")
-        with patch(target, hold.patched()):
-            browser = _Browser(hass, flow_id)
-            await browser.post()
-            async with asyncio.timeout(10):
-                await hold.reached.wait()
-            await browser.disconnect()
-            await browser.close()
-            hold.release.set()
-            await hass.async_block_till_done()
-        (entry,) = hass.config_entries.async_entries(DOMAIN)
-        if coordinator := hass.data[DOMAIN].get(entry.entry_id):
-            await coordinator.async_shutdown()
-        await hass.config_entries.async_set_disabled_by(entry.entry_id, ConfigEntryDisabler.USER)
-        with suppress(UnknownFlow):
-            hass.config_entries.flow.async_abort(flow_id)
-
-        result = await hass.config_entries.flow.async_configure(
-            await _state_flow(hass), {CONF_STATE: "nsw"}
-        )
-
-        assert result["reason"] == "already_configured"
-        assert hass.config_entries.async_entries(DOMAIN) == [entry]
-
-    async def test_an_older_entry_is_never_removed(
-        self, hass: HomeAssistant, held_feed: _HeldFeed
-    ) -> None:
-        """A target that moved to another entry is left alone."""
-        old = MockConfigEntry(
-            domain=DOMAIN,
-            unique_id="abc_emergency_state_tas",
-            data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "tas"},
-            options={"keep": 7},
-            version=3,
-        )
-        old.add_to_hass(hass)
-        assert await async_setup_component(hass, DOMAIN, {})
-        held_feed.release.set()
-        flow_id = await _state_flow(hass)
-        target, hold = _stage("sensor")
-        with patch(target, hold.patched()):
-            browser = _Browser(hass, flow_id)
-            await browser.post()
-            async with asyncio.timeout(10):
-                await hold.reached.wait()
-            new = hass.config_entries.async_entry_for_domain_unique_id(
-                DOMAIN, "abc_emergency_state_nsw"
-            )
-            assert new is not None
-            await browser.disconnect()
-            await browser.close()
-            hold.release.set()
-            await hass.async_block_till_done()
-        hass.config_entries.async_update_entry(new, unique_id="abc_emergency_state_act")
-        hass.config_entries.async_update_entry(old, unique_id="abc_emergency_state_nsw")
-        # The user closes the dialog that lost its request, if it is still open.
-        with suppress(UnknownFlow):
-            hass.config_entries.flow.async_abort(flow_id)
-
-        result = await hass.config_entries.flow.async_configure(
-            await _state_flow(hass), {CONF_STATE: "nsw"}
-        )
-
-        assert result["reason"] == "already_configured"
-        assert set(hass.config_entries.async_entries(DOMAIN)) == {old, new}
-        assert old.options == {"keep": 7}
-        await hass.data[DOMAIN][new.entry_id].async_shutdown()
-
-    async def test_an_entry_that_failed_on_its_own_is_kept(
-        self, hass: HomeAssistant, held_feed: _HeldFeed
-    ) -> None:
-        """A setup error is a result; the next submit says the target exists."""
-        held_feed.release.set()
-        flow_id = await _state_flow(hass)
-        with patch(
-            "custom_components.abcemergency.coordinator.ABCEmergencyCoordinator."
-            "async_config_entry_first_refresh",
-            AsyncMock(side_effect=RuntimeError("synthetic")),
-        ):
-            await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
-
-        (entry,) = hass.config_entries.async_entries(DOMAIN)
-        result = await hass.config_entries.flow.async_configure(
-            await _state_flow(hass), {CONF_STATE: "nsw"}
-        )
-
-        assert result["reason"] == "already_configured"
-        assert hass.config_entries.async_entries(DOMAIN) == [entry]
-        assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
+        await _stop_refresh(hass)

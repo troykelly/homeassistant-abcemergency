@@ -279,3 +279,36 @@ async def _recorded_rows(hass: HomeAssistant, entity_id: str) -> int:
             return int(session.execute(query.where(StatesMeta.entity_id == entity_id)).scalar_one())
 
     return await recorder.async_add_executor_job(count)
+
+
+async def test_sensor_freshness_does_not_describe_the_selected_record(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    """A 2019 warning is selected while a nearer fresh hazard reads as current."""
+    old = "2019-12-31T12:00:00+11:00"
+    stale = _emergency("RED-OLD", "Old fire", "Bushfire", "extreme", "Emergency", FLOOD_LAT)
+    stale["emergencyTimestampPrepared"].update(date=old, updatedTime=old)
+    await _start(hass, zone_entry, client, _response())
+
+    assert await _poll(hass, zone_entry, stale, UNTIERED) == ("RED-OLD", 1)
+
+    state = hass.states.get(_entity(hass, zone_entry, "sensor", "nearest_incident"))
+    assert state is not None
+    # The entity attributes belong to the nearest incident, not the selected one.
+    assert state.attributes["headline"] == "Hazard"
+    assert state.attributes["warning_freshness"] == "current"
+    assert "warning_freshness" not in state.attributes["notification_incident"]
+    incidents = hass.states.get(_entity(hass, zone_entry, "sensor", "incidents_total"))
+    assert incidents is not None
+    by_id = {item["id"]: item for item in incidents.attributes["incidents"]}
+    assert by_id["RED-OLD"]["warning_freshness"] != "current"
+
+
+def test_notice_id_docs_do_not_point_at_the_nearest_incident_freshness() -> None:
+    text = (Path(__file__).parents[1] / "docs/entities.md").read_text()
+    start = text.index("`notice_id` lets")
+    section = text[start : text.index("**Example attributes:**", start)]
+
+    assert "Check `warning_freshness`" not in section
+    assert "`notification_incident` has no freshness field" in section
+    assert "Do not read it as current" in section

@@ -661,6 +661,9 @@ GROUP BY time(1d)
 
 Reduce database size:
 
+Do not exclude `sensor.abc_emergency_*_warning_activity`: that also removes the
+[Activity timeline](activity-timeline.md#keep-a-persons-history-out-of-the-recorder).
+
 ```yaml
 recorder:
   exclude:

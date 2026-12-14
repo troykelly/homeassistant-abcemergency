@@ -811,6 +811,10 @@ automation:
   - id: abc_emergency_entered_polygon
     alias: "Entered Emergency Zone"
     description: "Alert when entering any emergency polygon"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_entered_polygon
@@ -830,6 +834,10 @@ automation:
   - id: abc_emergency_exited_polygon
     alias: "Exited Emergency Zone"
     description: "Notify when leaving an emergency zone"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_exited_polygon
@@ -850,6 +858,10 @@ Only trigger for specific warning levels:
 automation:
   - id: abc_emergency_entered_watch_and_act
     alias: "Entered Watch and Act Zone"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_entered_polygon
@@ -942,6 +954,10 @@ The `abc_emergency_inside_polygon` event fires on each update while inside a zon
 automation:
   - id: abc_emergency_periodic_inside_reminder
     alias: "Periodic Reminder While Inside Zone"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_inside_polygon
@@ -967,6 +983,10 @@ automation:
     description: >
       Critical alert when an emergency you're inside escalates.
       For example, Advice -> Watch and Act or Watch and Act -> Emergency Warning.
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_containment_severity_changed
@@ -990,6 +1010,10 @@ automation:
   - id: abc_emergency_severity_deescalation
     alias: "ABC Emergency - Severity De-escalation"
     description: "Notify when an emergency you're inside de-escalates"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_containment_severity_changed
@@ -1016,6 +1040,10 @@ automation:
   - id: abc_emergency_containment_comprehensive
     alias: "ABC Emergency - Comprehensive Containment Handler"
     description: "Handle all containment events: enter, exit, severity change"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_entered_polygon
@@ -1079,6 +1107,10 @@ automation:
   - id: abc_emergency_new_incident
     alias: "ABC Emergency - New Incident Detected"
     description: "Alert when any new emergency incident is detected"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_new_incident
@@ -1107,6 +1139,10 @@ automation:
   # Bushfire-specific alert
   - id: abc_emergency_new_bushfire
     alias: "ABC Emergency - New Bushfire"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_new_bushfire
@@ -1125,6 +1161,10 @@ automation:
   # Flood-specific alert
   - id: abc_emergency_new_flood
     alias: "ABC Emergency - New Flood"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_new_flood
@@ -1137,6 +1177,10 @@ automation:
   # Storm-specific alert
   - id: abc_emergency_new_storm
     alias: "ABC Emergency - New Storm"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_new_storm
@@ -1155,6 +1199,10 @@ If you have multiple integration instances (e.g., home, office, beach house), fi
 automation:
   - id: abc_emergency_new_incident_home_only
     alias: "ABC Emergency - New Incident (Home Only)"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_new_incident
@@ -1168,29 +1216,59 @@ automation:
           message: "{{ trigger.event.data.headline }}"
 ```
 
+### Several events at once
+
+One check can fire an event for each warning. Home Assistant's default automation mode, `single`,
+runs for the first and drops the others while it is busy. The examples use `mode: queued` and
+`max: 100` so that simultaneous events wait their turn. If you copied an earlier example, add both
+lines.
+
+**The queue is not a delivery guarantee. Do not rely on a notification as your only warning.**
+
+- Home Assistant refuses each new run while 100 are running or waiting, and logs a warning.
+- Waiting runs are held in memory. A restart of Home Assistant, a reload, or the automation being
+  turned off discards them, and they are not run later.
+- An action can fail, for example when the notify service or the phone cannot be reached.
+
+To see current warnings, check the entry's entities, such as its `inside_emergency_zone` and
+`active_alert` binary sensors, and the official ABC Emergency and state emergency service warnings.
+
 ### Filter by Distance
 
-Only alert for incidents within a certain distance:
+Only alert for incidents within a certain distance. A person entry's event gives
+[no distance](activity-timeline.md#location-privacy), so this example's condition passes all of them. It
+says `NEARBY` only when the event gives a distance:
 
 ```yaml
 automation:
   - id: abc_emergency_new_incident_close
-    alias: "ABC Emergency - New Incident Within 25km"
+    alias: "ABC Emergency - New Incident Within 25km or Distance Not Given"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_new_incident
     condition:
       - condition: template
         value_template: >
-          {{ trigger.event.data.distance_km is not none and
-             trigger.event.data.distance_km < 25 }}
+          {{ trigger.event.data.instance_type == 'person' or
+             (trigger.event.data.distance_km is not none and
+              trigger.event.data.distance_km < 25) }}
     action:
       - service: notify.mobile_app_your_phone
         data:
-          title: "NEARBY: {{ trigger.event.data.event_type }}"
+          title: >-
+            {{ 'NEARBY' if trigger.event.data.distance_km is not none else 'INCIDENT' }}:
+            {{ trigger.event.data.event_type }}
           message: >
-            {{ trigger.event.data.headline }}
+            {{ trigger.event.data.headline.rstrip('. ') }}.
+            {%- if trigger.event.data.distance_km is not none %}
             Only {{ trigger.event.data.distance_km | round(1) }}km away!
+            {% else %}
+            Distance not given for a person. It can be near or far.
+            {% endif %}
           data:
             priority: high
 ```
@@ -1203,6 +1281,10 @@ Only trigger for serious warnings:
 automation:
   - id: abc_emergency_serious_incident
     alias: "ABC Emergency - Serious New Incident"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
     trigger:
       - platform: event
         event_type: abc_emergency_new_incident
@@ -1241,7 +1323,8 @@ automation:
 
 #### Event Data Fields
 
-All events include the following data fields:
+New-incident events include the following data fields. Containment events carry a different set: see
+the [containment event data](containment-safety.md#event-data-fields).
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -1255,11 +1338,11 @@ All events include the following data fields:
 | `alert_level` | string | `"extreme"`, `"severe"`, `"moderate"`, or `"minor"` |
 | `alert_text` | string | Alert level display text |
 | `hazard_severity` | string \| null | Raw hazard severity (e.g. `"extreme"`). May be set while no AWS tier is confirmed; not an all-clear |
-| `latitude` | float | Incident latitude |
-| `longitude` | float | Incident longitude |
-| `distance_km` | float \| null | Distance from monitored location (zone/person mode only) |
-| `direction` | string \| null | Compass direction (zone/person mode only) |
-| `bearing` | float \| null | Bearing in degrees (zone/person mode only) |
+| `latitude` | float \| null | Incident latitude. Null for a person entry |
+| `longitude` | float \| null | Incident longitude. Null for a person entry |
+| `distance_km` | float \| null | Distance from monitored location (zone mode only). [Null for a person entry](activity-timeline.md#location-privacy) |
+| `direction` | string \| null | Compass direction (zone mode only) |
+| `bearing` | float \| null | Bearing in degrees (zone mode only) |
 | `status` | string \| null | Incident status (e.g., "Out of control") |
 | `size` | string \| null | Incident size (e.g., "500 ha") |
 | `source` | string \| null | Data source agency (e.g., "NSW Rural Fire Service") |

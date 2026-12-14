@@ -53,8 +53,11 @@ blueprint:
           filter:
             - integration: mobile_app
 
-mode: queued
-max: 10
+# Each warning is sent as soon as it is selected. A queue would hold a later
+# warning behind a slow send, and render it after its claims stopped being true.
+# The high limit keeps slow sends from dropping a later warning (issue #286).
+mode: parallel
+max: 100
 
 trigger_variables:
   nearest_sensor: !input nearest_incident_sensor
@@ -62,7 +65,7 @@ trigger_variables:
 # The integration numbers the selected record (notice_id) for a warning it has
 # not selected before (also a second one at the same tier), for a level change,
 # and when the warning area starts to cover the location (issue #286). A repeat
-# refresh keeps the number; recovery from a failed one has none.
+# refresh keeps the number. After a failed one, a warning already sent has none.
 trigger:
   - platform: state
     entity_id: !input nearest_incident_sensor
@@ -86,7 +89,7 @@ trigger:
     id: advice
 
 variables:
-  # The record that caused this run, so a queued run cannot read a later one.
+  # The record that caused this run, so a run cannot read a later one.
   incident: >-
     {{ (trigger.to_state.attributes.get('notification_incident') if trigger.to_state else none) or {} }}
   tier: "{{ incident.get('official_warning_tier') or '' }}"

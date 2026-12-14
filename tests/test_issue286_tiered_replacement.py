@@ -111,6 +111,31 @@ async def _tiered(
     return feed, await _setup_tiered(hass, entry, None)
 
 
+async def _setup_two_entries(
+    hass: HomeAssistant, entries: tuple[MockConfigEntry, MockConfigEntry]
+) -> None:
+    """Run one shipped tiered automation for each entry."""
+    configs = []
+    for index, entry in enumerate(entries):
+        config = _automation_from_blueprint(
+            "abc_emergency_tiered_notifications.yaml",
+            {
+                "advice_sensor": _entity(hass, entry, "binary_sensor", "advice"),
+                "watch_and_act_sensor": _entity(hass, entry, "binary_sensor", "watch_and_act"),
+                "emergency_warning_sensor": _entity(
+                    hass, entry, "binary_sensor", "emergency_warning"
+                ),
+                "nearest_incident_sensor": _entity(hass, entry, "sensor", "nearest_incident"),
+                "notify_device": "test-device",
+            },
+            None,
+        )
+        config["id"] = config["alias"] = f"tiered_{index}"
+        configs.append(config)
+    assert await async_setup_component(hass, "automation", {"automation": configs})
+    await hass.async_block_till_done()
+
+
 async def test_second_red_replacing_first_notifies_once(
     hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
 ) -> None:
@@ -259,32 +284,116 @@ async def test_partial_refresh_still_sends_a_level_rise(
     assert [title for title, _ in _messages(calls)] == ["WATCH AND ACT", "EMERGENCY WARNING"]
 
 
-async def test_queued_runs_each_render_their_own_record(
-    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
-) -> None:
-    """A slow first send must not change or drop the second message."""
-    release = asyncio.Event()
-    calls: list[ServiceCall] = []
+B_CONTAINING = _emergency(
+    "RED-B", "Fire B", "Bushfire", "extreme", "Emergency", FIRE_LAT, polygon_half_size=0.01
+)
+C_CONTAINING = _emergency(
+    "RED-C", "Flood C", "Flood", "extreme", "Emergency", HOME_LAT, polygon_half_size=0.01
+)
+COVERS = "Warning area includes your location."
 
-    async def slow_notify(call: ServiceCall) -> None:
+
+def _hold_sends(hass: HomeAssistant) -> tuple[list[ServiceCall], asyncio.Event]:
+    """Replace the notify service with one that does not return until released."""
+    calls: list[ServiceCall] = []
+    release = asyncio.Event()
+
+    async def notify(call: ServiceCall) -> None:
         calls.append(call)
         await release.wait()
 
-    feed = await _start(hass, zone_entry, client, _response())
+    hass.services.async_register("test", "notify", notify)
+    return calls, release
+
+
+async def _poll_while_held(hass: HomeAssistant, entry: MockConfigEntry, fetch: AsyncMock) -> None:
+    """Refresh without waiting for the held automation runs."""
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator._client.async_get_emergencies_by_state = fetch
+    await coordinator.async_refresh()
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+def _ok(*records: dict[str, Any]) -> AsyncMock:
+    return AsyncMock(return_value=_response(*records))
+
+
+@pytest.mark.parametrize("later", ["no_longer_covers", "removed", "removed_then_outage"])
+async def test_held_send_never_delays_a_warning_until_its_claim_is_stale(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock, later: str
+) -> None:
+    """B is rendered while it covers the location, not after that stopped."""
+    await _start(hass, zone_entry, client, _response())
     await _setup_tiered(hass, zone_entry, None)
-    hass.services.async_register("test", "notify", slow_notify)
+    calls, release = _hold_sends(hass)
 
-    coordinator = hass.data[DOMAIN][zone_entry.entry_id]
-    for response in (_response(A), _response(B), _response(B)):
-        client.async_get_emergencies_by_state = AsyncMock(return_value=response)
-        await coordinator.async_refresh()
-        for _ in range(20):
-            await asyncio.sleep(0)
-    assert _sent(calls) == ["Fire A"]
-    release.set()
-    await feed.hass.async_block_till_done()
-
+    await _poll_while_held(hass, zone_entry, _ok(A))
+    await _poll_while_held(hass, zone_entry, _ok(A, B_CONTAINING))
     assert _sent(calls) == ["Fire A", "Fire B"]
+    assert COVERS in calls[1].data["message"]
+
+    after = (A, B) if later == "no_longer_covers" else (A,)
+    await _poll_while_held(hass, zone_entry, _ok(*after))
+    if later == "removed_then_outage":
+        down = AsyncMock(side_effect=ABCEmergencyConnectionError("down"))
+        await _poll_while_held(hass, zone_entry, down)
+    release.set()
+    await hass.async_block_till_done()
+
+    # Nothing is rendered late, and no change or outage sends an all-clear.
+    assert _sent(calls) == ["Fire A", "Fire B"]
+
+
+async def test_held_sends_drop_no_warning_on_either_entry(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    other = MockConfigEntry(
+        domain=DOMAIN,
+        data={**zone_entry.data, "zone_name": "Work"},
+        unique_id="blueprint_zone_work",
+        entry_id="blueprint_work",
+        version=3,
+    )
+    entries = (zone_entry, other)
+    for entry in entries:
+        await _start(hass, entry, client, _response())
+    await _setup_two_entries(hass, entries)
+    calls, release = _hold_sends(hass)
+
+    for records in ((A,), (A, B_CONTAINING), (A, B_CONTAINING, C_CONTAINING)):
+        for entry in entries:
+            await _poll_while_held(hass, entry, _ok(*records))
+
+    assert _sent(calls) == ["Fire A", "Fire A", "Fire B", "Fire B", "Flood C", "Flood C"]
+    release.set()
+    await hass.async_block_till_done()
+    assert len(calls) == 6
+
+
+async def test_many_slow_sends_drop_no_later_warning(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    """Twelve sends that never return exceed the default limit of ten runs."""
+    await _start(hass, zone_entry, client, _response())
+    await _setup_tiered(hass, zone_entry, None)
+    calls, release = _hold_sends(hass)
+
+    for index in range(12):
+        # Each new warning is nearer, so it becomes the selected one.
+        record = _emergency(
+            f"RED-{index}",
+            f"Fire {index}.",
+            "Bushfire",
+            "extreme",
+            "Emergency",
+            FLOOD_LAT - 0.005 * index,
+        )
+        await _poll_while_held(hass, zone_entry, _ok(record))
+
+    assert len(calls) == 12
+    release.set()
+    await hass.async_block_till_done()
 
 
 async def test_automation_started_after_a_warning_is_active(
@@ -371,25 +480,7 @@ async def test_two_entries_keep_separate_memory(
         calls.append(call)
 
     hass.services.async_register("test", "notify", notify)
-    configs = []
-    for index, entry in enumerate((zone_entry, other)):
-        config = _automation_from_blueprint(
-            "abc_emergency_tiered_notifications.yaml",
-            {
-                "advice_sensor": _entity(hass, entry, "binary_sensor", "advice"),
-                "watch_and_act_sensor": _entity(hass, entry, "binary_sensor", "watch_and_act"),
-                "emergency_warning_sensor": _entity(
-                    hass, entry, "binary_sensor", "emergency_warning"
-                ),
-                "nearest_incident_sensor": _entity(hass, entry, "sensor", "nearest_incident"),
-                "notify_device": "test-device",
-            },
-            None,
-        )
-        config["id"] = config["alias"] = f"tiered_{index}"
-        configs.append(config)
-    assert await async_setup_component(hass, "automation", {"automation": configs})
-    await hass.async_block_till_done()
+    await _setup_two_entries(hass, (zone_entry, other))
 
     for entry in (zone_entry, other):
         await _refresh(hass, entry, AsyncMock(return_value=_response(A)))

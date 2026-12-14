@@ -352,6 +352,8 @@ The legacy attributes above always describe the **nearest** incident of any seve
 - A warning that leaves a complete feed, changes level, or stops covering the location counts as new if that state returns. A person near a boundary can receive more than one message.
 - A failed or partial refresh removes nothing from this memory, and a lower level seen only in a partial refresh is not numbered. So while the feed stays partial, a warning that ends and then returns with the same ID and level is not numbered again.
 - A restart or reload forgets the memory, so present warnings are numbered again.
+- Records that share one ID but disagree between state feeds are not reconciled: the number follows whichever record the integration kept ([#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282)).
+- A message describes the warning at the time it was sent. A notification service that delivers it later does not update it, and no all-clear follows.
 
 **Example attributes:**
 ```yaml

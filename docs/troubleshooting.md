@@ -379,7 +379,7 @@ The `data` section does not contain coordinates, zone or person names, person en
 | `failed`, `setup_failed` | `connection_failed` | Check the internet connection of Home Assistant. Check your local emergency service until it recovers. |
 | `failed`, `setup_failed` | `api_error` | ABC Emergency returned an error. Check your local emergency service until it recovers. |
 | `failed`, `setup_failed` | `rate_limited` | ABC Emergency asked for fewer requests. Wait. Do not reload repeatedly. |
-| `failed`, `setup_failed` | `processing_error`, `update_failed` | Check your local emergency service. If it continues, report it with this file. |
+| `failed`, `setup_failed` | `processing_error`, `update_failed` | Check your local emergency service. If it continues, report it with the `data` section of this file only. |
 | `failed`, `setup_failed` | `location_source_missing` | The configured person entity is missing. Restore it or reconfigure the entry. |
 | `location_unavailable` | `location_unavailable` | The person has no GPS position. Turn on location for that person. |
 | `outside_coverage` | `outside_supported_area` | The person is outside Australia. Use a local warning service. |
@@ -415,7 +415,7 @@ Only `total` appears when the entry is not loaded, the last refresh failed, the 
 
 `unmatched_restored` does not mean that an incident has ended. The incident can be outside your radius, or ABC can omit it from a response. Check official emergency sources.
 
-**Include this when reporting issues.**
+**When you report an issue, include this as part of the `data` section. Do not share the whole file.**
 
 ---
 
@@ -452,7 +452,7 @@ If you can't resolve an issue:
    - Home Assistant version
    - Integration version
    - Debug logs
-   - Diagnostics download
+   - The `data` section of the diagnostics download only. Do not attach the whole file ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288))
    - Steps to reproduce
 
 3. **Create New Issue**

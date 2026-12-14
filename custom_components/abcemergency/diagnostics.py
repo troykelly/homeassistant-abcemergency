@@ -1,9 +1,14 @@
 """Redacted diagnostics download for the ABC Emergency integration.
 
-The download is an allowlist. It reports integration status, the selected
-state code, refresh health, coverage codes and counts only. It never includes config entry
-data, coordinates, zone or person names, person entity IDs, incident IDs,
-headlines or upstream payloads.
+What this module returns is an allowlist, served in the ``data`` section of
+the file. It reports integration status, the selected state code, refresh
+health, coverage codes and counts only. It holds no config entry data,
+coordinates, zone or person names, person entity IDs, incident IDs, headlines
+or upstream payloads.
+
+These statements do not cover the whole file. Home Assistant adds other
+sections, and on some versions every repair of this integration, with another
+entry's area names and ID (#288).
 """
 
 from __future__ import annotations

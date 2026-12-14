@@ -11,12 +11,13 @@ import asyncio
 import json
 import re
 from collections.abc import Awaitable, Callable, Generator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 import yaml
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.recorder import Recorder
 from homeassistant.components.recorder.db_schema import (
     EventData,
@@ -25,6 +26,7 @@ from homeassistant.components.recorder.db_schema import (
     States,
     StatesMeta,
 )
+from homeassistant.components.recorder.statistics import statistics_during_period
 from homeassistant.components.recorder.util import session_scope
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
@@ -35,8 +37,11 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.components.recorder.common import (
+    async_wait_purge_done,
     async_wait_recording_done,
+    do_adhoc_statistics,
 )
+from pytest_homeassistant_custom_component.typing import MockHAClientWebSocket
 
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
@@ -1040,3 +1045,103 @@ async def test_documented_recorder_filter_keeps_activity_only_with_the_anchor(
     assert {e.split(".")[0] for e in live} >= {"person", "sensor", "binary_sensor", "geo_location"}
     assert {e for e in recorded if "alex" in e} == ({anchor} if rows_survive else set())
     assert "sensor.unrelated" in recorded
+    hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    for number in range(12):
+        do_adhoc_statistics(hass, start=hour + timedelta(minutes=5 * number))
+    await async_wait_recording_done(hass)
+    for period in ("5minute", "hour"):
+        assert (
+            await recorder_mock.async_add_executor_job(_statistic_rows, hass, hour, period, live)
+            == set()
+        )
+
+
+def test_privacy_guidance_discloses_long_term_statistics() -> None:
+    """Exclusion and purge must not read as deleting statistics already kept."""
+    text = (Path(__file__).parents[1] / "docs" / "activity-timeline.md").read_text()
+    section = " ".join(
+        text.split("### Long-term statistics stay until you delete them", 1)[-1]
+        .split("\n## ", 1)[0]
+        .split()
+    )
+
+    assert "never deletes long-term statistics" in section
+    assert "stops only new statistics" in section
+    assert "Delete selected statistics" in section
+    assert "sensor.abc_emergency_alex_nearest_incident" in section
+    assert "backups" in section and "cannot be undone" in section
+    assert "long-term statistics stop for every" not in " ".join(text.split())
+
+
+def _statistic_rows(hass: HomeAssistant, start: datetime, period: str, ids: set[str]) -> set[str]:
+    """Return which of these entities have statistics of this period."""
+    return set(statistics_during_period(hass, start, None, ids, period, None, {"mean"}))
+
+
+async def test_purge_keeps_long_term_statistics_until_they_are_cleared(
+    hass: HomeAssistant,
+    recorder_mock: Recorder,
+    feed: Feed,
+    freezer: FrozenDateTimeFactory,
+    hass_ws_client: Callable[..., Awaitable[MockHAClientWebSocket]],
+) -> None:
+    """Only the statistics deletion removes a person's recorded distances."""
+    hass.states.async_set(
+        "person.alex", "not_home", {"latitude": SYDNEY[0], "longitude": SYDNEY[1]}
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=3,
+        title="ABC Emergency (Alex)",
+        unique_id="abc_emergency_person_alex",
+        data={
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+            CONF_PERSON_ENTITY_ID: "person.alex",
+            CONF_PERSON_NAME: "Alex",
+        },
+    )
+    entry.add_to_hass(hass)
+    feed.incidents = [_nearby(_incident("A", ADVICE, "Lane Cove Road"))]
+    await _setup(hass, entry)
+    await async_wait_recording_done(hass)
+    hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    for number in range(12):
+        do_adhoc_statistics(hass, start=hour + timedelta(minutes=5 * number))
+    await async_wait_recording_done(hass)
+
+    sensors = {e for e in hass.states.async_entity_ids("sensor") if "alex" in e}
+
+    async def rows_of(period: str) -> set[str]:
+        return await recorder_mock.async_add_executor_job(
+            _statistic_rows, hass, hour, period, sensors
+        )
+
+    # Sign in before the clock moves past the access token
+    client = await hass_ws_client(hass)
+
+    kept = await rows_of("hour")
+    assert "sensor.abc_emergency_alex_nearest_incident" in kept
+    assert await rows_of("5minute") == kept
+
+    freezer.move_to(hour + timedelta(hours=2))
+    for action, data in (
+        ("purge_entities", {"entity_globs": ["*.*"], "keep_days": 0}),
+        ("purge", {"keep_days": 0}),
+    ):
+        await hass.services.async_call("recorder", action, data, blocking=True)
+        await async_wait_purge_done(hass)
+
+    assert await rows_of("5minute") == set()
+    assert await rows_of("hour") == kept
+
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert await rows_of("hour") == kept
+
+    await client.send_json_auto_id(
+        {"type": "recorder/clear_statistics", "statistic_ids": sorted(kept)}
+    )
+    assert (await client.receive_json())["success"]
+    await async_wait_recording_done(hass)
+
+    assert await rows_of("hour") == set()

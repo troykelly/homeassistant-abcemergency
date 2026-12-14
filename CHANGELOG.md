@@ -27,7 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
-- **Recorder exclusion guidance keeps the Activity timeline** - Excluding the `warning_activity` entity drops the entry's Activity rows. The new examples exclude a person's history and keep that entity. See [Keep a person's history out of the Recorder](docs/activity-timeline.md#keep-a-persons-history-out-of-the-recorder) (#151)
+- **Recorder exclusion guidance keeps the Activity timeline** - Excluding the `warning_activity` entity drops the entry's Activity rows. The new examples exclude a person's history and keep that entity. Exclusions and purges do not delete long-term statistics that already exist, such as a person entry's nearest-incident distance; the guide explains how to delete them. See [Keep a person's history out of the Recorder](docs/activity-timeline.md#keep-a-persons-history-out-of-the-recorder) (#151)
 
 - **Documented event automations queue simultaneous warnings** - The examples and the four event blueprints used the default `single` mode, which ran only the first. They now use `mode: queued` with `max: 100`. This is not a delivery guarantee: Home Assistant refuses runs above the limit, and waiting runs are lost at a restart or reload. Re-import the blueprints, and add both lines to automations that you copied from the examples. The distance example now says `NEARBY` only when the event gives a distance. See [Several events at once](docs/automations.md#several-events-at-once) (#151)
 

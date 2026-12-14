@@ -41,6 +41,11 @@ To store none of it, list the `abc_emergency_*` event types under
 [`recorder: exclude: event_types`](https://www.home-assistant.io/integrations/recorder/#exclude).
 That also removes the Activity rows, for all entries.
 
+Events that an earlier version stored keep the exact values until the normal retention period
+removes them. To remove them sooner, run `recorder.purge` with `keep_days: 0`. This deletes all
+recorder states and events, not only this integration's. It keeps
+[long-term statistics](#long-term-statistics-stay-until-you-delete-them).
+
 **This privacy rule covers events only. State history still records where a person was.** The person
 entity records exact coordinates. A person entry's own entities also record distance and direction to
 public incident points, from which a position can be worked out:
@@ -92,19 +97,40 @@ recorder:
 
 What these filters change and do not change:
 
-- History, Activity and long-term statistics stop for every excluded entity. Their live state,
-  dashboards and automations are not affected.
+- History and Activity stop for every excluded entity, and no new statistics are made for it. Their
+  live state, dashboards and automations are not affected. Statistics already kept stay: see below.
 - The person entity is not the only record of a position. Also exclude the `device_tracker` entities
   and any other sensor that reports the person's location.
 - The globs match entity IDs. A renamed entity, or a second person entry, needs its own line. Check
   the History page after a restart.
 - Past states stay until the normal retention period removes them. The `recorder.purge_entities`
-  action deletes them sooner.
+  action deletes them sooner. Neither deletes long-term statistics.
 - The filters do not change what events contain.
 
-Events that an earlier version stored keep the exact values until the normal retention period
-removes them. To remove them sooner, run `recorder.purge` with `keep_days: 0`. This deletes all
-recorder history, not only this integration's.
+### Long-term statistics stay until you delete them
+
+The entry's numeric sensors have long-term statistics. For a person entry that includes the hourly
+minimum, mean and maximum **distance to the nearest incident**
+(`sensor.abc_emergency_alex_nearest_incident`) and the incident counts. Together with public incident
+points, they can show where the person was.
+
+Home Assistant never deletes long-term statistics on its own. Excluding the entity stops only new
+statistics. `recorder.purge_entities`, `recorder.purge`, normal retention and removing the entry
+leave the existing ones in place, with no time limit.
+
+To delete them, first exclude the entities as above, so that no new statistics are made. Then, as an
+administrator:
+
+1. Open **Settings** > **Tools** > **Statistics**. Older versions call this **Developer tools** >
+   **Statistics**.
+2. Select only the statistics of that person's `sensor.abc_emergency_<name>_*` entities, including
+   any older entity IDs from before a rename.
+3. Choose **Delete selected statistics** and confirm. Home Assistant describes the
+   [steps](https://www.home-assistant.io/docs/tools/dev-tools/#deleting-statistics).
+
+This cannot be undone. It removes the graphs and statistics cards history of the selected entities,
+for every user. Existing backups and any copy that you exported, for example to another database,
+still hold the values.
 
 ## Anchor entity
 

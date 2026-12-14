@@ -343,13 +343,14 @@ The legacy attributes above always describe the **nearest** incident of any seve
 | `event_type` | string | Incident type |
 | `hazard_severity` | string | Raw source hazard severity, independent of the tier |
 | `warning_url` | string or null | Validated ABC link for that incident |
-| `notice_id` | int or null | Announcement number of a new tiered warning (see below) |
+| `notice_id` | int or null | Number of a newly selected tiered feed record (see below) |
 
-`notice_id` lets your own automation see that the selected warning is new, also when a second warning replaces the first at the same level. A new number means a tiered warning selected for the first time, at a new level, or whose area now covers the location. The number stays the same while that warning stays selected. It is `null` for an untiered incident, and when an announced warning is selected again. Trigger on the `notification_incident` attribute and act when `notice_id` is not `null` and differs from the previous one. Its limits:
+`notice_id` lets your own automation see that a different feed record became the selected one, also when a second warning replaces the first at the same level. A new number means a tiered record that this integration selected for the first time, at a new level, or whose area now covers the location. It does **not** mean that the warning is fresh or newly issued: a warning issued years ago, for example in 2019, that is still in the feed gets a number. Check `warning_freshness` for age. The number stays the same while that warning stays selected. It is `null` for an untiered incident, and when an announced warning is selected again. Trigger on the `notification_incident` attribute and act when `notice_id` is not `null` and differs from the previous one. Its limits:
 
-- A warning is identified by its source ID only. The same event under a new ID counts as new. A different event that reuses a present ID does not.
-- A warning that is present but was never the selected one counts as new when it becomes the selected one.
-- A warning that leaves a complete feed, changes level, or stops covering the location counts as new if that state returns. A person near a boundary can receive more than one message.
+- A warning is identified by its source ID only, and the integration cannot know how an agency assigns IDs. The same event under a new ID gets a new number. A new or updated warning that an agency issues under a present ID gets none, unless its level or covering area changes.
+- A record that is present but was never the selected one gets a number when it becomes the selected one.
+- A warning that leaves a complete feed, changes level, or stops covering the location gets a new number if that state returns. A person near a boundary can receive more than one message.
+- A cancelled refresh that leaves the sensor available keeps the number.
 - A failed or partial refresh removes nothing from this memory, and a lower level seen only in a partial refresh is not numbered. So while the feed stays partial, a warning that ends and then returns with the same ID and level is not numbered again.
 - A restart or reload forgets the memory, so present warnings are numbered again.
 - Records that share one ID but disagree between state feeds are not reconciled: the number follows whichever record the integration kept ([#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282)).

@@ -6,13 +6,25 @@ says nothing about whether a notification was delivered. No live ABC traffic.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import asyncio
+from collections.abc import Callable, Iterator
+from contextlib import AbstractAsyncContextManager
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from homeassistant.core import HomeAssistant
+from freezegun.api import FrozenDateTimeFactory
+from homeassistant.components.recorder import Recorder, get_instance
+from homeassistant.components.recorder.db_schema import States, StatesMeta
+from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.components.recorder.common import (
+    async_wait_recording_done,
+)
+from sqlalchemy import func, select
 
 from custom_components.abcemergency.const import CONF_RADIUS_OTHER, DOMAIN
 from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
@@ -30,6 +42,8 @@ from .test_notification_incident import HOME_LAT, HOME_LON, _emergency, _respons
 
 __all__ = ["person_entry", "zone_entry"]
 
+RecorderContext = Callable[[HomeAssistant], AbstractAsyncContextManager[Recorder]]
+
 A = _emergency("RED-A", "Fire A", "Bushfire", "extreme", "Emergency", FLOOD_LAT)
 B = _emergency("RED-B", "Fire B", "Bushfire", "extreme", "Emergency", FIRE_LAT)
 A_COVERING = _emergency(
@@ -40,6 +54,12 @@ UNTIERED = _emergency("HZ", "Hazard", "Storm", "extreme", "", FIRE_LAT)
 # A radius wide enough to query two states, so one of them can fail alone.
 WIDE_RADIUS_KM = 200
 STATES = get_states_for_radius(HOME_LAT, HOME_LON, WIDE_RADIUS_KM)
+
+
+@pytest.fixture
+def recorder_db_url(tmp_path: Path) -> str:
+    """Use an on-disk SQLite database."""
+    return f"sqlite:///{tmp_path / 'recorder.db'}"
 
 
 @pytest.fixture
@@ -188,3 +208,74 @@ async def test_each_entry_counts_its_own_warnings(
     assert await _poll(hass, zone_entry, A) == ("RED-A", 1)
     assert await _poll(hass, zone_entry, B) == ("RED-B", 2)
     assert await _poll(hass, other, B) == ("RED-B", 1)
+
+
+async def test_cancelled_refresh_adds_no_recorder_row_while_the_entity_stays_available(
+    async_test_recorder: RecorderContext,
+    hass: HomeAssistant,
+    zone_entry: MockConfigEntry,
+    client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Core 2024.12 keeps the state on a cancel; newer Core publishes unavailable."""
+    freezer.move_to(datetime.now(UTC))  # warning ages must not add rows
+    async with async_test_recorder(hass):
+        await _start(hass, zone_entry, client, _response())
+        entity_id = _entity(hass, zone_entry, "sensor", "nearest_incident")
+        assert await _poll(hass, zone_entry, A) == ("RED-A", 1)
+        rows_before = await _recorded_rows(hass, entity_id)
+        published: list[str] = []
+
+        @callback
+        def capture(event: Event[EventStateChangedData]) -> None:
+            new_state = event.data["new_state"]
+            if event.data["entity_id"] == entity_id and new_state:
+                published.append(new_state.state)
+
+        hass.bus.async_listen("state_changed", capture)
+        await _cancel_active_refresh(hass, zone_entry, client)
+        stayed_available = STATE_UNAVAILABLE not in published
+        after = await _poll(hass, zone_entry, A)
+        again = await _poll(hass, zone_entry, A)
+        added = await _recorded_rows(hass, entity_id) - rows_before
+
+    # Exactly the rows a changed availability needs, and none for the number.
+    assert added == (0 if stayed_available else 2), published
+    assert after == again == ("RED-A", 1 if stayed_available else None)
+
+
+async def _cancel_active_refresh(
+    hass: HomeAssistant, entry: MockConfigEntry, client: MagicMock
+) -> None:
+    """Cancel a refresh while its feed request is in flight."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def held(state: str) -> dict[str, Any]:
+        started.set()
+        await release.wait()
+        return _response(A)
+
+    client.async_get_emergencies_by_state = AsyncMock(side_effect=held)
+    task = hass.async_create_task(hass.data[DOMAIN][entry.entry_id].async_refresh())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    release.set()
+    await hass.async_block_till_done()
+
+
+async def _recorded_rows(hass: HomeAssistant, entity_id: str) -> int:
+    """Count the state rows Recorder wrote to SQLite for one entity."""
+    await async_wait_recording_done(hass)
+    recorder = get_instance(hass)
+
+    def count() -> int:
+        with recorder.get_session() as session:
+            query = select(func.count(States.state_id)).join(
+                StatesMeta, States.metadata_id == StatesMeta.metadata_id
+            )
+            return int(session.execute(query.where(StatesMeta.entity_id == entity_id)).scalar_one())
+
+    return await recorder.async_add_executor_job(count)

@@ -65,7 +65,10 @@ def select_notification_incident(
 
 
 class AnnouncedWarnings:
-    """Number each selected warning the first time it is new (issue #286).
+    """Number each feed record the first time it is selected (issue #286).
+
+    "New" means new to this selection memory. It does not mean that the agency
+    issued or updated the warning recently.
 
     Identity is the source ID alone: two IDs are never treated as one warning.
     The memory lives with the coordinator, so a restart or reload forgets it,
@@ -81,10 +84,9 @@ class AnnouncedWarnings:
         self._selected: tuple[str, int] | None = None
 
     def interrupt(self) -> None:
-        """Forget the selection after a refresh that published no data.
+        """Forget the selection after a refresh that published unavailable.
 
-        The sensor is unavailable then, so a number repeated on recovery would
-        look new to an automation.
+        A number repeated on recovery would then look new to an automation.
         """
         self._selected = None
 

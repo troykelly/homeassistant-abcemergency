@@ -821,6 +821,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 ):
                     self.async_update_listeners()
                 raise
+            finally:
+                # Only a failed refresh publishes unavailable. Core 2024.12 keeps
+                # the state on a cancel, so its number must stay too (#286).
+                if not self.last_update_success:
+                    self._announced_warnings.interrupt()
 
     async def _async_update_data(self) -> CoordinatorData:
         """Serialize each fetch and processing transaction for HA refreshes."""
@@ -834,12 +839,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     current_longitude=self._longitude,
                 )
             # Marked last, so only a snapshot that is returned is remembered.
-            try:
-                data = await self._async_update_data_serialized()
-            except BaseException:
-                self._announced_warnings.interrupt()
-                raise
-            return self._announced_warnings.mark(data)
+            return self._announced_warnings.mark(await self._async_update_data_serialized())
 
     async def _async_update_data_serialized(self) -> CoordinatorData:
         """Fetch and process data while holding the refresh lock.

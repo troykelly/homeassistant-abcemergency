@@ -294,16 +294,17 @@ async def test_status_only_conflict_is_deterministic_and_incomplete(
 async def test_identical_copies_are_one_complete_incident(hass: HomeAssistant, layout: str) -> None:
     newer = datetime.now(UTC) - timedelta(minutes=1)
     older = newer - timedelta(hours=5)
-    loaded = await _load(
-        hass,
-        INSTANCE_TYPE_ZONE,
-        _feeds(
-            _advice(updated=older.isoformat()),
-            _advice(updated=newer.isoformat()),
-            layout,
-            False,
-        ),
+    feeds = _feeds(
+        _advice(updated=older.isoformat()), _advice(updated=newer.isoformat()), layout, False
     )
+
+    async def counted(state: str) -> dict[str, Any]:
+        feed = cast("dict[str, Any]", await feeds(state))
+        # One incident, listed twice: ABC counts it once.
+        feed["incidentsNumber"] = min(feed["incidentsNumber"], 1)
+        return feed
+
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, counted)
 
     assert loaded.complete() is True
     assert loaded.sensor("incidents_total").state == "1"
@@ -1929,3 +1930,156 @@ async def test_semantically_identical_case_variant_map_does_not_drop_positive(ha
     )
     outcome = loaded.complete(), loaded.binary("inside_emergency_warning")
     assert outcome == (True, "on"), outcome
+
+
+def _reordered(value: object) -> Any:
+    """Return the same JSON with every object's keys in reverse order."""
+    if isinstance(value, dict):
+        return {key: _reordered(value[key]) for key in reversed(list(value))}
+    if isinstance(value, list):
+        return [_reordered(item) for item in value]
+    return value
+
+
+def _repeat(card: dict[str, Any], kind: str) -> dict[str, Any]:
+    """Return the same listed record, written another way."""
+    copy = deepcopy(card)
+    area = copy["geometry"]["geometries"][1] if "geometries" in copy["geometry"] else None
+    if kind == "key-order":
+        return cast("dict[str, Any]", _reordered(copy))
+    if kind == "update-time":
+        copy["emergencyTimestampPrepared"]["updatedTime"] = "2026-01-02T00:00:00+00:00"
+    elif kind == "spacing":
+        copy["cardBody"]["source"] = f"  {copy['cardBody']['source'].upper()} "
+    elif kind == "no-crs":
+        copy["geometry"].pop("crs", None)
+    elif kind == "ring-start" and area:
+        ring = area["coordinates"][0]
+        area["coordinates"] = [[*ring[1:], ring[1]]]
+    elif kind == "number-form":
+        copy["extra"], card["extra"] = 1.0, 1
+    return copy
+
+
+REPEATS = (
+    "exact",
+    "key-order",
+    "update-time",
+    "spacing",
+    "no-crs",
+    "ring-start",
+    "number-form",
+)
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+@pytest.mark.parametrize("reverse", ORDERS)
+@pytest.mark.parametrize("kind", REPEATS)
+async def test_a_repeated_card_does_not_stand_in_for_a_lost_one(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, mode: str, reverse: bool, kind: str
+) -> None:
+    old = _emergency(incident_id="LOCAL", covering=True)
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old)))
+    success = loaded.sensor("last_successful_feed_check").state
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    card = _emergency(incident_id="OTHER", centre=FAR, covering=True)
+    cards = [card, _repeat(card, kind)]
+    feed = _feed(*(cards[::-1] if reverse else cards))
+    elsewhere = _feed(_card("VIC", centre=FAR), state="vic")
+    freezer.tick(timedelta(minutes=5))
+
+    await loaded.refresh(_by_state(nsw=feed, vic=elsewhere))
+
+    assert loaded.complete() is False
+    assert loaded.binary("inside_emergency_warning") == "on"
+    assert not exits
+    assert loaded.sensor("last_successful_feed_check").state == success
+
+
+@pytest.mark.parametrize("count", [2.0, 3])
+async def test_a_count_in_any_number_form_is_checked(hass: HomeAssistant, count: float) -> None:
+    feed = _feed(_card("OTHER", centre=FAR))
+    feed["incidentsNumber"] = count
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=feed))
+
+    assert loaded.complete() is False
+
+
+@pytest.mark.parametrize("difference", ["id", "status", "place", "agency", "extra"])
+async def test_different_listed_records_are_each_counted(
+    hass: HomeAssistant, difference: str
+) -> None:
+    first = _card("OTHER", centre=FAR)
+    second = deepcopy(first)
+    if difference == "id":
+        second["id"] = "SECOND"
+    elif difference == "status":
+        second["cardBody"]["status"] = "Contained"
+    elif difference == "agency":
+        second["cardBody"]["source"] = "Another agency"
+    elif difference == "extra":
+        first["extra"], second["extra"] = True, 1
+    else:
+        second = _card("OTHER", centre=(FAR[0] + 1, FAR[1]))
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_feed(first, second)))
+
+    assert loaded.complete() is True
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+async def test_an_unreadable_area_is_compared_as_written(
+    hass: HomeAssistant, reverse: bool
+) -> None:
+    card = _card("OTHER", centre=FAR)
+    card["geometry"] = {"type": "Polygon", "coordinates": []}
+    cards = [card, _reordered(card)]
+    feed = _feed(*(cards[::-1] if reverse else cards))
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=feed))
+
+    assert loaded.complete() is False
+
+
+def test_key_order_does_not_tell_copies_apart() -> None:
+    card = _card(covering=True)
+    entry = _mapped(card, alertLevel="Emergency")
+    cards = [card, _reordered(card)]
+    joined, disputed = join_features(cast(Any, cards), cast(Any, [entry]))
+
+    assert [feature["properties"]["alertLevel"] for feature in joined] == ["Emergency"] * 2
+    assert not disputed
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+async def test_a_reordered_twin_does_not_account_for_a_higher_map_tier(
+    hass: HomeAssistant, reverse: bool
+) -> None:
+    card = _advice(covering=True)
+    entry = _mapped(card, alertLevel="Emergency", alertType="warning")
+    cards = [card, _reordered(card)]
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _raw(cards, [entry], reverse))
+
+    assert loaded.complete() is False
+    assert loaded.binary("emergency_warning") == "unavailable"
+
+
+@pytest.mark.parametrize("count", ["2", True, float("nan")])
+async def test_an_unreadable_count_is_not_complete(hass: HomeAssistant, count: object) -> None:
+    feed = _feed(_card("OTHER", centre=FAR))
+    feed["incidentsNumber"] = count
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=feed))
+
+    assert loaded.complete() is False
+
+
+@pytest.mark.parametrize("identifier", [{"a": 1}, ["a"], "", None])
+async def test_a_card_without_a_usable_id_is_not_counted(
+    hass: HomeAssistant, identifier: object
+) -> None:
+    nameless = _card("OTHER", centre=FAR)
+    nameless["id"] = identifier
+    feed = _feed(_card("SECOND", centre=FAR))
+    feed["emergencies"].append(nameless)
+    feed["incidentsNumber"] = 2
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=feed))
+
+    assert loaded.complete() is False

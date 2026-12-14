@@ -97,6 +97,7 @@ from .sources import (
     readable_cards,
     readable_features,
     readable_geometry,
+    record_key,
 )
 from .warning_levels import (
     WARNING_ALERT_TYPES,
@@ -615,13 +616,22 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     def _check_counts(self, response: EmergencySearchResponse) -> None:
         """A response that counts more incidents than it lists has lost records.
 
-        A card repeated word for word lists no further incident. Zero is not a
-        count, and ``stateCount`` covers more than the search.
+        A card listed again, however it is written, is no further record. Zero
+        is not a count, and ``stateCount`` covers more than the search. A count
+        that cannot be read proves nothing.
         """
-        count = response.get("incidentsNumber")
-        cards = response.get("emergencies")
-        listed = {repr(card) for card in cards} if isinstance(cards, list) else set()
-        if isinstance(count, int) and count > len(listed):
+        count: object = response.get("incidentsNumber")
+        if count is None:
+            return
+        cards: object = response.get("emergencies")
+        listed = {
+            record_key(cast("Emergency", card))
+            for card in (cards if isinstance(cards, list) else [])
+            # A card without a usable ID is never published, so it is lost.
+            if isinstance(card, dict) and isinstance(card.get("id"), str) and card["id"]
+        }
+        # Written so that a count that is not a number (NaN) also fails.
+        if isinstance(count, bool) or not (isinstance(count, int | float) and count <= len(listed)):
             self._last_feed_incomplete = True
 
     def _readable_features(self, features: object) -> list[Feature]:

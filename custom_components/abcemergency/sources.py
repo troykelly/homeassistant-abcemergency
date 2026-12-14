@@ -236,7 +236,47 @@ def _shape(record: object) -> str | None:
 def _claim(card: Emergency) -> str:
     """Return what tells two copies of one ID apart, ignoring their times."""
     record = cast("dict[str, object]", card)
-    return repr((_shape(card), record.get("cardBody"), record.get("alertLevelInfoPrepared")))
+    return json.dumps(
+        (_shape(card), record.get("cardBody"), record.get("alertLevelInfoPrepared")),
+        sort_keys=True,
+        default=str,
+    )
+
+
+def _written_alike(value: object) -> object:
+    """Return a JSON value without differences of writing, keeping its types."""
+    if isinstance(value, dict):
+        return {str(key): _written_alike(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_written_alike(item) for item in value]
+    if isinstance(value, str):
+        return " ".join(value.split()).casefold()
+    # 1 and 1.0 are one number; true is not a number.
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
+def record_key(card: Emergency) -> str:
+    """Return what makes a listed card a further record of its search.
+
+    Key order, number form, spacing, case, the start of a ring and the times of
+    an update do not. A different fact does.
+    """
+    record = dict(cast("dict[str, object]", card))
+    record.pop("emergencyTimestampPrepared", None)
+    geometry = record.get("geometry")
+    points, polygons = _parts(card)
+    area = _area(polygons) if polygons else None
+    # An area that cannot be read in full is compared as written.
+    if area is not None and not readable_geometry(geometry)[1]:
+        record["geometry"] = [sorted(p[:2] for p in points), normalize(area).wkt]
+    elif isinstance(geometry, dict):
+        record["geometry"] = _without_crs(geometry)
+    # IDs are compared exactly, as they are when records are published.
+    written = cast("dict[str, object]", _written_alike(record))
+    written["id"] = record.get("id")
+    return json.dumps(written, sort_keys=True, default=str)
 
 
 def agency_name(value: object) -> str | None:

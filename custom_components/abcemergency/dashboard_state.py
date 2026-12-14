@@ -31,6 +31,18 @@ def _highest_tier(incidents: list[EmergencyIncident]) -> str | None:
     return None
 
 
+def proven_count(data: CoordinatorData, count: int) -> int | None:
+    """Return a count, or None when a person's zero was never proven (issue #287).
+
+    A zero needs complete feeds for the person's position. Outside coverage,
+    after lost GPS or with a gap in the feeds, nothing shows that none exist.
+    A positive count stays: the warnings it counts were seen.
+    """
+    if count == 0 and data.feed_incomplete and data.instance_type == INSTANCE_TYPE_PERSON:
+        return None
+    return count
+
+
 def dashboard_state_value(data: CoordinatorData) -> str:
     """Return inside, nearby, none or unknown for the monitored point.
 
@@ -58,18 +70,20 @@ def dashboard_state_attributes(data: CoordinatorData) -> dict[str, str | int | b
     nearby_tier = _highest_tier(data.incidents)
     nearby_count: int | None = None
     if data.location_available and data.nearby_count is not None:
-        nearby_count = data.nearby_count
+        nearby_count = proven_count(data, data.nearby_count)
     return {
         "location_available": data.location_available,
         "feed_complete": data.feed_complete,
-        "inside_count": len(data.containing_incidents),
+        "inside_count": proven_count(data, len(data.containing_incidents)),
         "inside_official_warning_tier": inside_tier,
         "nearby_count": nearby_count,
         "nearby_official_warning_tier": nearby_tier,
     }
 
 
-def dashboard_state_unknown_attributes() -> dict[str, str | int | bool | None]:
+def dashboard_state_unknown_attributes(
+    instance_type: str,
+) -> dict[str, str | int | bool | None]:
     """Return the attribute set for a feed-poll failure (issue #148, review finding 1).
 
     A failed poll leaves the coordinator holding stale data (the last known
@@ -81,7 +95,8 @@ def dashboard_state_unknown_attributes() -> dict[str, str | int | bool | None]:
     return {
         "location_available": False,
         "feed_complete": False,
-        "inside_count": 0,
+        # A person's zero is not proven without a successful check (issue #287).
+        "inside_count": None if instance_type == INSTANCE_TYPE_PERSON else 0,
         "inside_official_warning_tier": None,
         "nearby_count": None,
         "nearby_official_warning_tier": None,

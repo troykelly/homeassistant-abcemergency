@@ -37,6 +37,7 @@ from .dashboard_state import (
     dashboard_state_attributes,
     dashboard_state_unknown_attributes,
     dashboard_state_value,
+    proven_count,
 )
 from .entity import ABCEmergencyEntity, entity_source_for_entry
 from .models import CoordinatorData, EmergencyIncident
@@ -224,8 +225,9 @@ def _get_incidents_list_attrs(data: CoordinatorData) -> dict[str, Any]:
 
     # Add containment summary for zone/person modes (not state mode)
     if data.instance_type != INSTANCE_TYPE_STATE:
-        result["containing_count"] = len(data.containing_incidents)
-        result["inside_polygon"] = data.inside_polygon
+        containing_count = proven_count(data, len(data.containing_incidents))
+        result["containing_count"] = containing_count
+        result["inside_polygon"] = None if containing_count is None else data.inside_polygon
         result["highest_containing_level"] = data.highest_containing_alert_level or None
         result["highest_containing_official_warning_tier"] = (
             data.highest_containing_official_warning_tier or None
@@ -260,7 +262,9 @@ def _get_incidents_list_by_type_attrs(data: CoordinatorData, event_type: str) ->
 
     # Add containing_count for zone/person modes
     if data.instance_type != INSTANCE_TYPE_STATE:
-        result["containing_count"] = projection.containing_by_type.get(event_type, 0)
+        result["containing_count"] = proven_count(
+            data, projection.containing_by_type.get(event_type, 0)
+        )
     else:
         result["containing_count"] = None
 
@@ -288,7 +292,9 @@ def _get_incidents_list_by_alert_level_attrs(
 
     # Add containing_count for zone/person modes
     if data.instance_type != INSTANCE_TYPE_STATE:
-        result["containing_count"] = projection.containing_by_level.get(alert_level, 0)
+        result["containing_count"] = proven_count(
+            data, projection.containing_by_level.get(alert_level, 0)
+        )
     else:
         result["containing_count"] = None
 
@@ -304,6 +310,11 @@ _KNOWN_ALERT_STATES: frozenset[str] = frozenset(
         AlertLevel.EMERGENCY,
     }
 )
+
+
+def _level_count(data: CoordinatorData, alert_level: str) -> int | None:
+    """Return how many listed incidents have this level, or None if unproven."""
+    return proven_count(data, len(_projection_incidents(data).by_level.get(alert_level, ())))
 
 
 def _highest_alert_level_state(level: str) -> str:
@@ -365,7 +376,7 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
         translation_key="incidents_total",
         native_unit_of_measurement=None,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: data.total_count,
+        value_fn=lambda data: proven_count(data, data.total_count),
         attr_fn=_get_incidents_list_attrs,
     ),
     ABCEmergencySensorEntityDescription(
@@ -396,21 +407,21 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
         key="bushfires",
         translation_key="bushfires",
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: data.incidents_by_type.get("Bushfire", 0),
+        value_fn=lambda data: proven_count(data, data.incidents_by_type.get("Bushfire", 0)),
         attr_fn=lambda data: _get_incidents_list_by_type_attrs(data, "Bushfire"),
     ),
     ABCEmergencySensorEntityDescription(
         key="floods",
         translation_key="floods",
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: data.incidents_by_type.get("Flood", 0),
+        value_fn=lambda data: proven_count(data, data.incidents_by_type.get("Flood", 0)),
         attr_fn=lambda data: _get_incidents_list_by_type_attrs(data, "Flood"),
     ),
     ABCEmergencySensorEntityDescription(
         key="storms",
         translation_key="storms",
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: data.incidents_by_type.get("Storm", 0),
+        value_fn=lambda data: proven_count(data, data.incidents_by_type.get("Storm", 0)),
         attr_fn=lambda data: _get_incidents_list_by_type_attrs(data, "Storm"),
     ),
     # Alert-level sensors for map card integration (Issue #101)
@@ -418,18 +429,14 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
         key="emergency_warnings",
         translation_key="emergency_warnings",
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: len(
-            _projection_incidents(data).by_level.get(AlertLevel.EMERGENCY, ())
-        ),
+        value_fn=lambda data: _level_count(data, AlertLevel.EMERGENCY),
         attr_fn=lambda data: _get_incidents_list_by_alert_level_attrs(data, AlertLevel.EMERGENCY),
     ),
     ABCEmergencySensorEntityDescription(
         key="watch_and_acts",
         translation_key="watch_and_acts",
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: len(
-            _projection_incidents(data).by_level.get(AlertLevel.WATCH_AND_ACT, ())
-        ),
+        value_fn=lambda data: _level_count(data, AlertLevel.WATCH_AND_ACT),
         attr_fn=lambda data: _get_incidents_list_by_alert_level_attrs(
             data, AlertLevel.WATCH_AND_ACT
         ),
@@ -444,7 +451,7 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
         key="advices",
         translation_key="advices",
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: len(_projection_incidents(data).by_level.get(AlertLevel.ADVICE, ())),
+        value_fn=lambda data: _level_count(data, AlertLevel.ADVICE),
         attr_fn=lambda data: _get_incidents_list_by_alert_level_attrs(data, AlertLevel.ADVICE),
     ),
 )
@@ -456,7 +463,7 @@ LOCATION_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = 
         translation_key="incidents_nearby",
         native_unit_of_measurement=None,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: data.nearby_count if data.nearby_count is not None else 0,
+        value_fn=lambda data: proven_count(data, data.nearby_count or 0),
         attr_fn=_get_incidents_list_attrs,
         location_only=True,
     ),
@@ -578,7 +585,7 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
                 self.entity_description.reports_own_unknown
                 and not self.coordinator.last_update_success
             ):
-                return dashboard_state_unknown_attributes()
+                return dashboard_state_unknown_attributes(self.data.instance_type)
             attrs = self.entity_description.attr_fn(self.data)
             # Add entity_ids for any sensor that has an incidents list
             if "incidents" in attrs:

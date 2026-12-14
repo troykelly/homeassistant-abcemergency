@@ -1464,7 +1464,7 @@ class TestDuplicateSubmit:
         async with asyncio.timeout(5):
             assert (await duplicate)["type"] is FlowResultType.FORM
             await hass.async_block_till_done()
-            # Home Assistant never saves this entry, so it must not look set up.
+            # Home Assistant does not save this failed entry, so it must not look set up.
             assert not hass.config_entries.async_entries(DOMAIN)
             result = await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
 
@@ -1531,7 +1531,11 @@ class TestDuplicateSubmit:
         older = MockConfigEntry(domain=DOMAIN, unique_id="abc_emergency_state_nsw")
         unloading = asyncio.Event()
 
-        async def stuck_unload(entry_id: str) -> bool:
+        real_unload = hass.config_entries.async_unload
+
+        async def stuck_unload(entry_id: str, **kwargs: bool) -> bool:
+            if unloading.is_set():
+                return await real_unload(entry_id, **kwargs)
             unloading.set()
             await asyncio.Event().wait()
             return True

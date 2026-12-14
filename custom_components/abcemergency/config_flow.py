@@ -483,9 +483,9 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         """Remove the entry of a creating request that ended before the flow.
 
         Home Assistant cancels a request when its client disconnects. A cancel
-        during entry setup leaves an entry that failed and is never saved, so
-        it would be gone after a restart. The dialog showed an error, and the
-        flow stays open for a new submit.
+        during entry setup leaves a failed entry that Home Assistant does not
+        save on that path, so a restart can lose it. The dialog did not show
+        success, and the flow stays open for a new submit.
         """
         if self._removed.is_set() or self.hass.is_stopping or self.unique_id is None:
             return

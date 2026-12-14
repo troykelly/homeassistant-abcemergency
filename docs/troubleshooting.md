@@ -421,6 +421,45 @@ Only `total` appears when the entry is not loaded, the last refresh failed, the 
 
 **When you report an issue, include this as part of the `data` section. Do not share the whole file.**
 
+To delete old markers yourself, see [Remove old map markers](#remove-old-map-markers).
+
+### Remove old map markers
+
+The integration keeps a marker in Home Assistant after its incident is no longer in the results. After a reload or restart, Home Assistant shows such a marker as **Not provided**. You can delete these markers with the Entities page of Home Assistant.
+
+Read this first:
+
+- A **Not provided** marker does not mean that an incident has ended. The incident can be outside your radius, or ABC can omit it from a response. Check official emergency sources.
+- If an entry did not load, for example because Home Assistant cannot reach ABC, **all** of its markers are **Not provided**. This includes markers of active incidents.
+- Removal is a one-time cleanup. It does not stop new old markers.
+- Deletion cannot be undone on this page. Make a backup of your configuration first.
+
+**1. Check every ABC Emergency entry.** To also list incidents that left the results since the last restart, reload the entries now. Then [download diagnostics](#download-diagnostics) for every ABC Emergency entry. Read `marker_registry` for each one. If an entry shows only `total`, or has no `unmatched_restored` count, stop. Do not delete anything until that entry is healthy.
+
+**2. List the old markers.** Do this straight after step 1, without a restart in between.
+
+1. Go to **Settings → Devices & services → ABC Emergency**.
+2. Select the number of entities near the top of the page. This opens the Entities page for this integration only.
+3. Open **Filters**. Under **Status**, select **Not provided**. Under **Domains** (**Domain** on some versions), select **Geolocation**. On a narrow screen, then select **Show results**.
+
+The list covers all ABC Emergency entries.
+
+**3. Delete them.**
+
+1. Select the selection mode button next to **Filters** (its icon is a checklist).
+2. Open **Select** and choose **Select all**. Make sure that the **Selected** number matches the number of markers in the list.
+3. **Select all** also deletes markers that you renamed, moved to an area, labelled, hid or disabled. If the `customised` count in step 1 is not zero, or an automation or dashboard uses a marker, clear the check box of each marker that you want to keep.
+4. Open the **Action** menu (three dots on some screens), choose **Delete selected**, and then **Delete**. To stop, choose **Cancel**.
+
+**4. Check the result.** Reload the page, open the list again as in step 2, and look at it. With thousands of markers, the removal can stop before the end, because Home Assistant drops the busy browser connection. Repeat steps 1 to 3 until the list holds only markers that you want to keep. In tests with 3,000 markers, two passes were enough.
+
+Markers of incidents that are still in the results are not **Not provided**, so these steps keep them. If ABC omits an active incident for a time and you delete its marker, the integration creates the marker again at its next check after the incident returns. Do not expect your changes to the deleted marker to return.
+
+Keyboard use:
+
+- On Home Assistant 2024.12.0, the **Select all** and **Delete selected** menu items do not respond to the keyboard. Use a mouse or touch.
+- On Home Assistant 2026.2.3, the filter, select and delete steps work with a keyboard. Some controls have no spoken name, including the selection mode button, and **Escape** does not close the delete confirmation. Choose **Cancel**. No screen reader was tested.
+
 ---
 
 ## Common Error Messages

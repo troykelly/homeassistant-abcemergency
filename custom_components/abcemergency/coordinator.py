@@ -981,21 +981,21 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         so each event is checked and recorded on its own. Nothing awaits until
         all of them are sent; history is written afterwards.
         """
-        superseded = not self._is_current_result(data)
-        if not superseded:
+        if self._is_current_result(data):
             self._publishing = data
             try:
                 await self._handle_new_incident_detection(data)
                 self._fire_containment_events(data)
             except _Superseded:
-                superseded = True
+                _LOGGER.debug("Source changed, remaining events wait for a new check")
             finally:
                 self._publishing = None
 
         await self._save_seen_incidents()
-        # A change during the events or the write needs a new check.
+        # Check a changed person again now, not at the next poll. Other causes
+        # of a superseded result already have a newer check on the way.
         if (
-            (superseded or not self._is_current_result(data))
+            not self._person_source_is_current(data)
             and self._is_current_entry()
             and not self._history_removed
         ):

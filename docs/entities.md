@@ -787,6 +787,7 @@ Fired when an emergency's **alert level changes** while you're inside its polygo
 | `new_alert_level` | string | New alert level (same as `alert_level`) |
 | `new_alert_text` | string | New warning text (same as `alert_text`) |
 | `escalated` | bool | `true` if severity increased, `false` if decreased |
+| `continuity` | string | `matched` (same link and unchanged place), or `unverified` when it can be another warning under the same ID |
 | `monitored_latitude` | float or none | Zone latitude. Always none for a person entry |
 | `monitored_longitude` | float or none | Zone longitude. Always none for a person entry |
 | `latitude` | float or none | Incident centroid latitude. None for a person entry |
@@ -1150,7 +1151,10 @@ This includes:
 - Every point of a map entry must agree with the record. A map tier higher than the card states is not used, and `feed_complete` is `false`.
 - A cancelled copy never stands for an active copy of the same ID and tier.
 - Cards of one ID that name different agencies disagree.
-- `abc_emergency_containment_severity_changed` needs the same agency and the same warning link, or an unchanged place when a link is missing. Otherwise the record gets `abc_emergency_entered_polygon`.
+- A later record of one ID is taken as the earlier warning when agency, hazard type and warning link are equal, or, without a link, when the place is unchanged. ABC builds the link from the ID and gives no identifier that proves continuity.
+- The severity event says `continuity: matched` only when that record also has an unchanged place. Otherwise it says `unverified`: an escalation is still reported, but it can be another warning under the same ID.
+- A record that is not taken as the earlier warning gets `abc_emergency_entered_polygon`. If its level is higher, agency and hazard type are equal and the ID is not disputed, it also gets the severity event. A lower level is never reported for it.
+- An exit event names the warning that was left, not a record that does not match it.
 - When another agency reuses an ID, its warning gets an `abc_emergency_entered_polygon` event, not a severity change.
 - A state tag removes a record only when every map entry of its ID is verified and names a known state. Otherwise the record is kept and `feed_complete` is `false`.
 - When map data contradicts a record, for example another area, two different IDs, or `incident` for a record with a stated tier, `feed_complete` is `false`. No tier is taken from that entry. The tier that the card itself states stays. These are disagreements, not a failed check.

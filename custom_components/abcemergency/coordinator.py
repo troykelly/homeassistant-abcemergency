@@ -172,22 +172,26 @@ def _same_record(first: EmergencyIncident, second: EmergencyIncident) -> bool:
     )
 
 
-def _other_warning(first: EmergencyIncident, second: EmergencyIncident) -> bool:
-    """Return whether two records of one ID name different agencies or warnings."""
-    return agency_name(first.source) != agency_name(second.source) or bool(
-        first.warning_url and second.warning_url and first.warning_url != second.warning_url
+def _different_warning(first: EmergencyIncident, second: EmergencyIncident) -> bool:
+    """Return whether two records of one ID are evidently two warnings."""
+    return (
+        agency_name(first.source) != agency_name(second.source)
+        or first.event_type.casefold() != second.event_type.casefold()
     )
 
 
 def _same_warning(first: EmergencyIncident, second: EmergencyIncident) -> bool:
-    """Return whether a later record of one ID is verifiably the same warning.
+    """Return whether a later record of one ID matches the earlier warning.
 
-    The warning link ties them. Without it on both, only an unchanged place does.
+    The warning link ties them. Without it on both, only an unchanged place
+    does. ABC gives no identifier that would prove it.
     """
-    if _other_warning(first, second):
+    if _different_warning(first, second) or first.warning_url != second.warning_url:
         return False
-    if first.warning_url and second.warning_url:
-        return True
+    return bool(first.warning_url) or _same_place(first, second)
+
+
+def _same_place(first: EmergencyIncident, second: EmergencyIncident) -> bool:
     return (first.location, first.polygons) == (second.location, second.polygons)
 
 
@@ -652,8 +656,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._listed_ids |= listed
         if count is None:
             return
-        # Written so that a count that is not a number (NaN) also fails.
-        if isinstance(count, bool) or not (isinstance(count, int | float) and count <= len(listed)):
+        # A count is a whole number from zero. NaN and infinity are not whole.
+        whole = (isinstance(count, int) and not isinstance(count, bool)) or (
+            isinstance(count, float) and count.is_integer()
+        )
+        if not (whole and 0 <= cast("float", count) <= len(listed)):
             self._last_feed_incomplete = True
 
     def _readable_features(self, features: object) -> list[Feature]:
@@ -2587,10 +2594,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
             # Was containing, now not containing - fire exit event
             # Use current incident if still exists, otherwise cached incident.
-            # Another warning under this ID is not what was left.
+            # A record that does not match is not the warning that was left.
             incident = self._previously_containing_incidents.get(incident_id)
             current = current_incident_map.get(incident_id)
-            if current and (incident is None or not _other_warning(incident, current)):
+            if current and (
+                incident is None
+                or (_same_warning(incident, current) and incident.headline == current.headline)
+            ):
                 incident = current
             if incident:
                 self._fire_exited_polygon_event(incident, data, monitored_lat, monitored_lon)
@@ -2622,22 +2632,24 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 # New containment or wasn't containing - no severity comparison
                 continue
 
-            # Only the same warning can change level. Another agency's record,
-            # or a level on a record that is not verifiably it, is new here.
             left = self._previously_containing_incidents.get(incident_id)
-            if (
-                left
-                and not _same_warning(left, incident)
-                and (
-                    agency_name(left.source) != agency_name(incident.source)
-                    or prev_state["alert_level"] != incident.alert_level
-                )
-            ):
+            matched = left is None or _same_warning(left, incident)
+            changed = prev_state["alert_level"] != incident.alert_level
+            if not matched:
                 self._fire_entered_polygon_event(incident, data, monitored_lat, monitored_lon)
-                continue
+                # Only a higher level is also reported as a change: a warning
+                # must not be missed, and no reduction may be claimed. Another
+                # agency or hazard, or a disputed ID, gives no progression.
+                if (
+                    left is None
+                    or _different_warning(left, incident)
+                    or incident_id in data.conflicting_ids
+                    or ALERT_LEVEL_PRIORITY.get(incident.alert_level, 0)
+                    <= ALERT_LEVEL_PRIORITY.get(prev_state["alert_level"], 0)
+                ):
+                    continue
 
-            # Check if alert level changed
-            if prev_state["alert_level"] != incident.alert_level:
+            if changed:
                 self._fire_severity_changed_event(
                     incident=incident,
                     previous_alert_level=prev_state["alert_level"],
@@ -2645,6 +2657,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     data=data,
                     monitored_lat=monitored_lat,
                     monitored_lon=monitored_lon,
+                    continuity="matched"
+                    if matched and (left is None or _same_place(left, incident))
+                    else "unverified",
                 )
 
         # Update tracking state for next cycle
@@ -2805,6 +2820,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         data: CoordinatorData,
         monitored_lat: float | None,
         monitored_lon: float | None,
+        continuity: str,
     ) -> None:
         """Fire event when alert level changes while inside a polygon.
 
@@ -2820,6 +2836,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             data: The coordinator data.
             monitored_lat: The monitored point latitude.
             monitored_lon: The monitored point longitude.
+            continuity: "matched" when the record matches the earlier warning
+                at an unchanged place, otherwise "unverified".
         """
         # Determine if this is an escalation or de-escalation
         previous_priority = ALERT_LEVEL_PRIORITY.get(previous_alert_level, 0)
@@ -2837,6 +2855,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 "new_alert_level": incident.alert_level,
                 "new_alert_text": incident.alert_text,
                 "escalated": escalated,
+                "continuity": continuity,
             }
         )
 

@@ -14,7 +14,12 @@ import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_capture_events,
+    async_mock_service,
+)
 
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
@@ -34,6 +39,7 @@ from custom_components.abcemergency.sources import (
     readable_features,
     readable_geometry,
 )
+from tests.test_blueprint_notifications import _automation_from_blueprint
 
 PERSON = "person.synthetic"
 # Albury: a 50 km radius reaches both the NSW and the VIC feed.
@@ -2335,9 +2341,7 @@ async def test_count_semantics_and_exact_id_equality(hass, mode, wanted_count):
     feed.update(incidentsNumber=wanted_count, stateCount=999)
     loaded = await _load(hass, mode, _by_state(nsw=feed))
     assert loaded.sensor("incidents_total").state == "2"
-    assert loaded.complete() is (
-        wanted_count is None or (type(wanted_count) in (int, float) and wanted_count <= 2)
-    )
+    assert loaded.complete() is (wanted_count is None or repr(wanted_count) in ("0", "2", "2.0"))
 
 
 @pytest.mark.parametrize("mode", ALL_MODES)
@@ -2384,8 +2388,199 @@ async def test_a_severity_change_needs_the_same_warning(
     assert loaded.binary("inside_emergency_warning") == "on"
     if change == "no_source":
         # Neither the agency nor the area shows that this is the same warning.
-        assert not level
+        assert [e.data["continuity"] for e in level] == ["unverified"]
         assert len(entered) == 1
     else:
         assert [e.data["new_alert_level"] for e in level] == ["extreme"]
         assert not entered
+
+
+@pytest.mark.parametrize("count", [-1, -1.0, 1.5, 0.5, float("inf"), float("-inf"), [1], {}])
+async def test_an_impossible_count_keeps_the_known_warning(
+    hass: HomeAssistant, count: object
+) -> None:
+    old = _emergency(incident_id="LOCAL", covering=True)
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_feed(old)))
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    feed = _feed(_card("OTHER", centre=FAR))
+    feed["incidentsNumber"] = count
+
+    await loaded.refresh(_by_state(nsw=feed))
+
+    assert loaded.complete() is False
+    assert loaded.binary("emergency_warning") == "on"
+    assert not exits
+
+
+def _linked(card: dict[str, Any], link: str | None) -> dict[str, Any]:
+    if link is None:
+        del card["to"]
+    else:
+        card["to"] = f"/emergency/warning/{link}"
+    return card
+
+
+def _events(hass: HomeAssistant) -> dict[str, list[Any]]:
+    return {
+        name: async_capture_events(hass, f"abc_emergency_{name}")
+        for name in ("entered_polygon", "exited_polygon", "containment_severity_changed")
+    }
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+@pytest.mark.parametrize("reverse", ORDERS)
+@pytest.mark.parametrize("link", ["changed", "added", "removed"])
+async def test_a_higher_level_under_one_id_and_agency_is_never_silent(
+    hass: HomeAssistant, mode: str, reverse: bool, link: str
+) -> None:
+    old = _linked(_advice(covering=True), None if link == "added" else "first")
+    new = _linked(_emergency(covering=True), None if link == "removed" else "second")
+    new["geometry"]["geometries"][1]["coordinates"] = [_square(LON + 0.05, LAT, 0.09)]
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old)))
+    events = _events(hass)
+    cards = [new, _card("OTHER", centre=FAR)]
+
+    await loaded.refresh(_by_state(nsw=_feed(*(cards[::-1] if reverse else cards))))
+
+    (change,) = events["containment_severity_changed"]
+    assert change.data["escalated"] is True
+    assert change.data["new_alert_text"] == "Emergency Warning"
+    assert change.data["continuity"] == "unverified"
+    assert [e.data["incident_id"] for e in events["entered_polygon"]] == ["DUP"]
+    assert not events["exited_polygon"]
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+async def test_an_update_of_one_linked_warning_is_verified(hass: HomeAssistant, mode: str) -> None:
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(_advice(covering=True))))
+    events = _events(hass)
+
+    await loaded.refresh(_by_state(nsw=_feed(_emergency(covering=True))))
+
+    (change,) = events["containment_severity_changed"]
+    assert change.data["continuity"] == "matched"
+    assert not events["entered_polygon"]
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+async def test_a_lower_level_of_an_unverified_record_is_not_a_reduction(
+    hass: HomeAssistant, mode: str
+) -> None:
+    old = _linked(_emergency(covering=True), "first")
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old)))
+    events = _events(hass)
+
+    await loaded.refresh(_by_state(nsw=_feed(_linked(_advice(covering=True), "second"))))
+
+    assert not events["containment_severity_changed"]
+    assert len(events["entered_polygon"]) == 1
+    assert not events["exited_polygon"]
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+@pytest.mark.parametrize("difference", ["link", "event_type"])
+async def test_a_replacement_at_the_same_level_is_announced_once(
+    hass: HomeAssistant, mode: str, difference: str
+) -> None:
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(_advice(covering=True))))
+    events = _events(hass)
+    new = _advice(covering=True)
+    if difference == "link":
+        _linked(new, "second")
+    else:
+        new["eventLabelPrepared"]["labelText"] = "Flood"
+
+    await loaded.refresh(_by_state(nsw=_feed(new)))
+    await loaded.refresh(_by_state(nsw=_feed(new)))
+
+    assert len(events["entered_polygon"]) == 1
+    assert not events["containment_severity_changed"]
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+async def test_a_different_hazard_under_one_id_is_no_escalation(
+    hass: HomeAssistant, mode: str
+) -> None:
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(_advice(covering=True))))
+    events = _events(hass)
+    new = _emergency(covering=True)
+    new["eventLabelPrepared"]["labelText"] = "Flood"
+
+    await loaded.refresh(_by_state(nsw=_feed(new)))
+
+    assert not events["containment_severity_changed"]
+    assert len(events["entered_polygon"]) == 1
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+@pytest.mark.parametrize("link", [None, "first"])
+async def test_an_exit_never_takes_the_headline_of_a_replacement(
+    hass: HomeAssistant, mode: str, link: str | None
+) -> None:
+    old = _linked(_emergency(covering=True), link)
+    old["headline"] = "Left warning"
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old)))
+    events = _events(hass)
+    new = _linked(_advice(centre=FAR), link and "second")
+    new["headline"] = "Another warning"
+
+    await loaded.refresh(_by_state(nsw=_feed(new)))
+
+    (left,) = events["exited_polygon"]
+    assert left.data["headline"] == "Left warning"
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+@pytest.mark.parametrize("link", ["same", "changed"])
+async def test_the_escalation_blueprint_hears_a_higher_level(
+    hass: HomeAssistant, mode: str, link: str
+) -> None:
+    calls = async_mock_service(hass, "test", "notify")
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(_advice(covering=True))))
+    config = _automation_from_blueprint(
+        "abc_emergency_severity_escalation.yaml", {"notify_device": "phone"}, None
+    )
+    assert await async_setup_component(hass, "automation", {"automation": config})
+    new = _emergency(covering=True)
+    if link == "changed":
+        _linked(new, "second")
+
+    await loaded.refresh(_by_state(nsw=_feed(new)))
+    await hass.async_block_till_done()
+
+    assert [call.data["title"] for call in calls] == ["ALERT LEVEL INCREASED"]
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+async def test_the_same_link_with_another_area_is_not_a_proven_update(
+    hass: HomeAssistant, mode: str
+) -> None:
+    """The link is built from the ID, so it alone proves no continuity."""
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(_advice(covering=True))))
+    events = _events(hass)
+    new = _emergency(covering=True)
+    new["headline"] = "Another warning"
+    new["geometry"]["geometries"][1]["coordinates"] = [_square(LON + 0.05, LAT, 0.09)]
+
+    await loaded.refresh(_by_state(nsw=_feed(new)))
+
+    (change,) = events["containment_severity_changed"]
+    assert change.data["escalated"] is True
+    assert change.data["continuity"] == "unverified"
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+async def test_an_exit_keeps_the_left_headline_under_the_same_link(
+    hass: HomeAssistant, mode: str
+) -> None:
+    old = _emergency(covering=True)
+    old["headline"] = "Left warning"
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old)))
+    events = _events(hass)
+    new = _advice(centre=FAR)
+    new["headline"] = "Another warning"
+
+    await loaded.refresh(_by_state(nsw=_feed(new)))
+
+    (left,) = events["exited_polygon"]
+    assert left.data["headline"] == "Left warning"

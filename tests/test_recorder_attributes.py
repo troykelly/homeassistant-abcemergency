@@ -49,6 +49,23 @@ from custom_components.abcemergency.sensor import ABCEmergencyPersonSensor, ABCE
 
 RecorderContext = Callable[[HomeAssistant], AbstractAsyncContextManager[Recorder]]
 
+
+def test_person_recorder_documentation_matches_exclusions_and_remaining_risk() -> None:
+    """Person privacy docs must distinguish filtered attrs from retained states."""
+    docs = Path(__file__).parents[1] / "docs"
+    recorder = (docs / "recorder-history.md").read_text()
+    activity = (docs / "activity-timeline.md").read_text()
+    configuration = (docs / "configuration.md").read_text()
+
+    assert "Person-only direction and nearest-distance attributes" in recorder
+    assert "native marker states and nearest-distance sensor states remain recorded" in recorder
+    assert "preserves the `warning_activity` anchor" in recorder
+    assert "omits direction and nearest-distance attributes" in activity
+    assert "Recorder history details" in activity
+    assert "doesn't track or store history" not in configuration
+    assert "Activity and Recorder history privacy" in configuration
+
+
 SOURCE = "abc_emergency_home"
 SMALL_ID = "SYNTHETIC-SMALL"
 # Large enough that its GeoJSON alone exceeds Recorder's 16,384 byte limit.
@@ -288,8 +305,8 @@ async def test_recorder_clear_statistics_removes_matching_metadata_and_rows(
         assert statistic_id not in remaining_ids
         assert preserve_id in remaining_ids
         assert str(preserve_meta_id) in remaining_meta_id_text
-        # Actual Recorder database behavior: rows linked to selected metadata
-        # are removed while unrelated rows remain.
+        # Selected metadata and linked rows are removed. This fixture proves
+        # targeted cleanup for both storage models, not retention-based expiry.
         assert (long_after, short_after) == (1, 1)
         assert selected_meta_id != preserve_meta_id
 

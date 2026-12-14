@@ -231,7 +231,7 @@ Only `person.*` entities with location tracking appear in the dropdown. If your 
 - Person Mode uses existing Home Assistant location data
 - No additional tracking is introduced
 - Location data stays within your Home Assistant instance
-- The integration only reads location; it doesn't track or store history
+- The integration does not independently store raw person coordinates, but Home Assistant Recorder may store person states and ABC Emergency's location-derived sensor and marker states. Person-mode attributes such as direction and nearest distance are excluded from Recorder; those native states can still reveal or help infer past location. Use Recorder exclusions for the `person.*`, `device_tracker.*`, and ABC Emergency person entities if you do not want their history retained. See [Activity and Recorder history privacy](activity-timeline.md#location-privacy) and [Recorder history details](recorder-history.md).
 
 ### Best Use Cases
 

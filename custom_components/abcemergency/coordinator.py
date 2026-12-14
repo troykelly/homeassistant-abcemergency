@@ -755,8 +755,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         coordinator = hass.data.get(DOMAIN, {}).get(entry_id)
         if isinstance(coordinator, ABCEmergencyCoordinator):
             await coordinator.async_remove_storage()
-            # An entry removed in setup error was never unloaded, so it still polls.
-            await coordinator.async_shutdown()
             return
         store: Store[dict[str, dict[str, str] | list[str]]] = Store(
             hass,

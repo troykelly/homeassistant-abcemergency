@@ -76,7 +76,6 @@ from .const import (
 )
 from .exceptions import ABCEmergencyAPIError, ABCEmergencyConnectionError
 from .helpers import get_state_from_coordinates
-from .unfinished import CreatedEntry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -415,8 +414,6 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         # Outcome of the running submit: a form, an error, or None.
         self._submit: asyncio.Future[ConfigFlowResult | Exception | None] | None = None
         self._removed = asyncio.Event()
-        # The entry that an earlier submit of this dialog added.
-        self._created: CreatedEntry | None = None
         # Request task and unique ID of the submit that claimed the flow.
         self._submit_task: asyncio.Task[object] | None = None
         self._submit_unique_id: str | None = None
@@ -425,8 +422,6 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
     def async_remove(self) -> None:
         """Wake joined submits when Home Assistant removes the flow."""
         self._removed.set()
-        if self._created is not None:
-            self._created.stop()
 
     async def _submit_once(
         self,
@@ -459,10 +454,6 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
             if self._removed.is_set() and result["type"] is not _core_flow.FlowResultType.ABORT:
                 raise UnknownFlow
             ends_flow = result["type"] is not _core_flow.FlowResultType.FORM
-            if result["type"] is _core_flow.FlowResultType.CREATE_ENTRY:
-                if self._created is not None:
-                    self._created.stop()
-                self._created = CreatedEntry(self.hass)
             outcome = None if ends_flow else result
             return result
         except AbortFlow:
@@ -529,23 +520,6 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         finally:
             removed.cancel()
 
-    @callback
-    def _abort_if_target_configured(self) -> None:
-        """Abort if the target has an entry, unless this dialog left it unfinished."""
-        if (
-            self._created is not None
-            and self.unique_id is not None
-            and (
-                entry := self.hass.config_entries.async_entry_for_domain_unique_id(
-                    DOMAIN, self.unique_id
-                )
-            )
-            and self._created.is_unfinished(entry)
-        ):
-            # Home Assistant replaces it when this flow creates the entry.
-            return
-        self._abort_if_unique_id_configured()
-
     async def async_step_user(
         self,
         user_input: dict[str, Any] | None = None,
@@ -608,7 +582,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
             # Create unique ID for state instance
             unique_id = f"abc_emergency_state_{state}"
             await self.async_set_unique_id(unique_id)
-            self._abort_if_target_configured()
+            self._abort_if_unique_id_configured()
 
             # Test API connectivity
             try:
@@ -629,7 +603,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
             if not errors:
                 # Another flow can take this target during the API call. Home
                 # Assistant would then replace that entry.
-                self._abort_if_target_configured()
+                self._abort_if_unique_id_configured()
                 self._data[CONF_STATE] = state
                 state_name = STATE_NAMES.get(state, state.upper())
                 title = f"ABC Emergency ({state_name})"
@@ -692,7 +666,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                     # Check for duplicate zone name
                     unique_id = f"abc_emergency_zone_{slugify(zone_name)}"
                     await self.async_set_unique_id(unique_id)
-                    self._abort_if_target_configured()
+                    self._abort_if_unique_id_configured()
 
                     self._data[CONF_ZONE_NAME] = zone_name
                     self._data[CONF_LATITUDE] = latitude
@@ -733,7 +707,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
     def _radius_save(self, values: Mapping[str, float]) -> ConfigFlowResult:
         """Create the zone or person entry with the chosen radii."""
         if self._radius_prefix and self.unique_id is not None:
-            self._abort_if_target_configured()
+            self._abort_if_unique_id_configured()
         self._data.update({key: values[name] for name, (key, _) in _RADII.items()})
         if self._data[CONF_INSTANCE_TYPE] == INSTANCE_TYPE_PERSON:
             name = self._data.get(CONF_PERSON_NAME, "Person")
@@ -778,7 +752,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 entity_slug = slugify(person_entity_id.replace(".", "_"))
                 unique_id = f"abc_emergency_person_{entity_slug}"
                 await self.async_set_unique_id(unique_id)
-                self._abort_if_target_configured()
+                self._abort_if_unique_id_configured()
 
                 self._data[CONF_PERSON_ENTITY_ID] = person_entity_id
 

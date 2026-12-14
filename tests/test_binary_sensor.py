@@ -16,6 +16,7 @@ from custom_components.abcemergency.binary_sensor import (
     BINARY_SENSOR_DESCRIPTIONS,
     CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS,
     ABCEmergencyBinarySensor,
+    ABCEmergencyPersonBinarySensor,
     _binary_incident_groups,
     _get_containment_attributes_for_level,
     _get_emergency_attrs,
@@ -49,6 +50,9 @@ class TestBinarySensorDescriptions:
     def test_recorder_excludes_incident_lists_but_keeps_containing_entity_ids(self) -> None:
         """Keep the map links in Recorder and omit detailed live incident payloads."""
         assert ABCEmergencyBinarySensor._unrecorded_attributes == frozenset({"incidents"})
+        assert {"nearest_distance_km", "nearest_direction"} <= (
+            ABCEmergencyPersonBinarySensor._unrecorded_attributes
+        )
 
     def test_binary_sensor_descriptions_exist(self) -> None:
         """Test that binary sensor descriptions are defined."""

@@ -46,16 +46,20 @@ removes them. To remove them sooner, run `recorder.purge` with `keep_days: 0`. T
 recorder states and events, not only this integration's. It keeps
 [long-term statistics](#long-term-statistics-stay-until-you-delete-them).
 
-**This privacy rule covers events only. State history still records where a person was.** The person
-entity records exact coordinates. A person entry's own entities also record distance and direction to
-public incident points, from which a position can be worked out:
+**This privacy rule covers events only. State history still records location-related values.** The person
+entity records exact coordinates. A person entry's own entities also record location-derived native
+states and some attributes:
 
-- the nearest incident and other sensors,
-- attributes of its binary sensors, such as `nearest_distance_km` and `nearest_direction`, and
-- its `geo_location` map markers, whose state is the distance.
+- the nearest incident sensor's native state is distance; other sensor states can vary with location,
+- binary-sensor states and remaining attributes may reveal alert/containment changes and associations,
+- `geo_location` marker states are distance rounded to one decimal place; marker coordinates identify
+  public incidents.
 
-Those entities are what show live distance on a dashboard, so they are unchanged. Reducing what
-they record is tracked in [issue #277](https://github.com/troykelly/homeassistant-abcemergency/issues/277).
+Person-mode Recorder attribute filtering omits direction and nearest-distance attributes, but native
+states remain recorded. Live values are unchanged. These exclusions do not prevent inference of past
+location; see [Recorder history details](recorder-history.md). Attribute exclusions and Recorder
+statistics deletion were tested with Home Assistant Core 2026.2.3 and 2026.10.4; this does not
+establish identical behavior for other Core versions.
 
 ### Keep a person's history out of the Recorder
 

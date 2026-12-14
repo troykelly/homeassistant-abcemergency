@@ -26,6 +26,7 @@ from custom_components.abcemergency.models import CoordinatorData, EmergencyInci
 from custom_components.abcemergency.sensor import (
     COMMON_SENSOR_DESCRIPTIONS,
     LOCATION_SENSOR_DESCRIPTIONS,
+    ABCEmergencyPersonSensor,
     ABCEmergencySensor,
     _get_incidents_list_attrs,
     _get_incidents_list_by_alert_level_attrs,
@@ -48,6 +49,7 @@ class TestSensorDescriptions:
         assert ABCEmergencySensor._unrecorded_attributes == frozenset(
             {"incidents", "notification_incident", "warning_age_seconds", "warning_age_text"}
         )
+        assert "direction" in ABCEmergencyPersonSensor._unrecorded_attributes
 
     def test_common_sensor_descriptions_exist(self) -> None:
         """Test that common sensor descriptions are defined."""

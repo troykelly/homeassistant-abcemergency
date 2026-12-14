@@ -14,7 +14,6 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
-from shapely.errors import GEOSException
 
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
@@ -1198,18 +1197,197 @@ async def test_a_map_only_tier_under_an_incident_type_is_disputed(hass: HomeAssi
     assert loaded.complete() is False
 
 
-def test_unbuildable_areas_prove_no_place() -> None:
+def test_an_unbuildable_area_proves_no_place() -> None:
     card = _card(covering=True)
     entry = _mapped(card, alertLevel="Emergency")
     short_ring = [[[LON, LAT], [LON + 1, LAT]]]
     entry["geometry"] = {"type": "Polygon", "coordinates": short_ring}
-    joined, _ = join_features(cast(Any, [card]), cast(Any, [entry]))
-    assert joined[0]["properties"].get("alertLevel") == "Emergency"
+    joined, disputed = join_features(cast(Any, [card]), cast(Any, [entry]))
 
-    other = _mapped(card, alertLevel="Emergency")
-    other["geometry"] = {"type": "Point", "coordinates": list(FAR)}
-    with patch(
-        "custom_components.abcemergency.sources.MultiPolygon.covers", side_effect=GEOSException
-    ):
-        joined, disputed = join_features(cast(Any, [card]), cast(Any, [other]))
+    assert "alertLevel" not in joined[0]["properties"]
     assert disputed
+
+    no_shape = _card()
+    del no_shape["geometry"]
+    joined, _ = join_features(cast(Any, [no_shape]), cast(Any, [_mapped(card, areaDesc="A")]))
+    assert joined[0]["properties"]["areaDesc"] == "A"
+
+
+def _emergency_marker(loaded: _Loaded) -> Any:
+    return next(
+        m.attributes
+        for m in loaded.markers()
+        if m.attributes.get("official_warning_tier") == "Emergency Warning"
+    )
+
+
+def _redundant_ring() -> list[list[float]]:
+    """The covering square with one extra point on an edge."""
+    ring = _square(LON, LAT)
+    return [ring[0], [LON, ring[0][1]], *ring[1:]]
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+@pytest.mark.parametrize("state", ["nsw", "vic"])
+async def test_another_agency_at_the_same_place_supplies_nothing(
+    hass: HomeAssistant, reverse: bool, state: str
+) -> None:
+    card = _emergency(covering=True, source="Agency A")
+    entry = _mapped(
+        card,
+        state=state,
+        orgName="Agency B",
+        orgWeb="https://agency-b.invalid",
+        areaDesc="Unrelated Place B",
+        textSummary="Instructions for B",
+    )
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_with_map(card, entry, reverse)))
+
+    marker = _emergency_marker(loaded)
+    shown = str(dict(marker))
+    assert "Agency B" not in shown and "agency-b" not in shown
+    assert "Unrelated Place B" not in shown and "Instructions for B" not in shown
+    assert loaded.binary("inside_emergency_warning") == "on"
+    # The vic tag cannot be verified, so the record is kept and flagged.
+    assert loaded.complete() is (state == "nsw")
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+async def test_an_id_alone_supplies_no_area(hass: HomeAssistant, reverse: bool) -> None:
+    card = _emergency(covering=True)
+    entry = {"id": card["id"], "properties": {"state": "nsw", "areaDesc": "Other area"}}
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_with_map(card, entry, reverse)))
+
+    assert _emergency_marker(loaded).get("area_description") != "Other area"
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+@pytest.mark.parametrize("mode", MODES)
+async def test_an_area_with_an_extra_edge_point_is_the_same_area(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, reverse: bool, mode: str
+) -> None:
+    card = _card(covering=True)
+    entry = _mapped(card, alertLevel="Emergency", alertType="warning")
+    entry["geometry"] = {"type": "Polygon", "coordinates": [_redundant_ring()]}
+    loaded = await _load(hass, mode, _by_state(nsw=_feed()))
+    for _ in range(2):
+        freezer.tick(timedelta(minutes=5))
+        await loaded.refresh(_by_state(nsw=_with_map(card, entry, reverse)))
+        assert loaded.complete() is True
+        assert loaded.binary("emergency_warning") == "on"
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+@pytest.mark.parametrize(
+    ("geometry", "expected"),
+    [
+        ({"type": "Point", "coordinates": [LON - 0.2, LAT]}, True),
+        ({"type": "Point", "coordinates": [NEAR[0] + 0.0019, NEAR[1]]}, True),
+    ],
+    ids=["on_boundary", "about_170_m"],
+)
+async def test_a_covered_or_adjacent_point_is_the_same_place(
+    hass: HomeAssistant, reverse: bool, geometry: dict[str, Any], expected: bool
+) -> None:
+    card = _card(covering=geometry["coordinates"][1] == LAT)
+    entry = _mapped(card, alertLevel="Emergency", alertType="warning")
+    entry["geometry"] = geometry
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_with_map(card, entry, reverse)))
+
+    assert loaded.complete() is expected
+    assert loaded.binary("emergency_warning") == "on"
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+@pytest.mark.parametrize("kind", ["point_in_hole", "over_200_m", "unbuildable", "bowtie"])
+async def test_an_unproven_place_gives_no_tier(
+    hass: HomeAssistant, reverse: bool, kind: str
+) -> None:
+    card = _card(covering=kind != "over_200_m")
+    entry = _mapped(card, alertLevel="Emergency", alertType="warning")
+    if kind == "point_in_hole":
+        card = _card(covering=True, centre=(LON + 0.1, LAT))
+        card["geometry"]["geometries"][1]["coordinates"].append(_square(LON + 0.1, LAT, 0.04))
+        entry["geometry"] = {"type": "Point", "coordinates": [LON + 0.101, LAT]}
+    elif kind == "over_200_m":
+        entry["geometry"] = {
+            "type": "Point",
+            "coordinates": [NEAR[0] + 0.00195, NEAR[1] + 0.00195],
+        }
+    else:
+        ring = [[LON, LAT], [LON + 1, LAT]]
+        if kind == "bowtie":
+            ring = [*ring, [LON, LAT + 1], [LON + 1, LAT + 1], [LON, LAT]]
+        entry["geometry"] = {"type": "Polygon", "coordinates": [ring]}
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_with_map(card, entry, reverse)))
+
+    assert loaded.binary("emergency_warning") == "unavailable"
+    assert loaded.complete() is False
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("kind", ["unknown_copy", "no_state_copy", "bad_point", "two_ids"])
+async def test_unresolved_state_evidence_never_clears(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, reverse: bool, mode: str, kind: str
+) -> None:
+    card = _emergency(covering=True, source="Agency A")
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(card)))
+    exited = async_capture_events(hass, "abc_emergency_exited_polygon")
+    checked = None if mode == INSTANCE_TYPE_STATE else loaded.sensor("last_successful_feed_check")
+    entries = [_mapped(card, state="vic")]
+    if kind == "unknown_copy":
+        entries.append(_mapped(card, state="unknown"))
+    elif kind == "no_state_copy":
+        entries.append(_mapped(card))
+        del entries[1]["properties"]["state"]
+    elif kind == "bad_point":
+        entries[0]["geometry"] = {"type": "Point", "coordinates": ["bad", LAT]}
+    else:
+        entries[0]["properties"]["id"] = "SOMETHING-ELSE"
+        entries.append(_mapped(_card("OTHER")))
+    feed = _feed(card)
+    feed["features"] = entries[::-1] if reverse else entries
+    freezer.tick(timedelta(minutes=5))
+    await loaded.refresh(_by_state(nsw=feed))
+
+    assert loaded.binary("emergency_warning") == "on"
+    assert loaded.complete() is False
+    assert not exited
+    if checked is not None and kind in ("unknown_copy", "bad_point"):
+        assert loaded.sensor("last_successful_feed_check").state == checked.state
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+async def test_verified_entries_of_another_state_still_filter(
+    hass: HomeAssistant, reverse: bool
+) -> None:
+    card, other = _emergency(covering=True), _card("OTHER")
+    feed = _with_map(card, _mapped(card, state="vic"), reverse)
+    loaded = await _load(hass, INSTANCE_TYPE_STATE, _by_state(nsw=feed))
+
+    assert loaded.binary("emergency_warning") == "off"
+    assert loaded.complete() is True
+    assert other["id"] == "OTHER"
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+async def test_an_area_in_adjacent_parts_is_judged_by_its_union(
+    hass: HomeAssistant, reverse: bool
+) -> None:
+    card = _card(covering=True)
+    west = [
+        [LON - 0.2, LAT - 0.2],
+        [LON, LAT - 0.2],
+        [LON, LAT + 0.2],
+        [LON - 0.2, LAT + 0.2],
+        [LON - 0.2, LAT - 0.2],
+    ]
+    east = [[x + 0.2, y] for x, y in west]
+    card["geometry"]["geometries"][1] = {"type": "MultiPolygon", "coordinates": [[west], [east]]}
+    entry = _mapped(card, alertLevel="Emergency", alertType="warning")
+    entry["geometry"] = {"type": "Point", "coordinates": [LON, LAT]}
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_with_map(card, entry, reverse)))
+
+    assert loaded.complete() is True
+    assert loaded.binary("emergency_warning") == "on"

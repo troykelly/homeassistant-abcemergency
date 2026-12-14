@@ -5977,6 +5977,9 @@ async def test_process_state_emergencies_joins_metadata_by_id_reordered_and_miss
     second_emergency = _build_metadata_emergency("AUREMER-second", "Nimbin Rd, Koolewong")
     unmatched_emergency = _build_metadata_emergency("AUREMER-unmatched", "No feature at all")
 
+    first_emergency["cardBody"]["source"] = "Bureau of Meteorology"
+    second_emergency["cardBody"]["source"] = "NSW Rural Fire Service"
+
     # Features are listed in a different order than the emergencies, and the
     # second feature omits textSummary/orgWeb entirely (observed for some
     # incident types, issue #141 evidence).

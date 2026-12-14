@@ -2,8 +2,8 @@
 
 A malformed field is dropped and reported; it never takes another record down.
 Cards and features share an incident ID, which alone proves no identity: a
-feature is joined only when its geometry and agency do not contradict the card.
-A tier also needs one of them to match. Among several candidates a field is used only when they all
+feature supplies a fact only when neither its agency nor its geometry
+contradicts the card and one of them matches. Among several candidates a field is used only when they all
 agree on it. A join is never guessed from feed order.
 """
 
@@ -14,9 +14,12 @@ from typing import cast
 
 from shapely import normalize
 from shapely.errors import GEOSException
-from shapely.geometry import MultiPolygon, Point, Polygon
+from shapely.geometry import Point, Polygon
+from shapely.geometry.base import BaseGeometry
+from shapely.ops import unary_union
 
 from .const import STATES, Emergency, Feature
+from .helpers import calculate_distance
 
 _TEXT_FIELDS = (
     "state",
@@ -38,8 +41,8 @@ _FIELD_GROUPS = (
 )
 
 
-# About 200 m: two point labels of one incident without an area.
-_SAME_POINT_DEGREES = 0.002
+# Two point labels of one incident without an area are at most this far apart.
+_SAME_POINT_KM = 0.2
 # About 1 m: rounding of one area written twice.
 _SAME_AREA_DEGREES = 0.00001
 
@@ -162,6 +165,14 @@ def readable_features(features: object) -> tuple[list[Feature], bool, bool]:
         feature_id = feature.get("id")
         if not _is_text(feature_id):
             feature_id, bad = None, True
+        # An unknown state or unreadable position leaves the record unresolved.
+        state = clean.get("state")
+        geometry = feature.get("geometry")
+        if (state and str(state).lower() not in STATES) or (
+            geometry is not None
+            and (not isinstance(geometry, dict) or readable_geometry(geometry)[1])
+        ):
+            bad = True
         # Two different IDs prove neither a tier nor a state for either one.
         if feature_id and clean.get("id") and feature_id != clean["id"]:
             contradicted = disputed = True
@@ -250,56 +261,61 @@ def _parts(record: object) -> tuple[list[list[float]], list[list[list[list[float
     return points, polygons
 
 
-def _area(polygons: list[list[list[list[float]]]]) -> MultiPolygon | None:
-    """Return the exact area of the polygons, holes included, or None."""
+def _area(polygons: list[list[list[list[float]]]]) -> BaseGeometry | None:
+    """Return the area that the polygons cover, or None if one is not valid."""
     try:
-        return MultiPolygon(
-            [
-                Polygon([p[:2] for p in rings[0]], [[p[:2] for p in ring] for ring in rings[1:]])
-                for rings in polygons
-            ]
-        )
+        parts = [
+            Polygon([p[:2] for p in rings[0]], [[p[:2] for p in ring] for ring in rings[1:]])
+            for rings in polygons
+        ]
+        if not all(part.is_valid for part in parts):
+            return None
+        return unary_union(parts)
     except (GEOSException, ValueError):
         return None
 
 
-def _near(first: list[float], second: list[float]) -> bool:
-    return all(
-        abs(a - b) <= _SAME_POINT_DEGREES for a, b in zip(first[:2], second[:2], strict=True)
+def _same_area(area: BaseGeometry, other: BaseGeometry) -> bool:
+    """Return whether two valid areas are one, however their rings are written."""
+    return bool(
+        area.equals(other) or normalize(area).equals_exact(normalize(other), _SAME_AREA_DEGREES)
     )
 
 
-def _covers(area: MultiPolygon, points: list[list[float]]) -> bool:
-    try:
-        return any(area.covers(Point(p[:2])) for p in points)
-    except GEOSException:
-        return False
+def _near(first: list[float], second: list[float]) -> bool:
+    return calculate_distance(first[1], first[0], second[1], second[0]) <= _SAME_POINT_KM
 
 
 def _place(card: Emergency, feature: Feature) -> bool | None:
     """Return whether two geometries describe one place; None without evidence.
 
-    Two areas must be the same area: equal bounds or nearby centres prove
-    nothing. A point belongs to an area only when the area covers it.
+    An area is judged by its topology alone: a point must be covered by it and
+    another area must equal it. Neither bounds nor nearby centres stand in.
+    A map geometry that cannot be read or built never agrees.
     """
-    shape, other = _shape(card), _shape(feature)
-    if shape is None or other is None:
+    geometry = cast("dict[str, object]", feature).get("geometry")
+    if geometry is None:
         return None
-    if shape == other:
+    shape = _shape(card)
+    if shape is None:
+        return None
+    if shape == _shape(feature):
         return True
+    if readable_geometry(geometry)[1]:
+        return False
     points, polygons = _parts(card)
     other_points, other_polygons = _parts(feature)
     area = _area(polygons) if polygons else None
     other_area = _area(other_polygons) if other_polygons else None
+    if (polygons and area is None) or (other_polygons and other_area is None):
+        return False
     if area is not None and other_area is not None:
-        return bool(normalize(area).equals_exact(normalize(other_area), _SAME_AREA_DEGREES))
-    if any(_near(a, b) for a in points for b in other_points):
-        return True
-    if area is not None and other_points:
-        return _covers(area, other_points)
-    if other_area is not None and points:
-        return _covers(other_area, points)
-    return False if points and other_points else None
+        return _same_area(area, other_area)
+    if area is not None:
+        return any(area.covers(Point(p[:2])) for p in other_points)
+    if other_area is not None:
+        return any(other_area.covers(Point(p[:2])) for p in points)
+    return any(_near(a, b) for a in points for b in other_points)
 
 
 def _compatible(card: Emergency, feature: Feature) -> bool:
@@ -309,8 +325,14 @@ def _compatible(card: Emergency, feature: Feature) -> bool:
 
 
 def _proves(card: Emergency, feature: Feature) -> bool:
-    """Return whether more than the ID ties a feature's tier to this record."""
-    if _agencies_differ(card, feature):
+    """Return whether more than the ID ties a feature to this record.
+
+    Every fact taken from the map data needs this: tier, state, area and source.
+    """
+    if cast("dict[str, object]", feature).get("disputed") is True:
+        return False
+    # Another agency's entry at the same place proves nothing about this record.
+    if _agencies_differ(card, feature) or not _compatible(card, feature):
         return False
     agency = _source(card)
     return _place(card, feature) is True or (
@@ -365,12 +387,15 @@ def join_features(
         candidates = [f for f in same_id if _compatible(card, f)]
         if candidates and len(cards_by_id[card_id]) > 1:
             candidates = _candidates(card, cards_by_id[card_id], candidates)
-        # Any entry of the ID that names the monitored state keeps the card,
-        # but only an entry verified as this record may exclude it.
+        # Any entry of the ID that names the monitored state keeps the card. It
+        # is excluded only when all its evidence is verified: each of its
+        # entries names a state, and no entry of the ID is left unexplained.
         states.append(
             (
                 frozenset(state for f in same_id if (state := _state(f))),
-                any(_state(f) and _proves(card, f) for f in candidates),
+                bool(candidates)
+                and all(_state(f) and _proves(card, f) for f in candidates)
+                and all(any(_proves(copy, f) for copy in cards_by_id[card_id]) for f in same_id),
             )
         )
         merged: dict[str, object] = {}
@@ -382,8 +407,9 @@ def join_features(
             for feature in candidates:
                 properties = cast("dict[str, object]", feature.get("properties") or {})
                 values.append({name: properties[name] for name in group if name in properties})
-                if group == _TIER_FIELDS and not _proves(card, feature):
-                    disputed = disputed or (_holds_tier(values[-1]) and not _states_tier(card))
+                if not _proves(card, feature):
+                    if group == _TIER_FIELDS:
+                        disputed = disputed or (_holds_tier(values[-1]) and not _states_tier(card))
                     values[-1] = {}
             if not values:
                 continue

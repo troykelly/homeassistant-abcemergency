@@ -410,7 +410,7 @@ async def test_disabled_during_setup_retry_is_not_loaded(
 async def test_conflicting_duplicates_never_read_as_complete(
     hass: HomeAssistant, fetch: AsyncMock, reverse: bool
 ) -> None:
-    """Two records with one ID that disagree (#282) give no completeness claim."""
+    """Two records with one ID that disagree (#282) are reported as incomplete."""
     far = _emergency()
     far["geometry"]["geometries"][0]["coordinates"] = [141.0, -33.0]  # type: ignore[index]
     records = [far, _emergency()]
@@ -422,8 +422,8 @@ async def test_conflicting_duplicates_never_read_as_complete(
 
     report = await _report(hass, entry)
 
-    assert report["feed_incomplete"] is None
-    assert report["coverage_status"] == "completeness_unverified"
+    assert report["feed_incomplete"] is True
+    assert report["coverage_status"] == "incomplete"
     assert not any(
         report[key] in (0, False, {}) for key in GAP_COUNT_KEYS if report[key] is not None
     )

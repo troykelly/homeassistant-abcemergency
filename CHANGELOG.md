@@ -30,6 +30,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Records that disagree are no longer read as a clear result** - For zone and person entries, when two records with one ID disagree and one concerns the monitored location, the data is marked incomplete: warning sensors that are not on become unavailable instead of off, and no exit or severity reduction event is sent for that warning. The first record received is still the one shown, so a higher warning can still be missing (#281, #282)
+
 - **Restore repair asks Home Assistant to redact its area names** - The diagnostics file of one entry can hold the "setup needs restoring" repair of another entry. The integration now asks Home Assistant to redact the area names there. This has no effect on Home Assistant 2026.12.2 or earlier, and the other entry's ID stays in the file. Share only the `data` section. Your repair does not change (#288)
 
 - **A second setup for the same person or zone now explains itself** - On Home Assistant versions that showed the raw text `already_in_progress`, the dialog now says that the first setup is still active and what you can and cannot do about it. Newer versions show Home Assistant's own message (#273)

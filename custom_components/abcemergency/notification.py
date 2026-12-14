@@ -92,8 +92,7 @@ class AnnouncedWarnings:
 
     def mark(self, data: CoordinatorData) -> CoordinatorData:
         """Return the snapshot with ``notice_id`` set on its selected record."""
-        if not data.feed_incomplete:
-            self._forget_ended(data)
+        self._forget_ended(data)
         record = data.notification_incident
         if record is None or record.official_warning_tier is None:
             self._selected = None
@@ -102,7 +101,10 @@ class AnnouncedWarnings:
         known = self._known.get(record.id)
         if known is not None and known[0] != tier:
             # Missing coverage cannot establish that a warning was lowered.
-            if data.feed_incomplete and _OFFICIAL_TIER_RANK[tier] < _OFFICIAL_TIER_RANK[known[0]]:
+            if (
+                data.may_omit(record.id)
+                and _OFFICIAL_TIER_RANK[tier] < _OFFICIAL_TIER_RANK[known[0]]
+            ):
                 self._selected = None
                 return data
             known = None
@@ -118,9 +120,11 @@ class AnnouncedWarnings:
         return replace(data, notification_incident=replace(record, notice_id=self._selected[1]))
 
     def _forget_ended(self, data: CoordinatorData) -> None:
-        """Drop warnings a complete snapshot no longer shows at the same level."""
+        """Drop warnings that a snapshot proves are gone or changed in level."""
         current = [*data.incidents, *data.containing_incidents]
         for incident_id, (tier, covered) in list(self._known.items()):
+            if data.may_omit(incident_id):
+                continue
             matches = [
                 i for i in current if i.id == incident_id and i.official_warning_tier == tier
             ]

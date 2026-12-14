@@ -179,6 +179,10 @@ class CoordinatorData:
             or None before the first success. Separate from incident update times.
         feed_complete: Whether all source records could be parsed.
         feed_incomplete: Whether source data may omit warnings or records.
+        conflicting_ids: IDs near or covering the location whose copies disagree
+            (issues #281 and #282).
+        conflict_only: Whether those conflicts are the only cause of
+            ``feed_incomplete``, so other records are not missing.
     """
 
     incidents: list[EmergencyIncident] = field(default_factory=list)
@@ -205,6 +209,8 @@ class CoordinatorData:
     last_successful_feed_check: datetime | None = None
     alert_unclassified: bool = False
     feed_incomplete: bool = False
+    conflicting_ids: frozenset[str] = frozenset()
+    conflict_only: bool = False
     geometry_generation: int | None = None
     _sensor_projection: object | None = field(default=None, init=False, repr=False, compare=False)
     _binary_projection: object | None = field(default=None, init=False, repr=False, compare=False)
@@ -213,3 +219,9 @@ class CoordinatorData:
     def feed_complete(self) -> bool:
         """Whether this snapshot can prove that no warning is active."""
         return not self.feed_incomplete
+
+    def may_omit(self, incident_id: str) -> bool:
+        """Whether this snapshot can be wrong about the absence of one record."""
+        return self.feed_incomplete and (
+            not self.conflict_only or incident_id in self.conflicting_ids
+        )

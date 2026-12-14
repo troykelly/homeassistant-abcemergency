@@ -76,7 +76,8 @@ def test_state_writes_and_recorder_rows_are_observed(report: BenchmarkResult) ->
 
     assert initial["state_writes"] == initial["state_changes"] == case["entities"]
     # An unchanged feed still rewrites entities; only some really change.
-    assert unchanged["state_writes"] == 2 * case["entities"]
+    # except the two zone Activity anchors, whose constant state is written once.
+    assert unchanged["state_writes"] == 2 * (case["entities"] - 2)
     assert 0 < unchanged["state_changes"] < unchanged["state_writes"]
     assert unchanged["state_value_changes"] < unchanged["state_changes"]
     assert unchanged["recorded_state_rows"] == unchanged["state_changes"]

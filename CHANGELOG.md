@@ -8,11 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Incident entry, level changes and exit in Activity** - Each zone and person entry now writes readable Activity rows, filterable through a new `sensor.abc_emergency_*_warning_activity` entity (state `Event log`), with a stock-card dashboard recipe. Containment events gain `location_name` and `entity_id`; event names do not change. See [Activity timeline](docs/activity-timeline.md) (#151)
 - **Set all alert radii together and keep individual values** - Zone and person setup and options can apply one radius to all incident types, keep selected types at their own value, and show a review before anything is saved. Cancel leaves the entry unchanged. Radii are whole kilometres from 1 to 500; stored keys and entity IDs do not change. If radii are saved elsewhere while an options dialog is open, it shows the newer values on a review and needs a new confirmation, also when one key press sends the form twice. Saving radii keeps any other stored options (#254)
 
 ### Changed
 
 - **Diagnostics report leftover map markers** - The diagnostics download now counts this entry's `geo_location` registry rows in `marker_registry`, without names or IDs. It is read-only and removes nothing. See [Troubleshooting](docs/troubleshooting.md#marker-registry-counts) (#124)
+- **Events of person entries no longer give any position** - new-incident events set `latitude`, `longitude`, `distance_km`, `direction` and `bearing` to none; containment events set `latitude`, `longitude`, `monitored_latitude` and `monitored_longitude` to none, and several events fire in incident ID order. A person automation that filters on `distance_km` stops passing until you change it; read live values from the entry's sensors instead. Zone and state entries do not change. Events already in the Recorder keep the old values until they expire. See [Activity timeline](docs/activity-timeline.md#location-privacy) (#151)
 
 - **History no longer keeps bulky live attributes** - Recorder stops storing marker `geojson` and warning ages, sensor incident lists and notification payloads, and binary sensor incident lists. Live attributes and existing history do not change. History queries for these attributes return nothing for new rows. See [Recorder history](docs/recorder-history.md) (#251)
 
@@ -26,6 +28,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Fixed
 
 - **One Enter press creates one setup** - Home Assistant 2026.2.3 can send a setup form twice for one key press. The second request now waits for the first one: it does not check the feed or create a second entry, and it gets the same form and error. If the first request creates the entry or aborts, the second request gets an empty error reply, which the dialog does not show. If the connection drops while the entry is set up, the unfinished entry is removed and you can submit the form again (#272)
+
+- **Recorder exclusion guidance keeps the Activity timeline** - Excluding the `warning_activity` entity drops the entry's Activity rows. The new examples exclude a person's history and keep that entity. Exclusions and purges do not delete long-term statistics that already exist, such as a person entry's nearest-incident distance; the guide explains how to delete them. See [Keep a person's history out of the Recorder](docs/activity-timeline.md#keep-a-persons-history-out-of-the-recorder) (#151)
+
+- **Documented event automations queue simultaneous warnings** - The examples and the four event blueprints used the default `single` mode, which ran only the first. They now use `mode: queued` with `max: 100`. This is not a delivery guarantee: Home Assistant refuses runs above the limit, and waiting runs are lost at a restart or reload. Re-import the blueprints, and add both lines to automations that you copied from the examples. The distance example now says `NEARBY` only when the event gives a distance. See [Several events at once](docs/automations.md#several-events-at-once) (#151)
 
 - **Map references name the real markers** - `entity_ids` and `containing_entity_ids` now use the entity ID that Home Assistant assigned to each marker, also after a collision suffix or a rename. An incident with no live marker (disabled or deleted) stays in `incidents` but has no entry in these lists (#255)
 

@@ -21,6 +21,12 @@ blueprint:
       selector:
         boolean:
 
+# Queue the warnings of a check; the default "single" mode runs only the first.
+# Not every warning is certain to run: Home Assistant refuses runs above max,
+# and waiting runs are lost at a restart. Check the warning entities too.
+mode: queued
+max: 100
+
 trigger:
   - platform: event
     event_type: abc_emergency_containment_severity_changed

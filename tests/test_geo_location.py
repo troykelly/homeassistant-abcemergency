@@ -20,6 +20,7 @@ from custom_components.abcemergency.const import (
 from custom_components.abcemergency.geo_location import (
     ABCEmergencyGeolocationEvent,
     ABCEmergencyGeoLocationManager,
+    ABCEmergencyPersonGeolocationEvent,
     _get_instance_source,
     async_setup_entry,
 )
@@ -78,8 +79,9 @@ class TestABCEmergencyGeolocationEvent:
     def test_recorder_excludes_only_live_geometry_and_warning_age(self) -> None:
         """Recorder must keep map geometry and warning age live-only."""
         assert ABCEmergencyGeolocationEvent._unrecorded_attributes == frozenset(
-            {"geojson", "warning_age_seconds", "warning_age_text", "direction"}
+            {"geojson", "warning_age_seconds", "warning_age_text"}
         )
+        assert "direction" in ABCEmergencyPersonGeolocationEvent._unrecorded_attributes
 
     def test_live_geometry_and_warning_age_remain_available(
         self,

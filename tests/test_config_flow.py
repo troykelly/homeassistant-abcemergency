@@ -1868,7 +1868,7 @@ class TestDisconnectDuringRealSetup:
         (entry,) = hass.config_entries.async_entries(DOMAIN)
         if coordinator := hass.data[DOMAIN].get(entry.entry_id):
             await coordinator.async_shutdown()
-        hass.config_entries.async_update_entry(entry, disabled_by=ConfigEntryDisabler.USER)
+        await hass.config_entries.async_set_disabled_by(entry.entry_id, ConfigEntryDisabler.USER)
         with suppress(UnknownFlow):
             hass.config_entries.flow.async_abort(flow_id)
 

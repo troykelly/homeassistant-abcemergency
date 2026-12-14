@@ -29,6 +29,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Restore repair asks Home Assistant to redact its area names** - The diagnostics file of one entry can hold the "setup needs restoring" repair of another entry. The integration now asks Home Assistant to redact the area names there. This has no effect on Home Assistant 2026.12.2 or earlier, and the other entry's ID stays in the file. Share only the `data` section. Your repair does not change (#288)
+
 - **A second setup for the same person or zone now explains itself** - On Home Assistant versions that showed the raw text `already_in_progress`, the dialog now says that the first setup is still active and what you can and cannot do about it. Newer versions show Home Assistant's own message (#273)
 - **Recorder exclusion guidance keeps the Activity timeline** - Excluding the `warning_activity` entity drops the entry's Activity rows. The new examples exclude a person's history and keep that entity. Exclusions and purges do not delete long-term statistics that already exist, such as a person entry's nearest-incident distance; the guide explains how to delete them. See [Keep a person's history out of the Recorder](docs/activity-timeline.md#keep-a-persons-history-out-of-the-recorder) (#151)
 

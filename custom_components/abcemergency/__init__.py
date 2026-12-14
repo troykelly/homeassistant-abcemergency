@@ -12,7 +12,9 @@ The integration supports three instance types:
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from contextlib import suppress
 from typing import TYPE_CHECKING, cast
 
 from homeassistant.const import (
@@ -147,10 +149,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data[DOMAIN][entry.entry_id] = coordinator
 
     # Markers first, so the first state of each referencing entity names them (#255)
-    await hass.config_entries.async_forward_entry_setups(entry, [Platform.GEO_LOCATION])
-    await hass.config_entries.async_forward_entry_setups(
-        entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
-    )
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, [Platform.GEO_LOCATION])
+        await hass.config_entries.async_forward_entry_setups(
+            entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
+        )
+    except asyncio.CancelledError:
+        # Home Assistant does not unload a setup that was cancelled, and a
+        # platform that stays set up makes the next setup fail (#272).
+        for platform in PLATFORMS:
+            with suppress(ValueError):  # This platform was not set up.
+                await hass.config_entries.async_forward_entry_unload(entry, platform)
+        raise
 
     # A refresh still running after unload must not write history or fire events
     entry.async_on_unload(coordinator.async_retire_history)

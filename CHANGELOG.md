@@ -27,7 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
-- **One Enter press creates one setup** - Home Assistant 2026.2.3 can send a setup form twice for one key press. The second request now waits for the first one: it does not check the feed or create a second entry, and it gets the same form and error. If the first request creates the entry or aborts, the second request gets an empty error reply, which the dialog does not show. If the connection drops while the entry is set up, the unfinished entry is removed and you can submit the form again (#272)
+- **One Enter press creates one setup** - Home Assistant 2026.2.3 can send a setup form twice for one key press. The second request now waits for the first one: it does not check the feed or create a second entry, and it gets the same form and error. If the first request creates the entry or aborts, the second request gets an empty error reply, which the dialog does not show. If the connection drops while the entry is set up, the entry is saved and reloaded. Setup also no longer replaces an entry that took the same target while the feed was checked (#272)
 
 - **Recorder exclusion guidance keeps the Activity timeline** - Excluding the `warning_activity` entity drops the entry's Activity rows. The new examples exclude a person's history and keep that entity. Exclusions and purges do not delete long-term statistics that already exist, such as a person entry's nearest-incident distance; the guide explains how to delete them. See [Keep a person's history out of the Recorder](docs/activity-timeline.md#keep-a-persons-history-out-of-the-recorder) (#151)
 

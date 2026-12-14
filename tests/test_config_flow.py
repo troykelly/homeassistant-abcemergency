@@ -15,6 +15,8 @@ from homeassistant.const import (
     EVENT_HOMEASSISTANT_FINAL_WRITE,
 )
 from homeassistant.data_entry_flow import FlowResultType, InvalidData, UnknownFlow
+from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency.config_flow import ABCEmergencyConfigFlow
@@ -71,6 +73,34 @@ async def _assert_silent(task: asyncio.Task[ConfigFlowResult]) -> None:
     with pytest.raises(InvalidData) as err:
         await task
     assert err.value.schema_errors == {}
+
+
+def _stuck_first_setup(mock_setup_entry: AsyncMock) -> asyncio.Event:
+    """Hang the first entry setup only; the event tells when it started."""
+    started = asyncio.Event()
+
+    async def setup(hass_instance: HomeAssistant, entry: ConfigEntry) -> bool:
+        if not started.is_set():
+            started.set()
+            await asyncio.Event().wait()
+        return True
+
+    mock_setup_entry.side_effect = setup
+    return started
+
+
+async def _disconnect(task: asyncio.Task[ConfigFlowResult]) -> None:
+    """Cancel a request as Home Assistant does when the client goes away."""
+    task.cancel()
+    await asyncio.wait({task})
+
+
+async def _saved_entry_ids(hass: HomeAssistant, hass_storage: dict[str, object]) -> list[str]:
+    """Write pending storage and return the entry IDs that a restart would load."""
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+    saved = hass_storage["core.config_entries"]["data"]["entries"]
+    return [entry["entry_id"] for entry in saved if entry["domain"] == DOMAIN]
 
 
 @pytest.fixture
@@ -1433,23 +1463,55 @@ class TestDuplicateSubmit:
         assert (await first)["type"] is FlowResultType.CREATE_ENTRY
         assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
-    async def test_first_request_lost_during_entry_setup_is_recoverable(
+    async def test_concurrent_reconfigure_keeps_the_entry_that_took_the_target(
         self,
         hass: HomeAssistant,
         hass_storage: dict[str, object],
         held_feed: _HeldFeed,
         mock_setup_entry: AsyncMock,
     ) -> None:
-        """A request lost during setup leaves no half-made entry and can be sent again."""
-        setup_started = asyncio.Event()
+        """A target taken during validation is never replaced by the new setup."""
+        old = MockConfigEntry(
+            domain=DOMAIN,
+            unique_id="abc_emergency_state_tas",
+            data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "tas"},
+            options={"keep": 7},
+            version=3,
+        )
+        old.add_to_hass(hass)
+        flow_id = await _state_flow(hass)
+        first = hass.async_create_task(
+            hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+        )
+        await held_feed.started.wait()
+        reconfigure = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": old.entry_id},
+        )
+        # The reconfigure gets its own feed, which answers at once.
+        with patch("custom_components.abcemergency.config_flow.ABCEmergencyClient") as client:
+            client.return_value.async_get_emergencies_by_state = AsyncMock(return_value={})
+            moved = await hass.config_entries.flow.async_configure(
+                reconfigure["flow_id"], {CONF_STATE: "nsw"}
+            )
+        assert moved["reason"] == "reconfigure_successful"
+        held_feed.release.set()
 
-        async def stuck_once(hass_instance: HomeAssistant, entry: ConfigEntry) -> bool:
-            if not setup_started.is_set():
-                setup_started.set()
-                await asyncio.Event().wait()
-            return True
+        assert (await first)["reason"] == "already_configured"
+        await hass.async_block_till_done()
+        assert hass.config_entries.async_entries(DOMAIN) == [old]
+        assert old.options == {"keep": 7}
+        assert await _saved_entry_ids(hass, hass_storage) == [old.entry_id]
 
-        mock_setup_entry.side_effect = stuck_once
+    async def test_first_request_lost_during_entry_setup_keeps_a_working_entry(
+        self,
+        hass: HomeAssistant,
+        hass_storage: dict[str, object],
+        held_feed: _HeldFeed,
+        mock_setup_entry: AsyncMock,
+    ) -> None:
+        """The entry is kept, loaded and saved; a new submit says it exists."""
+        setup_started = _stuck_first_setup(mock_setup_entry)
         held_feed.release.set()
         flow_id = await _state_flow(hass)
         first = asyncio.create_task(
@@ -1457,23 +1519,86 @@ class TestDuplicateSubmit:
         )
         await setup_started.wait()
         duplicate = await _submit_duplicate(hass, flow_id, {CONF_STATE: "nsw"})
-        first.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await first
+        await _disconnect(first)
 
         async with asyncio.timeout(5):
-            assert (await duplicate)["type"] is FlowResultType.FORM
+            await asyncio.wait({duplicate})
             await hass.async_block_till_done()
-            # Home Assistant does not save this failed entry, so it must not look set up.
-            assert not hass.config_entries.async_entries(DOMAIN)
-            result = await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+            (entry,) = hass.config_entries.async_entries(DOMAIN)
+            assert entry.state is config_entries.ConfigEntryState.LOADED
+            assert await _saved_entry_ids(hass, hass_storage) == [entry.entry_id]
+            assert not entry.pref_disable_new_entities
+            if hass.config_entries.flow.async_progress():
+                result = await hass.config_entries.flow.async_configure(
+                    flow_id, {CONF_STATE: "nsw"}
+                )
+                assert result["reason"] == "already_configured"
 
-        assert result["type"] is FlowResultType.CREATE_ENTRY
-        assert result["result"].state is config_entries.ConfigEntryState.LOADED
-        hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+        assert not hass.config_entries.flow.async_progress()
+        assert hass.config_entries.async_entries(DOMAIN) == [entry]
+
+    async def test_dialog_closed_and_then_connection_lost_during_setup(
+        self,
+        hass: HomeAssistant,
+        hass_storage: dict[str, object],
+        held_feed: _HeldFeed,
+        mock_setup_entry: AsyncMock,
+    ) -> None:
+        """A removed flow does not leave a failed, unsaved entry behind."""
+        setup_started = _stuck_first_setup(mock_setup_entry)
+        held_feed.release.set()
+        flow_id = await _state_flow(hass)
+        first = asyncio.create_task(
+            hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+        )
+        await setup_started.wait()
+        hass.config_entries.flow.async_abort(flow_id)
+        await _disconnect(first)
         await hass.async_block_till_done()
-        saved = hass_storage["core.config_entries"]["data"]["entries"]
-        assert [e["entry_id"] for e in saved] == [result["result"].entry_id]
+
+        (entry,) = hass.config_entries.async_entries(DOMAIN)
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        assert await _saved_entry_ids(hass, hass_storage) == [entry.entry_id]
+
+    async def test_repeated_disconnects_do_not_break_the_flow(
+        self, hass: HomeAssistant, held_feed: _HeldFeed, mock_setup_entry: AsyncMock
+    ) -> None:
+        """A dropped retry cannot cancel the recovery or poison later submits."""
+        setup_started = asyncio.Event()
+        reload_release = asyncio.Event()
+
+        async def slow_setup(hass_instance: HomeAssistant, entry: ConfigEntry) -> bool:
+            if not setup_started.is_set():
+                setup_started.set()
+                await asyncio.Event().wait()
+            await reload_release.wait()
+            return True
+
+        mock_setup_entry.side_effect = slow_setup
+        held_feed.release.set()
+        flow_id = await _state_flow(hass)
+        first = asyncio.create_task(
+            hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+        )
+        await setup_started.wait()
+        await _disconnect(first)
+        if hass.config_entries.flow.async_progress():
+            retry = asyncio.create_task(
+                hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+            )
+            await asyncio.sleep(0)
+            await _disconnect(retry)
+        reload_release.set()
+        await hass.async_block_till_done()
+
+        (entry,) = hass.config_entries.async_entries(DOMAIN)
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        if hass.config_entries.flow.async_progress():
+            async with asyncio.timeout(5):
+                result = await hass.config_entries.flow.async_configure(
+                    flow_id, {CONF_STATE: "nsw"}
+                )
+            assert result["reason"] == "already_configured"
 
     @pytest.mark.parametrize("retry_in_new_task", [True, False])
     async def test_first_request_lost_before_the_entry_exists_can_retry(
@@ -1524,35 +1649,57 @@ class TestDuplicateSubmit:
         assert (await first)["type"] is FlowResultType.CREATE_ENTRY
         assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
-    async def test_lost_request_never_removes_an_older_entry(
-        self, hass: HomeAssistant, held_feed: _HeldFeed
-    ) -> None:
-        """An entry that existed before the lost request is kept."""
-        older = MockConfigEntry(domain=DOMAIN, unique_id="abc_emergency_state_nsw")
-        unloading = asyncio.Event()
 
-        real_unload = hass.config_entries.async_unload
+@pytest.mark.parametrize(
+    "stage", ["before_setup", "first_refresh", "geo_location", "sensor", "binary_sensor"]
+)
+async def test_disconnect_at_any_stage_of_real_setup_leaves_a_working_entry(
+    hass: HomeAssistant, held_feed: _HeldFeed, stage: str
+) -> None:
+    """The real integration loads all platforms after a lost creating request."""
+    # A running Home Assistant has these loaded. Core cannot load a base
+    # component again after a cancel during its first load.
+    for component in ("geo_location", "sensor", "binary_sensor"):
+        assert await async_setup_component(hass, component, {})
+    reached = asyncio.Event()
+    end_of_test = asyncio.Event()
 
-        async def stuck_unload(entry_id: str, **kwargs: bool) -> bool:
-            if unloading.is_set():
-                return await real_unload(entry_id, **kwargs)
-            unloading.set()
-            await asyncio.Event().wait()
-            return True
+    async def stuck(*args: object, **kwargs: object) -> bool:
+        reached.set()
+        await end_of_test.wait()
+        return False
 
+    held_feed.release.set()
+    targets = {
+        "before_setup": "homeassistant.config_entries.ConfigEntries.async_setup",
+        "first_refresh": "custom_components.abcemergency.coordinator.ABCEmergencyCoordinator."
+        "async_config_entry_first_refresh",
+    }
+    target = targets.get(stage, f"custom_components.abcemergency.{stage}.async_setup_entry")
+    with patch(
+        "custom_components.abcemergency.ABCEmergencyClient.async_get_emergencies_by_state",
+        AsyncMock(return_value=_feed("nsw")),
+    ):
         flow_id = await _state_flow(hass)
-        first = asyncio.create_task(
-            hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
-        )
-        await held_feed.started.wait()
-        # It appears after the duplicate check, so Home Assistant would replace it.
-        older.add_to_hass(hass)
-        with patch.object(hass.config_entries, "async_unload", stuck_unload):
-            held_feed.release.set()
-            await unloading.wait()
-            first.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await first
+        with patch(target, stuck):
+            first = asyncio.create_task(
+                hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+            )
+            async with asyncio.timeout(10):
+                await reached.wait()
+        await _disconnect(first)
         await hass.async_block_till_done()
 
-        assert hass.config_entries.async_entries(DOMAIN) == [older]
+        (entry,) = hass.config_entries.async_entries(DOMAIN)
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        registry = er.async_get(hass)
+        domains = {
+            item.domain
+            for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+            if hass.states.get(item.entity_id) is not None
+        }
+        assert {"sensor", "binary_sensor"} <= domains
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        # Core shields platform setup, so the stub can outlive the request.
+        end_of_test.set()
+        await hass.async_block_till_done()

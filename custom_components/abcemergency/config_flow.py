@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from functools import partial
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from homeassistant import data_entry_flow as _core_flow
 from homeassistant.config_entries import (
     ConfigEntry,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
@@ -418,8 +418,6 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         # Request task and unique ID of the submit that claimed the flow.
         self._submit_task: asyncio.Task[object] | None = None
         self._submit_unique_id: str | None = None
-        # Removal of the entry that a lost request left behind.
-        self._discarding: asyncio.Task[object] | None = None
 
     @callback
     def async_remove(self) -> None:
@@ -452,8 +450,6 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         ends_flow = False
         creates_entry = False
         try:
-            if self._discarding is not None:
-                await self._discarding
             result = await step(user_input)
             # The dialog was closed during the step. Core 2024.12 would still
             # create the entry; newer Core raises the same error itself.
@@ -475,25 +471,30 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 self._release_submit()
             running.set_result(outcome)
             if creates_entry and self._submit_task is not None:
-                older = {e.entry_id for e in self.hass.config_entries.async_entries(DOMAIN)}
-                self._submit_task.add_done_callback(partial(self._discard_lost_entry, older))
+                self._submit_task.add_done_callback(self._recover_lost_entry)
 
     @callback
-    def _discard_lost_entry(self, older: set[str], _task: asyncio.Task[object]) -> None:
-        """Remove the entry of a creating request that ended before the flow.
+    def _recover_lost_entry(self, task: asyncio.Task[object]) -> None:
+        """Save and reload the new entry if its creating request was cancelled.
 
         Home Assistant cancels a request when its client disconnects. A cancel
-        during entry setup leaves a failed entry that Home Assistant does not
-        save on that path, so a restart can lose it. The dialog did not show
-        success, and the flow stays open for a new submit.
+        during entry setup leaves the entry failed, and Home Assistant can skip
+        its save. Nothing is removed here: an entry can hold the user's data.
         """
-        if self._removed.is_set() or self.hass.is_stopping or self.unique_id is None:
+        if not (task.cancelled() or task.cancelling()) or self.unique_id is None:
             return
-        entry = self.hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, self.unique_id)
-        if entry is not None and entry.entry_id not in older:
-            self._discarding = self.hass.async_create_task(
-                self.hass.config_entries.async_remove(entry.entry_id)
-            )
+        entries = self.hass.config_entries
+        entry = entries.async_entry_for_domain_unique_id(DOMAIN, self.unique_id)
+        if entry is None:
+            return
+        # Only a change schedules a save, so change a preference and restore it.
+        preference = entry.pref_disable_new_entities
+        entries.async_update_entry(entry, pref_disable_new_entities=not preference)
+        entries.async_update_entry(entry, pref_disable_new_entities=preference)
+        # A cancel before setup started leaves the entry not loaded.
+        failed = (ConfigEntryState.SETUP_ERROR, ConfigEntryState.NOT_LOADED)
+        if entry.state in failed and not self.hass.is_stopping:
+            entries.async_schedule_reload(entry.entry_id)
 
     def _release_submit(self) -> None:
         """Drop the claim and the unique ID that the claiming submit set."""
@@ -628,6 +629,9 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 errors["base"] = "unknown"
 
             if not errors:
+                # Another flow can take this target during the API call. Home
+                # Assistant would then replace that entry.
+                self._abort_if_unique_id_configured()
                 self._data[CONF_STATE] = state
                 state_name = STATE_NAMES.get(state, state.upper())
                 title = f"ABC Emergency ({state_name})"

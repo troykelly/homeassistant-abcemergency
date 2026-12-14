@@ -44,7 +44,28 @@ from custom_components.abcemergency.exceptions import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
+    from homeassistant.config_entries import ConfigFlowResult
     from homeassistant.core import HomeAssistant
+
+
+async def _submit_duplicate(
+    hass: HomeAssistant, flow_id: str, user_input: dict[str, object]
+) -> asyncio.Task[ConfigFlowResult]:
+    """Submit again while the first submit runs; the duplicate must wait for it."""
+    task = hass.async_create_task(hass.config_entries.flow.async_configure(flow_id, user_input))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not task.done()
+    return task
+
+
+@pytest.fixture(autouse=True)
+def no_join_grace() -> Generator[None]:
+    """Do not delay joined submissions in tests."""
+    with patch("custom_components.abcemergency.config_flow._JOIN_GRACE_SECONDS", 0):
+        yield
 
 
 @pytest.fixture
@@ -210,10 +231,11 @@ class TestConfigFlowStateStep:
                 hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
             )
             await fetch_started.wait()
-            with pytest.raises(UnknownFlow):
-                await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+            duplicate = await _submit_duplicate(hass, flow_id, {CONF_STATE: "tas"})
             release_fetch.set()
             result = await first_task
+            with pytest.raises(UnknownFlow):
+                await duplicate
 
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert len(hass.config_entries.async_entries(DOMAIN)) == 1
@@ -482,10 +504,11 @@ class TestConfigFlowZoneSteps:
             hass.config_entries.flow.async_configure(flow_id, {"radius_action": "confirm"})
         )
         await setup_started.wait()
-        with pytest.raises(UnknownFlow):
-            await hass.config_entries.flow.async_configure(flow_id, {"radius_action": "confirm"})
+        duplicate = await _submit_duplicate(hass, flow_id, {"radius_action": "confirm"})
         setup_release.set()
         result = await first_task
+        with pytest.raises(UnknownFlow):
+            await duplicate
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
@@ -841,10 +864,11 @@ class TestConfigFlowPersonSteps:
             hass.config_entries.flow.async_configure(flow_id, {"radius_action": "confirm"})
         )
         await setup_started.wait()
-        with pytest.raises(UnknownFlow):
-            await hass.config_entries.flow.async_configure(flow_id, {"radius_action": "confirm"})
+        duplicate = await _submit_duplicate(hass, flow_id, {"radius_action": "confirm"})
         setup_release.set()
         result = await first_task
+        with pytest.raises(UnknownFlow):
+            await duplicate
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
@@ -1173,3 +1197,296 @@ class TestConfigFlowZoneCoverage:
         )
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert result["data"][CONF_LATITUDE] == -33.8688
+
+
+def _feed(state: str) -> dict[str, object]:
+    """Return an empty synthetic feed."""
+    return {
+        "emergencies": [],
+        "features": [],
+        "mapBound": [[140.0, -38.0], [154.0, -28.0]],
+        "stateName": state,
+        "incidentsNumber": 0,
+        "stateCount": 0,
+    }
+
+
+class _HeldFeed:
+    """A synthetic feed that answers when the test releases it."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        """Initialize the held feed."""
+        self.error = error
+        self.calls: list[str] = []
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def fetch(self, state: str) -> dict[str, object]:
+        """Wait for release, then answer or fail."""
+        self.calls.append(state)
+        self.started.set()
+        await self.release.wait()
+        if self.error is not None:
+            raise self.error
+        return _feed(state)
+
+
+@pytest.fixture
+def held_feed() -> Generator[_HeldFeed]:
+    """Replace the API client of the config flow with a held synthetic feed."""
+    feed = _HeldFeed()
+    with patch("custom_components.abcemergency.config_flow.ABCEmergencyClient") as mock:
+        mock.return_value.async_get_emergencies_by_state = feed.fetch
+        yield feed
+
+
+async def _state_flow(hass: HomeAssistant) -> str:
+    """Start a flow and go to the state step."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE}
+    )
+    return result["flow_id"]
+
+
+def _unique_id(hass: HomeAssistant, flow_id: str) -> str | None:
+    """Return the unique ID that a flow in progress holds."""
+    return hass.config_entries.flow.async_get(flow_id)["context"].get("unique_id")
+
+
+@pytest.mark.usefixtures("mock_setup_entry")
+class TestDuplicateSubmit:
+    """A repeated submit joins the first one (#272)."""
+
+    async def test_duplicate_does_not_fetch_or_change_the_target(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """Only the first submit validates and creates."""
+        flow_id = await _state_flow(hass)
+        first = hass.async_create_task(
+            hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+        )
+        await held_feed.started.wait()
+        duplicate = await _submit_duplicate(hass, flow_id, {CONF_STATE: "tas"})
+        assert _unique_id(hass, flow_id) == "abc_emergency_state_nsw"
+        held_feed.release.set()
+
+        assert (await first)["type"] is FlowResultType.CREATE_ENTRY
+        with pytest.raises(UnknownFlow):
+            await duplicate
+        assert held_feed.calls == ["nsw"]
+        assert [e.unique_id for e in hass.config_entries.async_entries(DOMAIN)] == [
+            "abc_emergency_state_nsw"
+        ]
+
+    async def test_duplicate_gets_the_first_error_and_retry_works(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """An API error reaches both requests; the claim and unique ID are released."""
+        held_feed.error = ABCEmergencyConnectionError("synthetic")
+        flow_id = await _state_flow(hass)
+        first = hass.async_create_task(
+            hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+        )
+        await held_feed.started.wait()
+        duplicate = await _submit_duplicate(hass, flow_id, {CONF_STATE: "nsw"})
+        held_feed.release.set()
+
+        for result in (await first, await duplicate):
+            assert result["type"] is FlowResultType.FORM
+            assert result["step_id"] == "state"
+            assert result["errors"] == {"base": "cannot_connect"}
+        assert held_feed.calls == ["nsw"]
+        assert _unique_id(hass, flow_id) is None
+
+        held_feed.error = None
+        result = await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "tas"})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["result"].unique_id == "abc_emergency_state_tas"
+
+    async def test_cancelled_first_submit_releases_without_creating(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """A duplicate of a cancelled submit creates nothing and a retry works."""
+        flow_id = await _state_flow(hass)
+        first = hass.async_create_task(
+            hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+        )
+        await held_feed.started.wait()
+        duplicate = await _submit_duplicate(hass, flow_id, {CONF_STATE: "nsw"})
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+
+        result = await duplicate
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "state"
+        assert not result["errors"]
+        assert _unique_id(hass, flow_id) is None
+        assert not hass.config_entries.async_entries(DOMAIN)
+
+        held_feed.release.set()
+        result = await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "tas"})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+
+    async def test_closing_the_dialog_ends_both_requests_without_an_entry(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """A removed flow creates nothing and releases the joined request."""
+        flow_id = await _state_flow(hass)
+        first = hass.async_create_task(
+            hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+        )
+        await held_feed.started.wait()
+        duplicate = await _submit_duplicate(hass, flow_id, {CONF_STATE: "nsw"})
+        hass.config_entries.flow.async_abort(flow_id)
+        held_feed.release.set()
+
+        for task in (first, duplicate):
+            with pytest.raises(UnknownFlow):
+                await task
+        assert not hass.config_entries.async_entries(DOMAIN)
+
+    async def test_duplicate_of_an_aborting_submit(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """When the first submit aborts, only it reports the abort."""
+        MockConfigEntry(domain=DOMAIN, unique_id="abc_emergency_state_nsw").add_to_hass(hass)
+        flow_id = await _state_flow(hass)
+        first, duplicate = (
+            hass.async_create_task(
+                hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+            )
+            for _ in range(2)
+        )
+        result = await first
+        assert result["reason"] == "already_configured"
+        with pytest.raises(UnknownFlow):
+            await duplicate
+        assert held_feed.calls == []
+
+    async def test_separate_flows_with_different_targets_both_create(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """The claim belongs to one flow only."""
+        held_feed.release.set()
+        flows = [await _state_flow(hass), await _state_flow(hass)]
+        results = await asyncio.gather(
+            *(
+                hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: state})
+                for flow_id, state in zip(flows, ("nsw", "tas"), strict=True)
+            )
+        )
+        assert [r["type"] for r in results] == [FlowResultType.CREATE_ENTRY] * 2
+        assert len(hass.config_entries.async_entries(DOMAIN)) == 2
+
+    async def test_duplicate_gets_the_first_unexpected_failure(self, hass: HomeAssistant) -> None:
+        """A crash of the first submit is not replaced by a clean form."""
+        flow_id = await _state_flow(hass)
+        release = asyncio.Event()
+
+        async def crash(*args: object, **kwargs: object) -> None:
+            await release.wait()
+            raise RuntimeError("synthetic")
+
+        with patch(
+            "custom_components.abcemergency.config_flow.ABCEmergencyConfigFlow.async_set_unique_id",
+            crash,
+        ):
+            first = hass.async_create_task(
+                hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+            )
+            duplicate = await _submit_duplicate(hass, flow_id, {CONF_STATE: "nsw"})
+            release.set()
+            for task in (first, duplicate):
+                with pytest.raises(RuntimeError, match="synthetic"):
+                    await task
+
+        assert not hass.config_entries.async_entries(DOMAIN)
+
+    async def test_cancelled_duplicate_does_not_disturb_the_first(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """A dropped joined request leaves the first submit running."""
+        flow_id = await _state_flow(hass)
+        first = hass.async_create_task(
+            hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+        )
+        await held_feed.started.wait()
+        duplicate = await _submit_duplicate(hass, flow_id, {CONF_STATE: "nsw"})
+        duplicate.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await duplicate
+        held_feed.release.set()
+
+        assert (await first)["type"] is FlowResultType.CREATE_ENTRY
+        assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+    async def test_first_request_lost_during_entry_setup_does_not_hang_duplicates(
+        self, hass: HomeAssistant, held_feed: _HeldFeed, mock_setup_entry: AsyncMock
+    ) -> None:
+        """Home Assistant keeps the flow if the creating request is cancelled."""
+        setup_started = asyncio.Event()
+
+        async def stuck_setup(hass_instance: HomeAssistant, entry: ConfigEntry) -> bool:
+            setup_started.set()
+            await asyncio.Event().wait()
+            return True
+
+        mock_setup_entry.side_effect = stuck_setup
+        held_feed.release.set()
+        flow_id = await _state_flow(hass)
+        first = asyncio.create_task(
+            hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+        )
+        await setup_started.wait()
+        duplicate = await _submit_duplicate(hass, flow_id, {CONF_STATE: "nsw"})
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+
+        async with asyncio.timeout(5):
+            with pytest.raises(UnknownFlow):
+                await duplicate
+            # A later submit must not create a second entry or hang either.
+            with pytest.raises(UnknownFlow):
+                await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+        assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+    async def test_separate_flows_with_the_same_target_create_once(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """A second dialog for the same target aborts instead of creating."""
+        first_flow, second_flow = await _state_flow(hass), await _state_flow(hass)
+        first = hass.async_create_task(
+            hass.config_entries.flow.async_configure(first_flow, {CONF_STATE: "nsw"})
+        )
+        await held_feed.started.wait()
+        second = await hass.config_entries.flow.async_configure(second_flow, {CONF_STATE: "nsw"})
+        held_feed.release.set()
+
+        assert second["reason"] == "already_in_progress"
+        assert (await first)["type"] is FlowResultType.CREATE_ENTRY
+        assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+    async def test_duplicate_answers_only_after_the_grace_time(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """The first response gets a head start over the "unknown flow" answer."""
+        with patch("custom_components.abcemergency.config_flow._JOIN_GRACE_SECONDS", 3600):
+            flow_id = await _state_flow(hass)
+            first = asyncio.create_task(
+                hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+            )
+            await held_feed.started.wait()
+            duplicate = await _submit_duplicate(hass, flow_id, {CONF_STATE: "nsw"})
+            held_feed.release.set()
+            assert (await first)["type"] is FlowResultType.CREATE_ENTRY
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert not duplicate.done()
+            duplicate.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await duplicate

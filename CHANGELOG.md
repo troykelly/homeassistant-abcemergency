@@ -25,6 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **One Enter press creates one setup** - Home Assistant 2026.2.3 can send a setup form twice for one key press. The second request now waits for the first one: it does not check the feed or create a second entry, and it gets the same form and error. If the first request creates the entry or aborts, the second request gets "unknown flow", which the dialog does not show (#272)
+
 - **Map references name the real markers** - `entity_ids` and `containing_entity_ids` now use the entity ID that Home Assistant assigned to each marker, also after a collision suffix or a rename. An incident with no live marker (disabled or deleted) stays in `incidents` but has no entry in these lists (#255)
 
 - **Entities no longer keep an old all-clear after overlapping refreshes** - Refreshes of one entry now run one at a time on every supported Core. On Home Assistant 2024.12, a failure that followed an overlapping success could leave entities available, and an older response could replace a newer warning (#260)

@@ -1139,7 +1139,9 @@ This includes:
 - Nearby and covering are decided separately. A distant copy never removes a covering copy. The covering entry keeps its own tier and source, so it can show a lower tier than the nearby entry for the same ID.
 - If copies that reach the location disagree on tier, hazard severity, status, type, instructions, location or area, `feed_complete` is `false` until they agree. Entities do not report an all-clear and no exit event fires in that time. A cancelled copy does not cancel an active one. No `abc_emergency_containment_severity_changed` event reports a lower level until the copies agree.
 - Disagreeing copies are not a failed check. When they are the only problem, `last_successful_feed_check` advances and `warning_state` still reports `inside` or `nearby`; it never reports `none`.
-- Extra map data is matched to a record by geometry, then by agency name. When it cannot be matched, only values that all candidates share are used. A tier that cannot be matched is not used, and `feed_complete` is `false`.
+- Extra map data with the same ID is used for a record only when its geometry (within about 1 km) and agency name do not contradict the record. A tier also needs a matching geometry or agency name. When several entries fit, only values that they all share are used.
+- When map data contradicts a record, for example another agency's tier, another place, two different IDs, or `incident` for a record with a stated tier, `feed_complete` is `false`. No tier is taken from it. These are disagreements, not a failed check.
+- An unreadable field or coordinate is left out. The other warnings stay, and `feed_complete` is `false`.
 - When one state feed fails, a nearby record never changes the tier of an earlier covering record unless both have the same agency, location and area.
 
 The marker of an ID shows one record only, so its map position can differ from the covering area that another copy gave.

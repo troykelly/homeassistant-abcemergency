@@ -1,9 +1,10 @@
 """Check raw feed records and join each card to its feature (issue #282).
 
 A malformed field is dropped and reported; it never takes another record down.
-Cards and features share only an incident ID, so a repeated ID is joined by
-matching geometry. Without a match, a field is used only when every candidate
-agrees on it. A join is never guessed from feed order.
+Cards and features share an incident ID, which alone proves no identity: a
+feature is joined only when its geometry and agency do not contradict the card.
+A tier also needs one of them to match. Among several candidates a field is used only when they all
+agree on it. A join is never guessed from feed order.
 """
 
 from __future__ import annotations
@@ -33,8 +34,76 @@ _FIELD_GROUPS = (
 )
 
 
+# About 1 km: card and feature geometry of one incident differ by less.
+_SAME_PLACE_DEGREES = 0.01
+
+
 class JoinedFeatures(list[Feature]):
-    """One verified feature for each card, in card order."""
+    """One verified feature for each card, in card order.
+
+    ``states`` holds the states that may own each card; None means unknown.
+    """
+
+    def __init__(
+        self,
+        features: list[Feature] | None = None,
+        states: list[frozenset[str] | None] | None = None,
+    ) -> None:
+        super().__init__(features or [])
+        self.states = states if states is not None else [None] * len(self)
+
+
+def _is_position(value: object) -> bool:
+    """Return whether a value is a usable [longitude, latitude] position."""
+    if not isinstance(value, list | tuple) or len(value) < 2:
+        return False
+    for number, limit in zip(value[:2], (180, 90), strict=True):
+        if isinstance(number, bool) or not isinstance(number, int | float):
+            return False
+        # NaN fails every comparison, so this rejects it too.
+        if not -limit <= number <= limit:
+            return False
+    return True
+
+
+def _is_polygon(value: object) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(ring, list) and all(_is_position(point) for point in ring) for ring in value
+    )
+
+
+def readable_geometry(geometry: object) -> tuple[object, bool]:
+    """Return a geometry without unreadable parts and whether any was dropped.
+
+    A polygon with one bad position is dropped whole: removing single vertices
+    would invent a different area.
+    """
+    if not isinstance(geometry, dict):
+        return geometry, False
+    kind = geometry.get("type")
+    coordinates = geometry.get("coordinates")
+    if kind == "Point":
+        return (geometry, False) if _is_position(coordinates) else (None, True)
+    if kind == "Polygon":
+        return (geometry, False) if _is_polygon(coordinates) else (None, True)
+    if kind == "MultiPolygon":
+        if not isinstance(coordinates, list):
+            return None, True
+        polygons = [polygon for polygon in coordinates if _is_polygon(polygon)]
+        if len(polygons) == len(coordinates):
+            return geometry, False
+        return ({**geometry, "coordinates": polygons} if polygons else None), True
+    if kind == "GeometryCollection":
+        members = geometry.get("geometries")
+        if not isinstance(members, list):
+            return None, True
+        cleaned = [readable_geometry(member) for member in members]
+        kept = [member for member, _ in cleaned if isinstance(member, dict)]
+        bad = len(kept) != len(members) or any(dropped for _, dropped in cleaned)
+        if not bad:
+            return geometry, False
+        return ({**geometry, "geometries": kept} if kept else None), True
+    return geometry, False
 
 
 def _is_text(value: object) -> bool:
@@ -43,6 +112,8 @@ def _is_text(value: object) -> bool:
 
 def readable_cards(emergencies: list[Emergency]) -> tuple[list[Emergency], bool]:
     """Return the usable cards and whether any entry had to be dropped."""
+    if not isinstance(emergencies, list):
+        return [], True
     cards = [
         card
         for card in emergencies
@@ -51,12 +122,12 @@ def readable_cards(emergencies: list[Emergency]) -> tuple[list[Emergency], bool]
     return cards, len(cards) != len(emergencies)
 
 
-def readable_features(features: object) -> tuple[list[Feature], bool]:
-    """Return features with only well-formed fields and whether any was bad."""
+def readable_features(features: object) -> tuple[list[Feature], bool, bool]:
+    """Return usable features, whether any was malformed and any contradicted itself."""
     if not isinstance(features, list):
-        return [], True
+        return [], True, False
     readable: list[Feature] = []
-    bad = False
+    bad = contradicted = False
     for feature in features:
         if not isinstance(feature, dict):
             bad = True
@@ -80,9 +151,15 @@ def readable_features(features: object) -> tuple[list[Feature], bool]:
         ):
             del clean["affectedAbcRegion"]
             bad = True
+        disputed = False
         feature_id = feature.get("id")
         if not _is_text(feature_id):
             feature_id, bad = None, True
+        # Two different IDs prove neither a tier nor a state for either one.
+        if feature_id and clean.get("id") and feature_id != clean["id"]:
+            contradicted = disputed = True
+            for name in ("state", *_TIER_FIELDS):
+                clean.pop(name, None)
         readable.append(
             cast(
                 Feature,
@@ -90,10 +167,11 @@ def readable_features(features: object) -> tuple[list[Feature], bool]:
                     "id": feature_id or clean.get("id") or "",
                     "geometry": feature.get("geometry"),
                     "properties": clean,
+                    "disputed": disputed,
                 },
             )
         )
-    return readable, bad
+    return readable, bad, contradicted
 
 
 def _without_crs(value: object) -> object:
@@ -120,14 +198,104 @@ def _claim(card: Emergency) -> str:
     return repr((_shape(card), record.get("cardBody"), record.get("alertLevelInfoPrepared")))
 
 
-def _agency(card: Emergency) -> str | None:
+def _agency(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return " ".join(value.split()).casefold() or None
+
+
+def _source(card: Emergency) -> str | None:
     body = cast("dict[str, object]", card).get("cardBody")
-    source = body.get("source") if isinstance(body, dict) else None
-    return source if isinstance(source, str) else None
+    return _agency(body.get("source")) if isinstance(body, dict) else None
 
 
-def _feature_agency(feature: Feature) -> object:
-    return cast("dict[str, object]", feature.get("properties") or {}).get("orgName")
+def _feature_agency(feature: Feature) -> str | None:
+    return _agency(cast("dict[str, object]", feature.get("properties") or {}).get("orgName"))
+
+
+def _agencies_differ(card: Emergency, feature: Feature) -> bool:
+    source, agency = _source(card), _feature_agency(feature)
+    return source is not None and agency is not None and source != agency
+
+
+def _extent(record: object) -> tuple[list[float] | None, list[float] | None]:
+    """Return the centre point and the polygon bounding box of a record."""
+    geometry = record.get("geometry") if isinstance(record, dict) else None
+    point: list[float] | None = None
+    positions: list[list[float]] = []
+
+    def walk(value: object) -> None:
+        nonlocal point
+        if not isinstance(value, dict):
+            return
+        kind, coordinates = value.get("type"), value.get("coordinates")
+        if kind == "Point" and _is_position(coordinates):
+            point = cast("list[float]", coordinates)
+        elif kind == "Polygon" and _is_polygon(coordinates):
+            positions.extend(
+                p for ring in cast("list[list[list[float]]]", coordinates) for p in ring
+            )
+        elif kind == "MultiPolygon" and isinstance(coordinates, list):
+            for polygon in coordinates:
+                walk({"type": "Polygon", "coordinates": polygon})
+        elif kind == "GeometryCollection" and isinstance(value.get("geometries"), list):
+            for member in value["geometries"]:
+                walk(member)
+
+    walk(geometry)
+    if not positions:
+        return point, None
+    lons, lats = [p[0] for p in positions], [p[1] for p in positions]
+    return point, [min(lons), min(lats), max(lons), max(lats)]
+
+
+def _near(first: list[float], second: list[float]) -> bool:
+    return all(
+        abs(a - b) <= _SAME_PLACE_DEGREES for a, b in zip(first[:2], second[:2], strict=True)
+    )
+
+
+def _within(point: list[float], box: list[float]) -> bool:
+    return all(
+        box[axis] - _SAME_PLACE_DEGREES <= point[axis] <= box[axis + 2] + _SAME_PLACE_DEGREES
+        for axis in (0, 1)
+    )
+
+
+def _place(card: Emergency, feature: Feature) -> bool | None:
+    """Return whether two geometries describe one place; None without evidence."""
+    shape, other = _shape(card), _shape(feature)
+    if shape is None or other is None:
+        return None
+    if shape == other:
+        return True
+    point, box = _extent(card)
+    other_point, other_box = _extent(feature)
+    if box and other_box:
+        return _near(box[:2], other_box[:2]) and _near(box[2:], other_box[2:])
+    if point and other_point:
+        return _near(point, other_point)
+    if point and other_box:
+        return _within(point, other_box)
+    if other_point and box:
+        return _within(other_point, box)
+    return None
+
+
+def _compatible(card: Emergency, feature: Feature) -> bool:
+    """Return whether a feature of this ID can describe this record at all."""
+    place = _place(card, feature)
+    return place is True or (place is None and not _agencies_differ(card, feature))
+
+
+def _proves(card: Emergency, feature: Feature) -> bool:
+    """Return whether more than the ID ties a feature's tier to this record."""
+    if _agencies_differ(card, feature):
+        return False
+    agency = _source(card)
+    return _place(card, feature) is True or (
+        agency is not None and agency == _feature_agency(feature)
+    )
 
 
 def _states_tier(card: Emergency) -> bool:
@@ -135,10 +303,20 @@ def _states_tier(card: Emergency) -> bool:
     return isinstance(info, dict) and bool(info.get("text"))
 
 
+def _holds_tier(values: dict[str, object]) -> bool:
+    info = values.get("alertLevelInfoPrepared")
+    return bool(values.get("alertLevel")) or (isinstance(info, dict) and bool(info.get("text")))
+
+
+def _state(feature: Feature) -> str | None:
+    state = cast("dict[str, object]", feature.get("properties") or {}).get("state")
+    return state.lower() if isinstance(state, str) and state else None
+
+
 def join_features(
     emergencies: list[Emergency], features: list[Feature]
 ) -> tuple[JoinedFeatures, bool]:
-    """Return each card's feature and whether any tier evidence was ambiguous."""
+    """Return each card's feature and whether cards and features disagree."""
     by_id: dict[str, list[Feature]] = {}
     for feature in features:
         properties = cast("dict[str, object]", feature.get("properties") or {})
@@ -149,26 +327,50 @@ def join_features(
     for card in emergencies:
         cards_by_id.setdefault(card.get("id"), []).append(card)
 
-    joined = JoinedFeatures()
-    ambiguous = False
+    # A feature that fits no record of its ID contradicts them.
+    contradicted = {
+        card_id
+        for card_id, group in by_id.items()
+        if card_id in cards_by_id
+        for feature in group
+        if not any(_compatible(card, feature) for card in cards_by_id[card_id])
+    }
+    any_disputed = bool(contradicted)
+    joined: list[Feature] = []
+    states: list[frozenset[str] | None] = []
     for card in emergencies:
         card_id = card.get("id")
-        candidates = by_id.get(card_id or "", [])
-        # One card and one feature need no comparison of geometry.
-        if candidates and (len(candidates) > 1 or len(cards_by_id[card_id]) > 1):
+        same_id = by_id.get(card_id or "", [])
+        candidates = [f for f in same_id if _compatible(card, f)]
+        if candidates and len(cards_by_id[card_id]) > 1:
             candidates = _candidates(card, cards_by_id[card_id], candidates)
-        properties_list = [cast("dict[str, object]", f.get("properties") or {}) for f in candidates]
+        # Only a state on this record's own feature may exclude it, and then
+        # any copy of the ID that names the monitored state keeps it.
+        own_state = any(_state(f) for f in candidates)
+        states.append(
+            frozenset(state for f in same_id if (state := _state(f))) if own_state else None
+        )
         merged: dict[str, object] = {}
+        disputed = card_id in contradicted or any(
+            cast("dict[str, object]", f).get("disputed") is True for f in same_id
+        )
         for group in _FIELD_GROUPS:
-            values = [{name: p[name] for name in group if name in p} for p in properties_list]
+            values = []
+            for feature in candidates:
+                properties = cast("dict[str, object]", feature.get("properties") or {})
+                values.append({name: properties[name] for name in group if name in properties})
+                if group == _TIER_FIELDS and not _proves(card, feature):
+                    disputed = disputed or (_holds_tier(values[-1]) and not _states_tier(card))
+                    values[-1] = {}
             if not values:
                 continue
             if all(value == values[0] for value in values):
                 merged |= values[0]
             elif group == _TIER_FIELDS and not _states_tier(card):
-                ambiguous = True
-        joined.append(cast(Feature, {"id": card_id, "properties": merged}))
-    return joined, ambiguous
+                disputed = True
+        any_disputed = any_disputed or disputed
+        joined.append(cast(Feature, {"id": card_id, "properties": merged, "disputed": disputed}))
+    return JoinedFeatures(joined, states), any_disputed
 
 
 def _candidates(card: Emergency, copies: list[Emergency], features: list[Feature]) -> list[Feature]:
@@ -185,8 +387,8 @@ def _candidates(card: Emergency, copies: list[Emergency], features: list[Feature
         if matching and len(matching) < unmatched:
             matching.append(cast(Feature, {"properties": {}}))
     # An agency name verifies a join only when one record of the ID carries it.
-    records = {_claim(copy): _agency(copy) for copy in copies}
-    agency = _agency(card)
+    records = {_claim(copy): _source(copy) for copy in copies}
+    agency = _source(card)
     if agency is not None and list(records.values()).count(agency) == 1:
         own = [
             f for f in features if _feature_agency(f) == agency and (f in matching or not _shape(f))

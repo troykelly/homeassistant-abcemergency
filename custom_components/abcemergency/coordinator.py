@@ -89,7 +89,13 @@ from .helpers import (
 from .helpers_geo import point_in_incident, prepare_incident_geometry
 from .models import Coordinate, CoordinatorData, EmergencyIncident
 from .notification import select_notification_incident
-from .sources import JoinedFeatures, join_features, readable_cards, readable_features
+from .sources import (
+    JoinedFeatures,
+    join_features,
+    readable_cards,
+    readable_features,
+    readable_geometry,
+)
 from .warning_levels import (
     abc_local_radio_url,
     highest_hazard_severity,
@@ -134,9 +140,13 @@ def _source_time(timestamp: object) -> datetime | None:
         return None
     try:
         updated = datetime.fromisoformat(timestamp["updatedTime"])
-    except (KeyError, TypeError, ValueError):
+        if updated.tzinfo is None:
+            return None
+        # A time at the edge of the calendar cannot be converted or compared.
+        in_utc = updated.astimezone(UTC)
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
-    if updated.tzinfo is None or updated > datetime.now(UTC) + _CLOCK_SKEW:
+    if in_utc > datetime.now(UTC) + _CLOCK_SKEW:
         return None
     return updated
 
@@ -272,6 +282,7 @@ class _FeatureMetadata(NamedTuple):
     source_name: str | None
     source_url: str | None
     affected_abc_region: AffectedAbcRegion | None
+    disputed: bool
 
 
 def _prepare_geometry_batch(incidents: list[EmergencyIncident]) -> None:
@@ -456,6 +467,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
+        # Facts that disagree; unlike a gap, no record is missing.
+        self._last_feed_disputed: bool = False
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
         self._geometry_work_generation = 0
         self._geometry_cache_valid = True
@@ -581,6 +594,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     source_name=properties.get("orgName"),
                     source_url=properties.get("orgWeb"),
                     affected_abc_region=properties.get("affectedAbcRegion"),
+                    disputed=cast("dict[str, object]", feature).get("disputed") is True,
                 )
             )
         return metadata
@@ -594,18 +608,20 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     def _readable_features(self, features: object) -> list[Feature]:
         """Drop malformed feature fields and mark the feed incomplete."""
-        readable, bad = readable_features(features)
+        readable, bad, contradicted = readable_features(features)
         if bad:
             self._last_feed_incomplete = True
+        if contradicted:
+            self._last_feed_disputed = True
         return readable
 
     def _join_features(
         self, emergencies: list[Emergency], features: list[Feature]
     ) -> JoinedFeatures:
-        """Join cards to features; ambiguous tier evidence is incomplete."""
-        joined, ambiguous = join_features(emergencies, features)
-        if ambiguous:
-            self._last_feed_incomplete = True
+        """Join cards to features; a disagreement makes the data incomplete."""
+        joined, disputed = join_features(emergencies, features)
+        if disputed:
+            self._last_feed_disputed = True
         return joined
 
     def _filter_emergencies_by_state(
@@ -613,6 +629,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         emergencies: list[Emergency],
         features: list[Feature],
         target_state: str,
+        joined: JoinedFeatures,
     ) -> list[Emergency]:
         """Filter emergencies to only include those from the target state.
 
@@ -625,18 +642,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             emergencies: List of emergency objects from the API.
             features: List of feature objects from the API (contain state info).
             target_state: The state code to filter for (e.g., 'nsw', 'vic').
+            joined: The result of joining these cards to these features.
 
         Returns:
             List of emergencies that belong to the target state.
         """
-        # Build mapping from feature ID to every state its copies name
-        feature_state_map: dict[str, set[str]] = {}
-        for feature in features:
-            feature_id = feature.get("id", "")
-            properties = feature.get("properties", {})
-            state = properties.get("state", "")
-            if feature_id and state:
-                feature_state_map.setdefault(feature_id, set()).add(state.lower())
+        has_states = any(feature.get("properties", {}).get("state") for feature in features)
+        known_ids = {feature.get("id") for feature in features}
 
         # An unidentified card cannot be assigned to a state or safely ignored.
         if any(not emergency.get("id") for emergency in emergencies):
@@ -644,7 +656,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         # If no feature-to-state mapping is available, return all emergencies
         # This handles edge cases where the API response doesn't include features
-        if not feature_state_map:
+        if not has_states:
             _LOGGER.debug(
                 "No feature state mapping available, returning all %d emergencies",
                 len(emergencies),
@@ -656,15 +668,18 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         filtered: list[Emergency] = []
         excluded_count = 0
 
-        for emergency in emergencies:
+        for emergency, emergency_states in zip(emergencies, joined.states, strict=True):
             emergency_id = emergency.get("id", "")
             if not emergency_id:
                 self._last_feed_incomplete = True
                 continue
-            emergency_states = feature_state_map.get(emergency_id)
             if not emergency_states:
                 # A card with no matching feature cannot be safely excluded.
-                self._last_feed_incomplete = True
+                # A feature that disagrees with it is a dispute, not a gap.
+                if emergency_id in known_ids:
+                    self._last_feed_disputed = True
+                else:
+                    self._last_feed_incomplete = True
                 filtered.append(emergency)
                 continue
 
@@ -1234,17 +1249,18 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._log_single_api_failure("api", err.status)
             raise UpdateFailed("API error: ABC Emergency API request failed") from err
 
-        self._last_feed_incomplete = False
+        self._last_feed_incomplete = self._last_feed_disputed = False
         self._logged_failure_signature = ()
-        cards = self._readable_cards(response["emergencies"])
+        cards = self._readable_cards(response.get("emergencies"))
         features = self._readable_features(response.get("features", []))
         joined = self._join_features(cards, features)
         kept = {
-            id(card) for card in self._filter_emergencies_by_state(cards, features, self._state)
+            id(card)
+            for card in self._filter_emergencies_by_state(cards, features, self._state, joined)
         }
         pairs = [pair for pair in zip(cards, joined, strict=True) if id(pair[0]) in kept]
         data = self._process_state_emergencies(
-            [card for card, _ in pairs], JoinedFeatures(feature for _, feature in pairs)
+            [card for card, _ in pairs], JoinedFeatures([feature for _, feature in pairs])
         )
         data = replace(data, feed_incomplete=data.feed_incomplete or self._last_feed_incomplete)
         if not data.feed_incomplete:
@@ -1276,7 +1292,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Raises:
             UpdateFailed: If every requested state fetch fails.
         """
-        self._last_feed_incomplete = False
+        self._last_feed_incomplete = self._last_feed_disputed = False
         kept: list[tuple[Emergency, Feature]] = []
         other_state: list[tuple[Emergency, Feature]] = []
         failures: list[tuple[str, Exception]] = []
@@ -1312,13 +1328,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 continue
             assert response is not None
             # Filter to incidents tagged with this state (Issue #117)
-            emergencies = self._readable_cards(response["emergencies"])
+            emergencies = self._readable_cards(response.get("emergencies"))
             features = self._readable_features(response.get("features", []))
+            joined = self._join_features(emergencies, features)
             own = {
                 id(emergency)
-                for emergency in self._filter_emergencies_by_state(emergencies, features, state)
+                for emergency in self._filter_emergencies_by_state(
+                    emergencies, features, state, joined
+                )
             }
-            joined = self._join_features(emergencies, features)
             for pair in zip(emergencies, joined, strict=True):
                 (kept if id(pair[0]) in own else other_state).append(pair)
 
@@ -1340,7 +1358,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 same_id.append(record)
                 unique.append((emergency, feature))
         filtered_all = [emergency for emergency, _ in unique]
-        features_all = JoinedFeatures(feature for _, feature in unique)
+        features_all = JoinedFeatures([feature for _, feature in unique])
 
         # Partial failure keeps successful incidents (issue #122), but the snapshot is
         # incomplete: an empty result must not read as No alert (issue #149).
@@ -1529,6 +1547,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 feature_affected_abc_region=matched.affected_abc_region,
             )
             if incident:
+                incident.disputed = incident.disputed or matched.disputed
                 incidents.append(incident)
             else:
                 self._last_feed_incomplete = True
@@ -1562,10 +1581,18 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             alert_unclassified=(
                 bool(incidents) and any(not incident.alert_level for incident in incidents)
             ),
-            feed_incomplete=self._last_feed_incomplete or bool(conflicts),
-            conflict_only=bool(conflicts) and not self._last_feed_incomplete,
+            feed_incomplete=self._feed_is_incomplete(conflicts),
+            conflict_only=self._feed_is_disputed_only(conflicts),
             conflicting_ids=conflicts,
         )
+
+    def _feed_is_incomplete(self, conflicts: frozenset[str]) -> bool:
+        """Return whether records may be missing or their facts disagree."""
+        return self._last_feed_incomplete or self._last_feed_disputed or bool(conflicts)
+
+    def _feed_is_disputed_only(self, conflicts: frozenset[str]) -> bool:
+        """Return whether nothing is missing and only the facts disagree."""
+        return not self._last_feed_incomplete and self._feed_is_incomplete(conflicts)
 
     async def _async_process_location_emergencies(
         self,
@@ -1677,6 +1704,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 feature_affected_abc_region=matched.affected_abc_region,
             )
             if incident is not None:
+                incident.disputed = incident.disputed or matched.disputed
                 incidents.append(incident)
             else:
                 self._last_feed_incomplete = True
@@ -1777,8 +1805,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             location_available=True,
             current_latitude=latitude,
             current_longitude=longitude,
-            feed_incomplete=self._last_feed_incomplete or bool(conflicts),
-            conflict_only=bool(conflicts) and not self._last_feed_incomplete,
+            feed_incomplete=self._feed_is_incomplete(conflicts),
+            conflict_only=self._feed_is_disputed_only(conflicts),
             conflicting_ids=conflicts,
             alert_unclassified=any(
                 not incident.alert_level
@@ -1889,10 +1917,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Extract coordinates and geometry from raw geometry. One unreadable
         # record must not take the other warnings down with it (issue #282).
         try:
+            geometry, unreadable = readable_geometry(emergency["geometry"])
+            if unreadable:
+                self._last_feed_incomplete = True
             location, geometry_type, polygons = self._extract_location_and_geometry(
-                emergency["geometry"]
+                cast(Geometry, geometry)
             )
-        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
             location = None
         if location is None:
             _LOGGER.warning("Could not extract location for emergency")
@@ -1953,6 +1984,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             feature_alert_info,
         )
         freshness, age_seconds = warning_freshness(updated)
+        # A map feature that calls this record a plain incident still creates
+        # no tier, but it disagrees with the tier that the source states.
+        marker_disputes_tier = (
+            warning_levels.official_warning_tier is None
+            and resolve_warning_levels(
+                hazard or "", tier_text or "", feature_alert_level, None, feature_alert_info
+            ).official_warning_tier
+            is not None
+        )
 
         # Affected ABC local radio station: a plain brand name plus a verified
         # user-initiated link, built only from feed data already present on
@@ -1972,6 +2012,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             alert_text=warning_levels.alert_text,
             hazard_severity=warning_levels.hazard_severity,
             official_warning_tier=warning_levels.official_warning_tier,
+            disputed=marker_disputes_tier,
             warning_freshness=freshness,
             warning_age_seconds=age_seconds,
             event_type=event_type or "Unknown",

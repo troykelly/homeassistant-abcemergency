@@ -85,6 +85,7 @@ class EmergencyIncident:
     updated: datetime | None
     hazard_severity: str = ""
     official_warning_tier: str | None = None
+    disputed: bool = False
     warning_freshness: str = "current"
     warning_age_seconds: int | None = None
     instructions: str | None = None

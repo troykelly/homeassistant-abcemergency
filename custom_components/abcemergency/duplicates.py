@@ -73,9 +73,10 @@ def one_per_id(incidents: list[EmergencyIncident]) -> list[EmergencyIncident]:
 
 
 def conflicting_ids(incidents: list[EmergencyIncident]) -> frozenset[str]:
-    """Return the IDs that have records whose safety facts disagree."""
+    """Return the IDs whose records, or card and map data, disagree."""
     return frozenset(
         incident_id
         for incident_id, copies in _by_id(incidents).items()
-        if len(copies) > 1 and len({_facts(copy) for copy in copies}) > 1
+        if any(copy.disputed for copy in copies)
+        or (len(copies) > 1 and len({_facts(copy) for copy in copies}) > 1)
     )

@@ -131,7 +131,6 @@ def _make_feature(emergency_id: str, state: str) -> dict:
     return {
         "type": "Feature",
         "id": emergency_id,
-        "geometry": {"type": "Point", "coordinates": [151.0, -33.87]},
         "properties": {
             "id": emergency_id,
             "state": state,

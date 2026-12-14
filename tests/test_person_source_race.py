@@ -7,10 +7,15 @@ save, the synthetic person changes, and the check resumes.
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import callback
+from homeassistant.util import dt as dt_util
+from homeassistant.util.file import WriteError
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.abcemergency.const import DOMAIN
 
@@ -28,6 +33,8 @@ from .test_person_coverage_counts import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+
+    from homeassistant.core import Event
 
 __all__ = ["load"]
 
@@ -237,3 +244,168 @@ async def test_small_gps_jitter_in_flight_is_current(load: Any) -> None:
 
     assert person.feed.requests == requests + 1
     assert person.entity("warning_state").state == "inside"
+
+
+async def test_cancelled_save_leaves_no_unannounced_history(load: Any) -> None:
+    """A save that reached disk and was cancelled is written back."""
+    person = await load(SYDNEY)
+    coordinator = person.hass.data[DOMAIN][person.entry.entry_id]
+    before = await coordinator._store.async_load()
+    save = coordinator._store.async_save
+    written = asyncio.Event()
+
+    async def save_then_wait(data: Any) -> None:
+        await save(data)
+        written.set()
+        await asyncio.Event().wait()
+
+    coordinator._store.async_save = save_then_wait
+    person.feed.warnings = [_inside_warning()]
+    events = _listen(person)
+    task = asyncio.create_task(coordinator.async_refresh())
+    async with asyncio.timeout(5):
+        await written.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    coordinator._store.async_save = save
+    async_fire_time_changed(person.hass, dt_util.utcnow() + timedelta(seconds=1))
+    await person.hass.async_block_till_done()
+
+    assert events == []
+    assert await coordinator._store.async_load() == before
+
+    await person.refresh()
+
+    assert events.count("new_bushfire") == 1
+
+
+@pytest.mark.parametrize("event", ["new_bushfire", "exited_polygon"])
+async def test_event_that_revokes_the_position_is_not_repeated(load: Any, event: str) -> None:
+    """An inline listener cannot make one change announce itself twice."""
+    person = await (_known_warning(load) if event == "exited_polygon" else load(SYDNEY))
+    events = _listen(person)
+
+    @callback
+    def revoke(_: Event) -> None:
+        person.place(SYDNEY, STATE_UNAVAILABLE)
+
+    remove = person.hass.bus.async_listen(f"abc_emergency_{event}", revoke)
+    person.feed.warnings = [] if event == "exited_polygon" else [_inside_warning()]
+    await person.refresh()
+    remove()
+    assert person.counts() == dict.fromkeys(COUNT_KEYS, STATE_UNAVAILABLE)
+
+    await person.move(SYDNEY)
+
+    assert events.count(event) == 1
+
+
+@pytest.mark.parametrize("had_history", [True, False])
+async def test_save_of_a_discarded_result_is_undone(load: Any, had_history: bool) -> None:
+    """Storage keeps the history from before a result that was discarded."""
+    person = await load(SYDNEY)
+    coordinator = person.hass.data[DOMAIN][person.entry.entry_id]
+    if not had_history:
+        await coordinator._store.async_remove()
+        coordinator._persisted_seen_incidents = {}
+        coordinator._has_persisted_seen_incidents = False
+    before = await coordinator._store.async_load()
+    save = coordinator._store.async_save
+
+    async def save_then_lose_gps(data: Any) -> None:
+        await save(data)
+        if "SYN-1" in data["seen_incidents"]:
+            person.place(SYDNEY, STATE_UNAVAILABLE)
+
+    coordinator._store.async_save = save_then_lose_gps
+    person.feed.warnings = [_inside_warning()]
+    events = _listen(person)
+    await person.refresh()
+    coordinator._store.async_save = save
+
+    assert events == []
+    stored = await coordinator._store.async_load()
+    if had_history:
+        assert stored == before
+    else:
+        assert not (stored or {}).get("seen_incidents")
+
+
+async def test_failed_undo_is_rewritten_by_the_next_check(load: Any) -> None:
+    """A write error while undoing a save is repaired by the next save."""
+    person = await load(SYDNEY)
+    coordinator = person.hass.data[DOMAIN][person.entry.entry_id]
+    save = coordinator._store.async_save
+    writes: list[list[str]] = []
+
+    async def fail_the_undo(data: Any) -> None:
+        writes.append(list(data["seen_incidents"]))
+        if len(writes) == 2:
+            raise WriteError("synthetic")
+        await save(data)
+        if len(writes) == 1:
+            person.place(SYDNEY, STATE_UNAVAILABLE)
+
+    coordinator._store.async_save = fail_the_undo
+    person.feed.warnings = [_inside_warning()]
+    events = _listen(person)
+    await person.refresh()
+    coordinator._store.async_save = save
+
+    assert events == []
+    assert writes == [["SYN-1"], [], []]
+    assert (await coordinator._store.async_load())["seen_incidents"] == {}
+
+
+async def test_first_cancelled_save_leaves_no_history(load: Any) -> None:
+    """A cancelled first write is removed, so a restart is still a first check."""
+    person = await load(SYDNEY)
+    coordinator = person.hass.data[DOMAIN][person.entry.entry_id]
+    await coordinator._store.async_remove()
+    coordinator._persisted_seen_incidents = {}
+    coordinator._has_persisted_seen_incidents = False
+    written = asyncio.Event()
+    save = coordinator._store.async_save
+
+    async def save_then_wait(data: Any) -> None:
+        await save(data)
+        written.set()
+        await asyncio.Event().wait()
+
+    coordinator._store.async_save = save_then_wait
+    person.feed.warnings = [_inside_warning()]
+    task = asyncio.create_task(coordinator.async_refresh())
+    async with asyncio.timeout(5):
+        await written.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    coordinator._store.async_save = save
+    await person.hass.async_block_till_done()
+
+    assert await coordinator._store.async_load() is None
+
+
+async def test_cancelled_save_after_removal_writes_nothing(load: Any) -> None:
+    """A removed entry's history is not recreated by a cancelled check."""
+    person = await load(SYDNEY)
+    coordinator = person.hass.data[DOMAIN][person.entry.entry_id]
+    started = asyncio.Event()
+
+    async def wait(data: Any) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    coordinator._store.async_save = wait
+    person.feed.warnings = [_inside_warning()]
+    task = asyncio.create_task(coordinator.async_refresh())
+    async with asyncio.timeout(5):
+        await started.wait()
+    persisted = dict(coordinator._persisted_seen_incidents)
+    coordinator._history_removed = True
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert coordinator._persisted_seen_incidents == persisted

@@ -5,6 +5,7 @@ Each test loads the integration in Home Assistant with synthetic feeds only.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
@@ -594,7 +595,7 @@ def test_one_feature_is_not_shared_between_different_records() -> None:
 
 
 def test_unreadable_feature_list_and_geometry() -> None:
-    assert readable_features("junk") == ([], True, False)
+    assert readable_features("junk") == ([], frozenset(), True, False)
     card = _card()
     card["geometry"] = "junk"
     features = readable_features(_feed(card, _card())["features"])[0]
@@ -1531,3 +1532,262 @@ async def test_an_unexplained_gap_holds_every_exit(hass: HomeAssistant, mode: st
 
     assert loaded.complete() is False
     assert not exited
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "kind", ["empty-ring-set", "empty-multipolygon", "empty-nested-collection", "unknown-type"]
+)
+async def test_indeterminate_cover_does_not_exit(hass, freezer, reverse, kind):
+    old = _emergency(covering=True)
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_feed(old)))
+    successful = loaded.sensor("last_successful_feed_check").state
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    current = deepcopy(old)
+    current["geometry"]["geometries"][1] = {
+        "empty-ring-set": {"type": "Polygon", "coordinates": []},
+        "empty-multipolygon": {"type": "MultiPolygon", "coordinates": []},
+        "empty-nested-collection": {"type": "GeometryCollection", "geometries": []},
+        "unknown-type": {"type": "LinearRing", "coordinates": _square(LON, LAT)},
+    }[kind]
+    outsider = _card("OTHER")
+    freezer.tick(timedelta(minutes=5))
+    await loaded.refresh(_raw([current, outsider], [_mapped(current), _mapped(outsider)], reverse))
+    outcome = (
+        loaded.complete(),
+        loaded.binary("inside_emergency_warning"),
+        len(exits),
+        loaded.sensor("last_successful_feed_check").state == successful,
+    )
+    assert outcome[0] is False and outcome[1] != "off" and outcome[2:] == (0, True), outcome
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "kind", ["feature-missing", "feature-nan", "card-missing-icon", "card-bowtie"]
+)
+async def test_known_record_uncertainty_does_not_pin_unrelated_verified_exit(hass, reverse, kind):
+    old = _emergency(covering=True)
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_feed(old)))
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    contraction = deepcopy(old)
+    contraction["geometry"]["geometries"][1]["coordinates"] = [_square(LON + 0.15, LAT, 0.04)]
+    other = _card("OTHER", covering=True)
+    entry = _mapped(other)
+    if kind == "feature-nan":
+        entry["geometry"] = {"type": "Point", "coordinates": [LON, float("nan")]}
+    elif kind == "card-missing-icon":
+        del other["eventLabelPrepared"]["icon"]
+    elif kind == "card-bowtie":
+        a, b, c, d, _ = _square(LON, LAT)
+        other["geometry"]["geometries"][1]["coordinates"] = [[a, c, b, d, a]]
+    entries = [] if kind == "feature-missing" else [entry]
+    await loaded.refresh(_raw([contraction, other], [_mapped(contraction), *entries], reverse))
+    assert not loaded.complete()
+    assert [e.data["incident_id"] for e in exits] == [old["id"]]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_duplicate_geometryless_features_do_not_set_cardinality(hass, reverse):
+    original = _advice(covering=True)
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_feed(original)))
+    escalations = async_capture_events(hass, "abc_emergency_containment_severity_changed")
+    local = _card(covering=True)
+    far = _card(centre=FAR)
+    tier = _mapped(far, alertLevel="Emergency", alertType="warning")
+    tier.pop("geometry")
+    await loaded.refresh(_raw([local, far], [tier, deepcopy(tier)], reverse))
+    outcome = (
+        loaded.complete(),
+        loaded.binary("inside_emergency_warning"),
+        [(e.data["incident_id"], e.data.get("new_alert_level")) for e in escalations],
+    )
+    assert outcome[0:2] == (False, "unavailable") and not any(
+        level == "extreme" for _, level in outcome[2]
+    ), outcome
+
+
+@pytest.mark.parametrize("mode", [INSTANCE_TYPE_ZONE, INSTANCE_TYPE_PERSON])
+@pytest.mark.parametrize("kind", ["transport", "orphan-no-id", "count-gap"])
+async def test_missing_records_cannot_prove_local_exit(hass, freezer, mode, kind):
+    old = _emergency(covering=True)
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(old)))
+    successful = loaded.sensor("last_successful_feed_check").state
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    contraction = deepcopy(old)
+    contraction["geometry"]["geometries"][1]["coordinates"] = [_square(LON + 0.15, LAT, 0.04)]
+    feed = _feed(contraction) if kind != "count-gap" else _feed()
+    other = _feed(state="vic")
+    if kind == "transport":
+        other = ABCEmergencyConnectionError("synthetic")
+    elif kind == "orphan-no-id":
+        f = _mapped(old, alertLevel="Emergency", alertType="warning")
+        f.pop("id")
+        feed["features"].append(f)
+    else:
+        feed["incidentsNumber"] = 1
+        feed["stateCount"] = 1
+    freezer.tick(timedelta(minutes=5))
+    await loaded.refresh(_by_state(nsw=feed, vic=other))
+    outcome = (
+        loaded.complete(),
+        loaded.binary("inside_emergency_warning"),
+        len(exits),
+        loaded.sensor("last_successful_feed_check").state == successful,
+    )
+    assert outcome == (False, "on", 0, True), outcome
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "kind", ["one-verified-tier", "two-inconsistent-tiers", "unknown-same-site-agency"]
+)
+async def test_stated_advice_does_not_make_critical_evidence_disappear(hass, reverse, kind):
+    old = _emergency(covering=True)
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=_feed(old)))
+    changes = async_capture_events(hass, "abc_emergency_containment_severity_changed")
+    current = _advice(covering=True)
+    companion = _card("OTHER")
+    urgent = _mapped(current, alertLevel="Emergency", alertType="warning")
+    maps = [urgent, _mapped(companion)]
+    if kind == "two-inconsistent-tiers":
+        maps.append(_mapped(current, alertLevel="Advice", alertType="warning"))
+    elif kind == "unknown-same-site-agency":
+        urgent["properties"]["orgName"] = "Another agency"
+    await loaded.refresh(_raw([current, companion], maps, reverse))
+    outcome = (
+        loaded.complete(),
+        loaded.binary("inside_emergency_warning"),
+        [e.data.get("new_alert_level") for e in changes],
+    )
+    assert outcome[0] is False and outcome[1] != "off" and "moderate" not in outcome[2], outcome
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_shared_unnamed_map_cannot_bind_to_two_agencies_across_states(hass, reverse):
+    local = _card(covering=True, source="Covering Agency")
+    other = _card(source="Point Agency")
+    ambiguous = _mapped(other, alertLevel="Emergency", alertType="warning")
+    ambiguous["properties"].pop("orgName")
+    if reverse:
+        local, other = other, local
+    nsw, vic = _feed(local), _feed(other, state="vic")
+    nsw["features"] = [deepcopy(ambiguous)]
+    vic["features"] = [deepcopy(ambiguous)]
+    vic["features"][0]["properties"]["state"] = "vic"
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _by_state(nsw=nsw, vic=vic))
+    outcome = (
+        loaded.complete(),
+        loaded.binary("inside_emergency_warning"),
+        loaded.sensor("warning_state").attributes,
+    )
+    assert outcome[0:2] == (False, "unavailable"), outcome
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_conflicting_map_point_collection_does_not_give_tier(hass, reverse):
+    card = _card(covering=True)
+    unrelated = _card("OTHER")
+    ambiguous = _mapped(card, alertLevel="Emergency", alertType="warning")
+    ambiguous["geometry"] = {
+        "type": "GeometryCollection",
+        "geometries": [
+            {"type": "Point", "coordinates": [LON, LAT]},
+            {"type": "Point", "coordinates": list(FAR)},
+        ],
+    }
+    if reverse:
+        ambiguous["geometry"]["geometries"].reverse()
+    loaded = await _load(
+        hass, INSTANCE_TYPE_ZONE, _raw([card, unrelated], [ambiguous, _mapped(unrelated)], reverse)
+    )
+    outcome = loaded.complete(), loaded.binary("inside_emergency_warning")
+    assert outcome == (False, "unavailable"), outcome
+
+
+@pytest.mark.parametrize("mode", [INSTANCE_TYPE_ZONE, INSTANCE_TYPE_PERSON])
+@pytest.mark.parametrize("partial", [False, True])
+async def test_reused_id_does_not_escalate_the_other_agencys_warning(hass, mode, partial):
+    local = _advice(covering=True, source="Old Agency")
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(local)))
+    changes = async_capture_events(hass, "abc_emergency_containment_severity_changed")
+    update = _emergency(covering=True, source="New Agency")
+    other = _feed(state="vic") if not partial else ABCEmergencyConnectionError("synthetic")
+    await loaded.refresh(_by_state(nsw=_feed(update), vic=other))
+    assert loaded.binary("inside_emergency_warning") == "on"
+    assert not changes, [
+        (e.data.get("source"), e.data.get("previous_alert_level"), e.data.get("new_alert_level"))
+        for e in changes
+    ]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_cancellation_cannot_mask_active_status_when_copies_retain_tier(
+    hass, freezer, reverse
+):
+    active = _emergency(covering=True)
+    freezer.tick(timedelta(minutes=1))
+    cancelled = _emergency(covering=True, status="Cancelled")
+    loaded = await _load(
+        hass, INSTANCE_TYPE_ZONE, _raw([active, cancelled], [_mapped(active)], reverse)
+    )
+    assert loaded.binary("inside_emergency_warning") == "on"
+    assert not loaded.complete()
+    actual = loaded.markers()[0].attributes["status"]
+    assert actual != "Cancelled", actual
+
+
+def test_a_map_area_that_cannot_be_built_is_not_the_same_place() -> None:
+    card = _card(covering=True)
+    entry = _mapped(card, alertLevel="Emergency")
+    entry["geometry"] = {"type": "Polygon", "coordinates": [[[LON, LAT]] * 2]}
+    joined, disputed = join_features(cast(Any, [card]), cast(Any, [entry]))
+
+    assert "alertLevel" not in joined[0]["properties"]
+    assert disputed
+
+
+@pytest.mark.parametrize("mode", LOCATION_MODES)
+async def test_a_record_fault_retains_no_count_or_nearest_of_a_cleared_warning(
+    hass: HomeAssistant, mode: str
+) -> None:
+    cleared = [_emergency(incident_id="GONE-1"), _emergency(incident_id="GONE-2")]
+    other = _card("OTHER", centre=(NEAR[0] + 0.05, NEAR[1]))
+    loaded = await _load(hass, mode, _by_state(nsw=_feed(*cleared, other)))
+    broken = deepcopy(other)
+    del broken["eventLabelPrepared"]["icon"]
+    await loaded.refresh(_by_state(nsw=_feed(broken)))
+
+    assert loaded.complete() is False
+    assert loaded.sensor("incidents_nearby").state == "1"
+    assert loaded.sensor("incidents_total").state == "1"
+    listed = loaded.sensor("incidents_nearby").attributes["incidents"]
+    assert [item["id"] for item in listed] == ["OTHER"]
+    nearest = loaded.sensor("nearest_incident")
+    assert "GONE" not in str(dict(nearest.attributes))
+
+
+@pytest.mark.parametrize("reverse", ORDERS)
+async def test_two_verified_entries_with_different_tiers_give_none(
+    hass: HomeAssistant, reverse: bool
+) -> None:
+    card = _card(covering=True)
+    entries = [
+        _mapped(card, alertLevel="Advice", alertType="warning"),
+        _mapped(card, alertLevel="Watch and Act", alertType="warning"),
+    ]
+    loaded = await _load(hass, INSTANCE_TYPE_ZONE, _raw([card], entries, reverse))
+
+    assert loaded.binary("emergency_warning") == "unavailable"
+    assert loaded.complete() is False
+
+
+def test_an_area_that_cannot_be_combined_proves_nothing() -> None:
+    card = _card(covering=True)
+    entry = _mapped(card, alertLevel="Emergency")
+    entry["geometry"] = {"type": "Point", "coordinates": [LON, LAT]}
+    with patch("custom_components.abcemergency.sources.unary_union", side_effect=ValueError):
+        joined, disputed = join_features(cast(Any, [card]), cast(Any, [entry]))
+
+    assert "alertLevel" not in joined[0]["properties"]
+    assert disputed

@@ -32,10 +32,12 @@ def _facts(incident: EmergencyIncident) -> str:
 
 def _preference(
     incident: EmergencyIncident,
-) -> tuple[int, int, int, float, float, str, str]:
+) -> tuple[int, bool, int, int, float, float, str, str]:
     """Sort the record to show first: most urgent, then newest."""
     return (
         -_TIER_RANK.get(incident.official_warning_tier or "", 0),
+        # A cancelled copy does not stand for an active one.
+        str(incident.status or "").casefold().startswith("cancel"),
         0 if incident.contains_point else 1,
         -_HAZARD_RANK.get(incident.hazard_severity, 0),
         incident.distance_km if incident.distance_km is not None else float("inf"),

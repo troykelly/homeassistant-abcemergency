@@ -206,6 +206,9 @@ class CoordinatorData:
     feed_incomplete: bool = False
     conflict_only: bool = False
     conflicting_ids: frozenset[str] = frozenset()
+    # IDs that an incomplete poll cannot vouch for. None: any ID, because a
+    # record may be missing altogether.
+    unproven_ids: frozenset[str] | None = None
     geometry_generation: int | None = None
     _sensor_projection: object | None = field(default=None, init=False, repr=False, compare=False)
     _binary_projection: object | None = field(default=None, init=False, repr=False, compare=False)

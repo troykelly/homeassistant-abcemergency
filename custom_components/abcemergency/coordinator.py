@@ -91,6 +91,7 @@ from .models import Coordinate, CoordinatorData, EmergencyIncident
 from .notification import select_notification_incident
 from .sources import (
     JoinedFeatures,
+    agency_name,
     has_invalid_area,
     join_features,
     readable_cards,
@@ -472,6 +473,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Facts that disagree; unlike a gap, no record is missing.
         self._last_feed_disputed: bool = False
         self._disputed_ids: set[str] = set()
+        # Listed records with unreadable or missing data of their own.
+        self._flawed_ids: set[str] = set()
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
         self._geometry_work_generation = 0
         self._geometry_cache_valid = True
@@ -609,20 +612,30 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._last_feed_incomplete = True
         return cards
 
+    def _check_counts(self, response: EmergencySearchResponse) -> None:
+        """A response that counts incidents but lists none has lost records."""
+        count = response.get("incidentsNumber")
+        if isinstance(count, int) and count > 0 and not response.get("emergencies"):
+            self._last_feed_incomplete = True
+
     def _readable_features(self, features: object) -> list[Feature]:
         """Drop malformed feature fields and mark the feed incomplete."""
-        readable, bad, contradicted = readable_features(features)
-        if bad:
+        readable, flawed, unowned, contradicted = readable_features(features)
+        self._flawed_ids |= flawed
+        if unowned:
             self._last_feed_incomplete = True
         if contradicted:
             self._last_feed_disputed = True
         return readable
 
     def _join_features(
-        self, emergencies: list[Emergency], features: list[Feature]
+        self,
+        emergencies: list[Emergency],
+        features: list[Feature],
+        peers: list[Emergency] | None = None,
     ) -> JoinedFeatures:
         """Join cards to features; a disagreement makes the data incomplete."""
-        joined, disputed = join_features(emergencies, features)
+        joined, disputed = join_features(emergencies, features, peers)
         if disputed:
             self._last_feed_disputed = True
             self._disputed_ids |= joined.disputed_ids
@@ -690,7 +703,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     self._last_feed_disputed = True
                     self._disputed_ids.add(emergency_id)
                 else:
-                    self._last_feed_incomplete = True
+                    self._flawed_ids.add(emergency_id)
                 filtered.append(emergency)
 
         if excluded_count > 0:
@@ -940,8 +953,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             or self._person_location_matches(self.data, data)
         )
         if data.feed_incomplete and not data.conflict_only and preserve_snapshot:
-            data = self._preserve_incomplete_snapshot(self.data, data)
-            data = self._preserve_previous_aggregates(self.data, data)
+            previous = self._unproven_snapshot(self.data, data.unproven_ids)
+            data = self._preserve_incomplete_snapshot(previous, data)
+            data = self._preserve_previous_aggregates(previous, data)
+            # Retained records add to the listed ones, so count the union.
+            data = replace(
+                data,
+                total_count=max(data.total_count, len(data.incidents)),
+                nearby_count=None
+                if data.nearby_count is None
+                else max(data.nearby_count, len(data.incidents)),
+            )
         if data.feed_incomplete:
             self._last_feed_incomplete = True
             data = replace(data, alert_unclassified=True)
@@ -971,6 +993,44 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._fire_containment_events(data)
 
         return data
+
+    def _unproven_snapshot(
+        self, previous: CoordinatorData, unproven: frozenset[str] | None
+    ) -> CoordinatorData:
+        """Narrow an earlier snapshot to what the new poll cannot vouch for."""
+        if unproven is None:
+            return previous
+        incidents = [i for i in previous.incidents if i.id in unproven]
+        containing = [i for i in previous.containing_incidents if i.id in unproven]
+        summary = self._calculate_containment_summary(containing)
+        nearest = previous.nearest_incident
+        if nearest is not None and nearest.id not in unproven:
+            nearest = None
+        by_type: dict[str, int] = {}
+        for incident in incidents:
+            by_type[incident.event_type] = by_type.get(incident.event_type, 0) + 1
+        return replace(
+            previous,
+            incidents=incidents,
+            total_count=len(incidents),
+            nearby_count=None if previous.nearby_count is None else len(incidents),
+            nearest_incident=nearest,
+            nearest_distance_km=nearest.distance_km if nearest else None,
+            incidents_by_type=by_type,
+            highest_alert_level=self._get_highest_alert_level(incidents),
+            highest_official_warning_tier=self._get_highest_official_warning_tier(incidents),
+            highest_hazard_severity=highest_hazard_severity([i.hazard_severity for i in incidents]),
+            alert_unclassified=any(not i.alert_level for i in [*incidents, *containing]),
+            containing_incidents=containing,
+            inside_polygon=summary["inside_polygon"],
+            inside_emergency_warning=summary["inside_emergency_warning"],
+            inside_watch_and_act=summary["inside_watch_and_act"],
+            inside_advice=summary["inside_advice"],
+            highest_containing_alert_level=summary["highest_containing_alert_level"],
+            highest_containing_official_warning_tier=summary[
+                "highest_containing_official_warning_tier"
+            ],
+        )
 
     @staticmethod
     def _person_location_matches(
@@ -1255,8 +1315,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             raise UpdateFailed("API error: ABC Emergency API request failed") from err
 
         self._last_feed_incomplete = self._last_feed_disputed = False
-        self._disputed_ids = set()
+        self._disputed_ids, self._flawed_ids = set(), set()
         self._logged_failure_signature = ()
+        self._check_counts(response)
         cards = self._readable_cards(response.get("emergencies"))
         features = self._readable_features(response.get("features", []))
         joined = self._join_features(cards, features)
@@ -1299,7 +1360,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             UpdateFailed: If every requested state fetch fails.
         """
         self._last_feed_incomplete = self._last_feed_disputed = False
-        self._disputed_ids = set()
+        self._disputed_ids, self._flawed_ids = set(), set()
         kept: list[tuple[Emergency, Feature]] = []
         other_state: list[tuple[Emergency, Feature]] = []
         failures: list[tuple[str, Exception]] = []
@@ -1329,15 +1390,24 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
+        listed: list[tuple[str, list[Emergency], list[Feature]]] = []
         for state, response, err in results:
             if err is not None:
                 failures.append((state, err))
                 continue
             assert response is not None
+            self._check_counts(response)
+            listed.append(
+                (
+                    state,
+                    self._readable_cards(response.get("emergencies")),
+                    self._readable_features(response.get("features", [])),
+                )
+            )
+        peers = [card for _, cards, _ in listed for card in cards]
+        for state, emergencies, features in listed:
             # Filter to incidents tagged with this state (Issue #117)
-            emergencies = self._readable_cards(response.get("emergencies"))
-            features = self._readable_features(response.get("features", []))
-            joined = self._join_features(emergencies, features)
+            joined = self._join_features(emergencies, features, peers)
             own = {
                 id(emergency)
                 for emergency in self._filter_emergencies_by_state(
@@ -1557,7 +1627,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 incident.disputed = incident.disputed or matched.disputed
                 incidents.append(incident)
             else:
-                self._last_feed_incomplete = True
+                self._flawed_ids.add(str(emergency.get("id") or ""))
 
         conflicts = conflicting_ids(incidents) | self._disputed_ids
         highest_severity = highest_hazard_severity([i.hazard_severity for i in incidents])
@@ -1591,15 +1661,32 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             feed_incomplete=self._feed_is_incomplete(conflicts),
             conflict_only=self._feed_is_disputed_only(conflicts),
             conflicting_ids=conflicts,
+            unproven_ids=self._unproven_ids(conflicts),
         )
 
     def _feed_is_incomplete(self, conflicts: frozenset[str]) -> bool:
         """Return whether records may be missing or their facts disagree."""
-        return self._last_feed_incomplete or self._last_feed_disputed or bool(conflicts)
+        return (
+            self._last_feed_incomplete
+            or self._last_feed_disputed
+            or bool(self._flawed_ids)
+            or bool(conflicts)
+        )
 
     def _feed_is_disputed_only(self, conflicts: frozenset[str]) -> bool:
         """Return whether nothing is missing and only the facts disagree."""
-        return not self._last_feed_incomplete and self._feed_is_incomplete(conflicts)
+        return (
+            not self._last_feed_incomplete
+            and not self._flawed_ids
+            and self._feed_is_incomplete(conflicts)
+        )
+
+    def _unproven_ids(self, conflicts: frozenset[str]) -> frozenset[str] | None:
+        """Return the IDs this poll cannot vouch for, or None for any ID."""
+        # A record without an ID could be any incident.
+        if self._last_feed_incomplete or "" in self._flawed_ids:
+            return None
+        return conflicts | self._flawed_ids
 
     async def _async_process_location_emergencies(
         self,
@@ -1714,7 +1801,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 incident.disputed = incident.disputed or matched.disputed
                 incidents.append(incident)
             else:
-                self._last_feed_incomplete = True
+                self._flawed_ids.add(str(emergency.get("id") or ""))
         return incidents
 
     def _process_location_emergencies_from_incidents(
@@ -1816,6 +1903,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             feed_incomplete=self._feed_is_incomplete(conflicts),
             conflict_only=self._feed_is_disputed_only(conflicts),
             conflicting_ids=conflicts,
+            unproven_ids=self._unproven_ids(conflicts),
             alert_unclassified=any(
                 not incident.alert_level
                 for incident in [*nearby_incidents, *containment_data["containing_incidents"]]
@@ -1928,7 +2016,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             geometry, unreadable = readable_geometry(emergency["geometry"])
             # An invalid area is skipped by containment, so it proves no clear.
             if unreadable or has_invalid_area(emergency):
-                self._last_feed_incomplete = True
+                self._flawed_ids.add(emergency["id"])
             location, geometry_type, polygons = self._extract_location_and_geometry(
                 cast(Geometry, geometry)
             )
@@ -1979,7 +2067,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         event_type = event_label.get("labelText")
         required = (headline, hazard, tier_text, event_type, icon)
         if not all(isinstance(value, str) for value in required):
-            self._last_feed_incomplete = True
+            self._flawed_ids.add(emergency["id"])
             icon = icon if isinstance(icon, str) else None
             headline = headline if isinstance(headline, str) else None
             hazard = hazard if isinstance(hazard, str) else None
@@ -2391,6 +2479,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     was_containing=True,
                     alert_level=inc.alert_level,
                     alert_text=inc.alert_text,
+                    source=inc.source,
                 )
                 for inc in data.containing_incidents
             }
@@ -2423,11 +2512,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         def unproven(incident_id: str) -> bool:
             """Return whether this poll cannot show that the incident left.
 
-            A missing record could be any incident. A disagreement leaves
-            nothing out, so it only concerns its own incident (issue #282).
+            A missing record could be any incident. A fault in a listed record
+            only concerns its own incident (issue #282).
             """
             return data.feed_incomplete and (
-                not data.conflict_only or incident_id in data.conflicting_ids
+                data.unproven_ids is None or incident_id in data.unproven_ids
             )
 
         # Incomplete coverage cannot prove exit. Preserve previous containment
@@ -2480,6 +2569,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 # New containment or wasn't containing - no severity comparison
                 continue
 
+            if agency_name(prev_state.get("source", incident.source)) != agency_name(
+                incident.source
+            ):
+                # Another agency reused the ID: its warning is new here.
+                self._fire_entered_polygon_event(incident, data, monitored_lat, monitored_lon)
+                continue
+
             # Check if alert level changed
             if prev_state["alert_level"] != incident.alert_level:
                 self._fire_severity_changed_event(
@@ -2512,6 +2608,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 was_containing=is_containing,
                 alert_level=incident.alert_level,
                 alert_text=incident.alert_text,
+                source=incident.source,
             )
 
         for incident_id, previous_state in self._previous_containment_state.items():

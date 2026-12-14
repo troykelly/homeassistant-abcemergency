@@ -294,6 +294,7 @@ async def test_complete_empty_feed_reports_none(
     empty = _state_response("minor", "AUREMER-empty")
     empty["emergencies"] = []
     empty["features"] = []
+    empty["incidentsNumber"] = 0
     mock_client.async_get_emergencies_by_state = AsyncMock(return_value=empty)
     assert await _state_sensor_value(hass, mock_client, mock_config_entry_state) == "none"
 
@@ -311,6 +312,7 @@ async def test_failed_feed_renders_unavailable_not_a_stale_no_alert(
             **_state_response("minor", "AUREMER-empty"),
             "emergencies": [],
             "features": [],
+            "incidentsNumber": 0,
         }
     )
     coordinator = ABCEmergencyCoordinator(

@@ -539,6 +539,8 @@ class ContainmentState(TypedDict):
     was_containing: bool
     alert_level: str
     alert_text: str
+    # The agency of the record; a reused ID from another agency is new.
+    source: NotRequired[str]
 
 
 # GeoJSON output TypedDicts for entity attributes

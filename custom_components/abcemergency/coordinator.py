@@ -87,7 +87,7 @@ from .helpers import (
 )
 from .helpers_geo import point_in_incident, prepare_incident_geometry
 from .models import Coordinate, CoordinatorData, EmergencyIncident
-from .notification import select_notification_incident
+from .notification import AnnouncedWarnings, select_notification_incident
 from .warning_levels import (
     abc_local_radio_url,
     highest_hazard_severity,
@@ -428,6 +428,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
+        self._announced_warnings = AnnouncedWarnings()
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
         self._geometry_work_generation = 0
         self._geometry_cache_valid = True
@@ -832,7 +833,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     current_latitude=self._latitude,
                     current_longitude=self._longitude,
                 )
-            return await self._async_update_data_serialized()
+            # Marked last, so only a snapshot that is returned is remembered.
+            try:
+                data = await self._async_update_data_serialized()
+            except BaseException:
+                self._announced_warnings.interrupt()
+                raise
+            return self._announced_warnings.mark(data)
 
     async def _async_update_data_serialized(self) -> CoordinatorData:
         """Fetch and process data while holding the refresh lock.

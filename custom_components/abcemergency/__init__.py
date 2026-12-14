@@ -46,7 +46,7 @@ from .const import (
     INSTANCE_TYPE_ZONE,
 )
 from .coordinator import ABCEmergencyCoordinator
-from .creation import async_run_setup
+from .creation import async_setup_outcome
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -85,7 +85,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     Returns:
         True if setup was successful.
     """
-    return await async_run_setup(hass, _async_set_up_entry(hass, entry))
+    with async_setup_outcome(hass, entry):
+        return await _async_set_up_entry(hass, entry)
 
 
 async def _async_set_up_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -178,9 +179,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         True if unload was successful.
     """
     coordinator: ABCEmergencyCoordinator | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if coordinator is None:  # An unfinished entry that was already unloaded (#272).
+        return True
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        if coordinator is not None:
-            coordinator.async_invalidate_geometry_cache()
+        coordinator.async_invalidate_geometry_cache()
         hass.data[DOMAIN].pop(entry.entry_id)
 
     return unload_ok

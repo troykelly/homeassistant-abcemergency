@@ -7,11 +7,15 @@ save, the synthetic person changes, and the check resumes.
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import callback
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.abcemergency.const import DOMAIN
 
@@ -34,7 +38,7 @@ if TYPE_CHECKING:
 
 __all__ = ["load"]
 
-BARRIERS = ["fetch", "history_save"]
+BARRIERS = ["fetch"]
 POLYGON = [
     [
         [151.16, -33.92],
@@ -62,6 +66,12 @@ def _listen(person: _Person) -> list[str]:
             callback(lambda event, name=name: seen.append(name)),
         )
     return seen
+
+
+async def _run_requested_refresh(person: _Person) -> None:
+    """Run the refresh the coordinator asked for, past its debounce."""
+    async_fire_time_changed(person.hass, dt_util.utcnow() + timedelta(seconds=11))
+    await person.hass.async_block_till_done()
 
 
 async def _paused_refresh(person: _Person, barrier: str, change: Callable[[], None]) -> None:
@@ -188,37 +198,6 @@ async def test_move_in_flight_reads_the_new_position(load: Any, barrier: str) ->
     assert fired == []
 
 
-async def test_person_that_keeps_moving_is_not_published(load: Any) -> None:
-    """Attempts are bounded; a result that is never current reads as no location."""
-    person = await _known_warning(load)
-    events = _listen(person)
-    coordinator = person.hass.data[DOMAIN][person.entry.entry_id]
-    save = coordinator._save_seen_incidents
-    saves: list[None] = []
-
-    async def moving() -> None:
-        saves.append(None)
-        person.place(ALBURY if len(saves) % 2 else SYDNEY)
-        await save()
-
-    coordinator._save_seen_incidents = moving
-    person.feed.warnings = []
-    requests = person.feed.requests
-    await person.refresh()
-
-    assert person.counts() == dict.fromkeys(COUNT_KEYS, STATE_UNAVAILABLE)
-    assert events == []
-    assert len(saves) == 3
-    assert person.feed.requests == requests + 3  # Sydney once, Albury's two once.
-
-    coordinator._save_seen_incidents = save
-    person.feed.warnings = [_inside_warning()]
-    await person.move(SYDNEY)
-
-    assert person.entity("warning_state").state == "inside"
-    assert "exited_polygon" not in events
-
-
 async def test_move_within_the_same_states_reuses_the_feed(load: Any) -> None:
     """A move is answered for the new position without another request."""
     person = await _known_warning(load)
@@ -243,25 +222,92 @@ async def test_small_gps_jitter_in_flight_is_current(load: Any) -> None:
     assert person.entity("warning_state").state == "inside"
 
 
-@pytest.mark.parametrize("event", ["new_bushfire", "exited_polygon"])
-async def test_event_that_revokes_the_position_is_not_repeated(load: Any, event: str) -> None:
-    """An inline listener cannot make one change announce itself twice."""
-    person = await (_known_warning(load) if event == "exited_polygon" else load(SYDNEY))
+async def test_person_that_keeps_moving_is_not_published(load: Any) -> None:
+    """Attempts are bounded; a result that is never current reads as no location."""
+    person = await _known_warning(load)
     events = _listen(person)
+    coordinator = person.hass.data[DOMAIN][person.entry.entry_id]
+    update = coordinator._update_person_mode
+    moves: list[None] = []
+
+    async def moving() -> Any:
+        result = await update()
+        moves.append(None)
+        person.place(ALBURY if len(moves) % 2 else SYDNEY)
+        return result
+
+    coordinator._update_person_mode = moving
+    person.feed.warnings = []
+    await person.refresh()
+
+    assert person.counts() == dict.fromkeys(COUNT_KEYS, STATE_UNAVAILABLE)
+    assert events == []
+    assert len(moves) == 3
+
+    coordinator._update_person_mode = update
+    person.feed.warnings = [_inside_warning()]
+    await person.move(SYDNEY)
+    assert events == ["inside_polygon"]
+
+
+async def test_state_listener_that_revokes_the_position_stops_events(load: Any) -> None:
+    """Sensors are written first; no event follows for a position then lost."""
+    person = await load(SYDNEY)
+    events = _listen(person)
+    entity_id = person.entity("warning_state").entity_id
+    seen: list[str] = []
 
     @callback
-    def revoke(_: Event) -> None:
-        person.place(SYDNEY, STATE_UNAVAILABLE)
+    def revoke(event: Event) -> None:
+        if event.data["entity_id"] == entity_id and not seen:
+            seen.append(event.data["new_state"].state)
+            person.place(SYDNEY, STATE_UNAVAILABLE)
 
-    remove = person.hass.bus.async_listen(f"abc_emergency_{event}", revoke)
-    person.feed.warnings = [] if event == "exited_polygon" else [_inside_warning()]
+    remove = person.hass.bus.async_listen("state_changed", revoke)
+    person.feed.warnings = [_inside_warning()]
     await person.refresh()
     remove()
+    assert seen == ["inside"]
+    assert events == []
+
+    await _run_requested_refresh(person)
     assert person.counts() == dict.fromkeys(COUNT_KEYS, STATE_UNAVAILABLE)
 
     await person.move(SYDNEY)
+    assert events.count("new_bushfire") == 1
+    assert events.count("entered_polygon") == 1
 
-    assert events.count(event) == 1
+
+@pytest.mark.parametrize("revoked", [STATE_UNAVAILABLE, "abroad"])
+async def test_skipped_type_event_follows_and_generic_is_not_repeated(
+    load: Any, revoked: str
+) -> None:
+    """A listener can stop a batch; the unsent event survives, also a reload."""
+    person = await load(SYDNEY)
+    events = _listen(person)
+    person.hass.bus.async_listen(
+        "abc_emergency_new_incident", callback(lambda _: events.append("new_incident"))
+    )
+
+    @callback
+    def move(_: Event) -> None:
+        if revoked == "abroad":
+            person.place(AUCKLAND)
+        else:
+            person.place(SYDNEY, revoked)
+
+    remove = person.hass.bus.async_listen("abc_emergency_new_incident", move)
+    person.feed.warnings = [_inside_warning()]
+    await person.refresh()
+    remove()
+    assert events == ["new_incident"]
+    await _run_requested_refresh(person)
+
+    assert await person.hass.config_entries.async_reload(person.entry.entry_id)
+    await person.move(SYDNEY)
+
+    assert events.count("new_incident") == 1
+    assert events.count("new_bushfire") == 1
 
 
 async def test_exit_that_revokes_the_position_is_followed_by_a_re_entry(load: Any) -> None:
@@ -277,6 +323,7 @@ async def test_exit_that_revokes_the_position_is_followed_by_a_re_entry(load: An
     person.feed.warnings = []
     await person.refresh()
     remove()
+    await _run_requested_refresh(person)
     assert person.counts() == dict.fromkeys(COUNT_KEYS, STATE_UNAVAILABLE)
 
     person.feed.warnings = [_inside_warning()]
@@ -286,50 +333,8 @@ async def test_exit_that_revokes_the_position_is_followed_by_a_re_entry(load: An
     assert person.entity("warning_state").state == "inside"
 
 
-async def test_move_between_new_incident_events_keeps_the_batch(load: Any) -> None:
-    """Both events of one detection are sent, once, with the first notice number."""
-    person = await load(SYDNEY)
-    events = _listen(person)
-
-    @callback
-    def leave(_: Event) -> None:
-        person.place(AUCKLAND)
-
-    remove = person.hass.bus.async_listen("abc_emergency_new_incident", leave)
-    person.feed.warnings = [_inside_warning()]
-    await person.refresh()
-    remove()
-    assert person.counts() == dict.fromkeys(COUNT_KEYS, STATE_UNKNOWN)
-
-    await person.move(SYDNEY)
-
-    assert events.count("new_bushfire") == 1
-    record = person.entity("nearest_incident").attributes["notification_incident"]
-    assert record["notice_id"] == 1
-
-
-async def test_history_never_holds_an_unannounced_incident(load: Any) -> None:
-    """Each incident in storage was announced before the write started."""
-    person = await load(SYDNEY)
-    coordinator = person.hass.data[DOMAIN][person.entry.entry_id]
-    events = _listen(person)
-    save = coordinator._store.async_save
-    announced_at_write: list[int] = []
-
-    async def record(data: Any) -> None:
-        if "SYN-1" in data["seen_incidents"]:
-            announced_at_write.append(events.count("new_bushfire"))
-        await save(data)
-
-    coordinator._store.async_save = record
-    person.feed.warnings = [_inside_warning()]
-    await person.refresh()
-
-    assert announced_at_write == [1]
-
-
-async def test_reload_after_revoked_position_does_not_announce_again(load: Any) -> None:
-    """An announced incident is in history even when its result was not shown."""
+async def test_entry_that_revokes_the_position_is_not_repeated(load: Any) -> None:
+    """A sent entry is remembered even when the batch stops after it."""
     person = await load(SYDNEY)
     events = _listen(person)
 
@@ -337,43 +342,17 @@ async def test_reload_after_revoked_position_does_not_announce_again(load: Any) 
     def revoke(_: Event) -> None:
         person.place(SYDNEY, STATE_UNAVAILABLE)
 
-    remove = person.hass.bus.async_listen("abc_emergency_new_incident", revoke)
+    remove = person.hass.bus.async_listen("abc_emergency_entered_polygon", revoke)
     person.feed.warnings = [_inside_warning()]
     await person.refresh()
     remove()
-    assert await person.hass.config_entries.async_reload(person.entry.entry_id)
     await person.move(SYDNEY)
 
-    assert events.count("new_bushfire") == 1
-
-
-async def test_cancelled_save_keeps_the_feed_check_time(load: Any) -> None:
-    """A check that never publishes does not count as a successful check."""
-    person = await load(SYDNEY)
-    coordinator = person.hass.data[DOMAIN][person.entry.entry_id]
-    checked = coordinator._last_successful_feed_check
-    started = asyncio.Event()
-    save = coordinator._store.async_save
-
-    async def wait(data: Any) -> None:
-        started.set()
-        await asyncio.Event().wait()
-
-    coordinator._store.async_save = wait
-    person.feed.warnings = [_inside_warning()]
-    task = asyncio.create_task(coordinator.async_refresh())
-    async with asyncio.timeout(5):
-        await started.wait()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    coordinator._store.async_save = save
-
-    assert coordinator._last_successful_feed_check == checked
+    assert events.count("entered_polygon") == 1
 
 
 async def test_recovery_while_saving_a_lost_position_is_rechecked(load: Any) -> None:
-    """GPS that returns during the save is checked, not reported as still lost."""
+    """GPS that returns during the history write is checked without waiting."""
     person = await _known_warning(load)
     coordinator = person.hass.data[DOMAIN][person.entry.entry_id]
     coordinator._seen_incidents["EXPIRED"] = "2000-01-01T00:00:00+00:00"
@@ -381,5 +360,58 @@ async def test_recovery_while_saving_a_lost_position_is_rechecked(load: Any) -> 
     person.place(SYDNEY, STATE_UNKNOWN)
 
     await _paused_refresh(person, "history_save", lambda: person.place(SYDNEY))
+    await _run_requested_refresh(person)
 
     assert person.entity("warning_state").state == "inside"
+
+
+async def test_cancelled_refresh_does_not_abandon_its_history_write(load: Any) -> None:
+    """The write finishes, so a sent alert is in history."""
+    person = await load(SYDNEY)
+    coordinator = person.hass.data[DOMAIN][person.entry.entry_id]
+    events = _listen(person)
+    started, release = asyncio.Event(), asyncio.Event()
+    save = coordinator._store.async_save
+
+    async def slow(data: Any) -> None:
+        started.set()
+        await release.wait()
+        await save(data)
+
+    coordinator._store.async_save = slow
+    person.feed.warnings = [_inside_warning()]
+    task = asyncio.create_task(coordinator.async_refresh())
+    async with asyncio.timeout(5):
+        await started.wait()
+    assert events.count("new_bushfire") == 1
+    assert person.entity("warning_state").state == "inside"
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    release.set()
+    await person.hass.async_block_till_done()
+    coordinator._store.async_save = save
+
+    assert "SYN-1" in (await coordinator._store.async_load())["seen_incidents"]
+
+
+async def test_listener_on_a_type_event_stops_the_next_announcement(load: Any) -> None:
+    """The second incident of a batch is announced by the next current check."""
+    person = await load(SYDNEY)
+    events = _listen(person)
+
+    @callback
+    def revoke(_: Event) -> None:
+        person.place(SYDNEY, STATE_UNAVAILABLE)
+
+    remove = person.hass.bus.async_listen("abc_emergency_new_bushfire", revoke)
+    second = deepcopy(_inside_warning())
+    second["id"] = "SYN-2"
+    person.feed.warnings = [_inside_warning(), second]
+    await person.refresh()
+    remove()
+    assert events == ["new_bushfire"]
+
+    await person.move(SYDNEY)
+
+    assert events.count("new_bushfire") == 2

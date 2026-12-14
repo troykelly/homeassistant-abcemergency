@@ -3705,14 +3705,14 @@ class TestContainmentEvents:
             result = await pending
         assert result.location_available is False
 
-    async def test_unload_during_store_save_suppresses_containment_events(
+    async def test_unload_during_feed_read_suppresses_containment_events(
         self,
         hass: HomeAssistant,
         mock_client: MagicMock,
         mock_config_entry_zone: MockConfigEntry,
         api_response_with_containing_polygon: dict,
     ) -> None:
-        """Containment events are suppressed if unload occurs during seen save."""
+        """Containment events are suppressed if unload occurs before the result is ready."""
         from custom_components.abcemergency import async_unload_entry
 
         coordinator = ABCEmergencyCoordinator(
@@ -3725,24 +3725,23 @@ class TestContainmentEvents:
         )
         hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
         coordinator._first_refresh = False
-        mock_client.async_get_emergencies_by_state = AsyncMock(
-            return_value=api_response_with_containing_polygon
-        )
         entered_events: list[Event] = []
         hass.bus.async_listen("abc_emergency_entered_polygon", entered_events.append)
-        save_started = hass.loop.create_future()
-        save_release = hass.loop.create_future()
+        read_started = hass.loop.create_future()
+        read_release = hass.loop.create_future()
 
-        async def blocked_save(data: object) -> None:
-            save_started.set_result(None)
-            await save_release
+        async def blocked_read(state: str) -> dict:
+            if not read_started.done():
+                read_started.set_result(None)
+                await read_release
+            return api_response_with_containing_polygon
 
-        coordinator._store.async_save = blocked_save
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=blocked_read)
         with patch.object(hass.config_entries, "async_unload_platforms", return_value=True):
             pending = hass.async_create_task(coordinator._async_update_data())
-            await save_started
+            await read_started
             assert await async_unload_entry(hass, mock_config_entry_zone)
-            save_release.set_result(None)
+            read_release.set_result(None)
             result = await pending
         await hass.async_block_till_done()
         assert result.containing_incidents

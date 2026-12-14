@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -216,6 +217,10 @@ class _PersonFeed(NamedTuple):
     features: list[Feature]
     complete: bool
     incomplete: bool
+
+
+class _Superseded(Exception):
+    """The monitored source changed while events were being sent."""
 
 
 class _ContainmentSummary(TypedDict):
@@ -446,6 +451,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_feed_incomplete: bool = False
         # Set only during a refresh, so a retry does not read the same feeds again.
         self._person_feeds: dict[tuple[str, ...], _PersonFeed] | None = None
+        # Set while a refresh runs: events wait until its result is published.
+        self._in_refresh = False
+        self._unpublished: CoordinatorData | None = None
+        # The result whose events are being sent, checked before each one.
+        self._publishing: CoordinatorData | None = None
+        # Announced incidents whose type event has not been sent yet. Stored
+        # with the history, so a reload still sends it.
+        self._pending_type_events: set[str] = set()
+        self._persisted_pending_type_events: set[str] = set()
         self._announced_warnings = AnnouncedWarnings()
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
         self._geometry_work_generation = 0
@@ -678,6 +692,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._seen_incidents = dict(data["seen_incidents"])
             self._persisted_seen_incidents = dict(self._seen_incidents)
             self._has_persisted_seen_incidents = True
+            pending = data.get("pending_type_events", [])
+            self._pending_type_events = set(pending)
+            self._persisted_pending_type_events = set(pending)
             if isinstance(self._store, _HistoryStore) and self._store.migration_pending:
                 self._has_persisted_seen_incidents = False
             if self._cleanup_old_incidents():
@@ -735,6 +752,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         return bool(to_remove)
 
     async def _save_seen_incidents(self) -> None:
+        """Write history without letting a cancelled caller abandon the write.
+
+        The writer holds the history lock until storage has finished, so unload,
+        removal and later writes wait for it.
+        """
+        await asyncio.shield(self.hass.async_create_task(self._async_write_history()))
+
+    async def _async_write_history(self) -> None:
         """Save seen incident IDs to storage in v2 format when they change.
 
         A snapshot counts as persisted only after a successful save, so a
@@ -744,17 +769,24 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         async with self._history_lock:
             if self._history_removed:
                 return
-            if self._seen_incidents == self._persisted_seen_incidents and (
-                self._has_persisted_seen_incidents or self._first_refresh
+            if (
+                self._seen_incidents == self._persisted_seen_incidents
+                and self._pending_type_events == self._persisted_pending_type_events
+                and (self._has_persisted_seen_incidents or self._first_refresh)
             ):
                 return
             snapshot = dict(self._seen_incidents)
+            pending = set(self._pending_type_events)
+            stored: dict[str, dict[str, str] | list[str]] = {"seen_incidents": snapshot}
+            if pending:
+                stored["pending_type_events"] = sorted(pending)
             try:
-                await self._store.async_save({"seen_incidents": snapshot})
+                await self._store.async_save(stored)
             except WriteError as err:
                 _LOGGER.warning("Incident history not saved, will retry: %s", err)
                 return
             self._persisted_seen_incidents = snapshot
+            self._persisted_pending_type_events = pending
             self._has_persisted_seen_incidents = True
 
     async def async_retire_history(self) -> None:
@@ -828,6 +860,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         async with self._publish_lock:
             was_successful = self.last_update_success
+            self._in_refresh, self._unpublished = True, None
             try:
                 await super()._async_refresh(
                     log_failures=log_failures,
@@ -847,11 +880,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     self.async_update_listeners()
                 raise
             finally:
+                self._in_refresh = False
                 # Only a failed refresh publishes unavailable. Core 2024.12 keeps
                 # the state on a cancel, so its number must stay too (#286).
                 if not self.last_update_success:
                     self._announced_warnings.interrupt()
             self._remember_seen_warnings()
+            data, self._unpublished = self._unpublished, None
+            if data is not None and self.last_update_success:
+                await self._async_send_events(data)
 
     def _remember_seen_warnings(self) -> None:
         """Keep listed warnings until a later check without a gap lists none."""
@@ -915,47 +952,64 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 self._last_successful_feed_check = checked
                 continue
 
-            # An event cannot be withdrawn, so nothing awaits between a position
-            # check and the events that depend on it. New-incident events are sent
-            # first and history records them afterwards: storage never holds an
-            # unannounced incident, so a crash repeats an alert and never hides one.
-            try:
-                await self._handle_new_incident_detection(data)
-            except asyncio.CancelledError:
-                self._last_successful_feed_check = checked
-                raise
-
-            # Unload or a newer location poll can supersede this result while the
-            # seen-incident store is saving. Never publish stale containment state.
-            if not self._is_current_entry():
-                return data
-            with self._geometry_generation_lock:
-                result_is_current = (
-                    self._geometry_cache_valid
-                    and data.geometry_generation == self._geometry_work_generation
-                )
-            if not result_is_current:
-                return data
-            # The save yields, so check the position again.
-            if not self._person_source_is_current(data):
-                self._last_successful_feed_check = checked
-                continue
-
-            # Partial feeds can confirm positive containment and escalation events,
-            # but cannot establish an exit from coverage that may be missing.
-            self._fire_containment_events(data)
-
-            # Listeners run inside the events above and can change the person.
-            # The events stand, and containment memory matches them, so a later
-            # check reports the next real change. Publish no old position.
-            if not self._person_source_is_current(data):
-                self._last_successful_feed_check = checked
-                continue
-
+            if self._in_refresh:
+                # Entities are written first; events follow in _async_refresh.
+                self._unpublished = data
+            else:
+                await self._async_send_events(data)
             return data
 
         # The person never held still: publish no result for an old position.
         return self._complete_snapshot(self._without_location())
+
+    def _is_current_result(self, data: CoordinatorData) -> bool:
+        """Whether the entry, geometry and source still match this result."""
+        if not self._is_current_entry() or self._history_removed:
+            return False
+        with self._geometry_generation_lock:
+            if not self._geometry_cache_valid or data.geometry_generation not in (
+                None,
+                self._geometry_work_generation,
+            ):
+                return False
+        return self._person_source_is_current(data)
+
+    async def _async_send_events(self, data: CoordinatorData) -> None:
+        """Send the events of a current result, then record what was sent.
+
+        An event cannot be withdrawn and an inline listener can move the person,
+        so each event is checked and recorded on its own. Nothing awaits until
+        all of them are sent; history is written afterwards.
+        """
+        superseded = not self._is_current_result(data)
+        if not superseded:
+            self._publishing = data
+            try:
+                await self._handle_new_incident_detection(data)
+                self._fire_containment_events(data)
+            except _Superseded:
+                superseded = True
+            finally:
+                self._publishing = None
+
+        await self._save_seen_incidents()
+        # A change during the events or the write needs a new check.
+        if (
+            (superseded or not self._is_current_result(data))
+            and self._is_current_entry()
+            and not self._history_removed
+        ):
+            self._entry.async_create_task(self.hass, self.async_request_refresh())
+
+    def _is_current_publication(self) -> bool:
+        """Whether the result being published, if any, is still current."""
+        return self._publishing is None or self._is_current_result(self._publishing)
+
+    def _fire_checked(self, event_type: str, event_data: Mapping[str, object]) -> None:
+        """Fire one event, only while its result is current."""
+        if not self._is_current_publication():
+            raise _Superseded
+        self.hass.bus.async_fire(event_type, dict(event_data))
 
     def _complete_snapshot(self, data: CoordinatorData) -> CoordinatorData:
         """Stamp a mode result and retain what an incomplete check cannot clear."""
@@ -1236,34 +1290,27 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
 
     async def _handle_new_incident_detection(self, data: CoordinatorData) -> None:
-        """Detect new incidents and fire events for them.
+        """Announce incidents not yet in history and record each one as sent.
 
-        Args:
-            data: The processed coordinator data.
+        Nothing here awaits, so no position change can slip in between.
         """
         # GPS loss carries a stale snapshot for display, but is not a fresh sighting.
         if self._instance_type == INSTANCE_TYPE_PERSON and not data.location_available:
             self._cleanup_old_incidents()
-            await self._save_seen_incidents()
             return
 
-        # Get current incident IDs
         current_ids = {incident.id for incident in data.incidents}
-
-        # Detect new incidents (skip first refresh to avoid spam on startup)
-        if not self._first_refresh:
-            new_ids = current_ids - self._seen_incident_ids
-            if new_ids:
-                new_incidents = [i for i in data.incidents if i.id in new_ids]
-                await self._fire_new_incident_events(new_incidents)
-
-        # Merge current IDs into history: refresh last-seen timestamps for
-        # current incidents and keep absent ones until retention expires.
         now = datetime.now(UTC).isoformat()
-        self._seen_incidents.update(dict.fromkeys(current_ids, now))
+        # The first refresh announces nothing, to avoid spam on startup.
+        new_ids = set() if self._first_refresh else current_ids - self._seen_incident_ids
+        self._seen_incidents.update(dict.fromkeys(current_ids - new_ids, now))
         self._cleanup_old_incidents()
         self._first_refresh = False
-        await self._save_seen_incidents()
+        # Unsent type events wait while their incident is elsewhere, and lapse
+        # with the history that announced it.
+        self._pending_type_events &= set(self._seen_incidents)
+        due = new_ids | self._pending_type_events
+        self._fire_new_incident_events([i for i in data.incidents if i.id in due], now)
 
     async def _update_state_mode(self) -> CoordinatorData:
         """Fetch data for state mode (all incidents in a state)."""
@@ -2211,9 +2258,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             return sorted(incidents, key=lambda incident: incident.id)
         return incidents
 
-    async def _fire_new_incident_events(
+    def _fire_new_incident_events(
         self,
         new_incidents: list[EmergencyIncident],
+        now: str,
     ) -> None:
         """Fire events for new incidents.
 
@@ -2244,18 +2292,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 "warning_url": incident.warning_url,
             }
 
-            # Fire generic event
-            self.hass.bus.async_fire(
-                "abc_emergency_new_incident",
-                event_data,
-            )
+            if incident.id not in self._pending_type_events:
+                # Recorded before firing: a listener cannot make it repeat.
+                if not self._is_current_publication():
+                    raise _Superseded
+                self._pending_type_events.add(incident.id)
+                self._seen_incidents[incident.id] = now
+                self.hass.bus.async_fire("abc_emergency_new_incident", event_data)
 
-            # Fire type-specific event
             type_slug = self._slugify_event_type(incident.event_type)
-            self.hass.bus.async_fire(
-                f"abc_emergency_new_{type_slug}",
-                event_data,
-            )
+            self._fire_checked(f"abc_emergency_new_{type_slug}", event_data)
+            self._pending_type_events.discard(incident.id)
 
             _LOGGER.info("New emergency incident detected")
 
@@ -2313,6 +2360,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         monitored_lat = data.current_latitude
         monitored_lon = data.current_longitude
 
+        previous_containment = dict(self._previous_containment_state)
+
         # Detect ENTERED polygons:
         # - New incident that contains the point, OR
         # - Existing incident that wasn't containing but now is (polygon expanded)
@@ -2328,6 +2377,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             # 2. Incident existed but wasn't containing (polygon expanded to include point)
             if prev_state is None or not prev_state["was_containing"]:
                 self._fire_entered_polygon_event(incident, data, monitored_lat, monitored_lon)
+                self._record_containing(incident)
 
         # Incomplete coverage cannot prove exit. Preserve previous containment
         # entries while still processing positive entered/inside/escalation state.
@@ -2353,6 +2403,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             ) or self._previously_containing_incidents.get(incident_id)
             if incident:
                 self._fire_exited_polygon_event(incident, data, monitored_lat, monitored_lon)
+                # The exit was sent, so a return is a new entry.
+                del self._previous_containment_state[incident_id]
+                self._previously_containing_incidents.pop(incident_id, None)
 
         # Fire inside events for all currently containing incidents
         for incident in self._in_event_order(data.containing_incidents):
@@ -2365,7 +2418,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if not incident:  # pragma: no cover - defensive guard for impossible state
                 continue
 
-            prev_state = self._previous_containment_state.get(incident_id)
+            prev_state = previous_containment.get(incident_id)
             if prev_state is None or not prev_state["was_containing"]:
                 # New containment or wasn't containing - no severity comparison
                 continue
@@ -2380,6 +2433,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     monitored_lat=monitored_lat,
                     monitored_lon=monitored_lon,
                 )
+                self._record_containing(incident)
 
         # Update tracking state for next cycle
         # Track state for ALL incidents we know about, marking whether they contain
@@ -2412,6 +2466,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if data.feed_incomplete
             else {inc.id: inc for inc in data.containing_incidents}
         )
+
+    def _record_containing(self, incident: EmergencyIncident) -> None:
+        """Remember a containment that listeners have been told about."""
+        self._previous_containment_state[incident.id] = ContainmentState(
+            was_containing=True,
+            alert_level=incident.alert_level,
+            alert_text=incident.alert_text,
+        )
+        self._previously_containing_incidents[incident.id] = incident
 
     def _build_containment_event_data(
         self,
@@ -2484,7 +2547,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         event_data = self._build_containment_event_data(
             incident, data, monitored_lat, monitored_lon
         )
-        self.hass.bus.async_fire("abc_emergency_entered_polygon", event_data)
+        self._fire_checked("abc_emergency_entered_polygon", event_data)
         _LOGGER.info("Monitored location entered an emergency polygon")
 
     def _fire_exited_polygon_event(
@@ -2505,7 +2568,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         event_data = self._build_containment_event_data(
             incident, data, monitored_lat, monitored_lon
         )
-        self.hass.bus.async_fire("abc_emergency_exited_polygon", event_data)
+        self._fire_checked("abc_emergency_exited_polygon", event_data)
         _LOGGER.info("Monitored location exited an emergency polygon")
 
     def _fire_inside_polygon_event(
@@ -2526,7 +2589,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         event_data = self._build_containment_event_data(
             incident, data, monitored_lat, monitored_lon
         )
-        self.hass.bus.async_fire("abc_emergency_inside_polygon", event_data)
+        self._fire_checked("abc_emergency_inside_polygon", event_data)
 
     def _fire_severity_changed_event(
         self,
@@ -2571,7 +2634,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             }
         )
 
-        self.hass.bus.async_fire("abc_emergency_containment_severity_changed", event_data)
+        self._fire_checked("abc_emergency_containment_severity_changed", event_data)
 
         direction = "escalated" if escalated else "de-escalated"
         _LOGGER.info("Emergency warning severity %s", direction)

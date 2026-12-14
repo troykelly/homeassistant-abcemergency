@@ -177,6 +177,12 @@ async def test_unresolved_tier_never_gives_a_zero(poll: Poll, text: str, severit
     assert poll.incomplete() == dict.fromkeys(_TIER_KEYS, True)
 
 
+async def test_information_incident_with_map_level_does_not_hide_a_zero(poll: Poll) -> None:
+    """A map entry that repeats the minor severity states no tier."""
+    assert await poll(_response("minor")) == dict.fromkeys(_TIER_KEYS, ("0", True))
+    assert poll.incomplete() == dict.fromkeys(_TIER_KEYS, False)
+
+
 @pytest.mark.parametrize("text", ["", "Information"])
 async def test_information_incident_does_not_hide_a_zero(poll: Poll, text: str) -> None:
     """A recognised information record is not a warning."""

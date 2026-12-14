@@ -82,7 +82,9 @@ def resolve_warning_levels(
             alert_text="",
             official_warning_tier=None,
             # Only a plain information record is known not to be a warning.
-            tier_unresolved=not (hazard_severity == "minor" and stated in {"", "information"}),
+            tier_unresolved=not (
+                hazard_severity == "minor" and stated in {"", "information", "minor"}
+            ),
         )
 
     alert_level, official_tier = resolved

@@ -24,7 +24,7 @@ from homeassistant.const import (
     CONF_LONGITUDE,
 )
 from homeassistant.core import callback
-from homeassistant.data_entry_flow import AbortFlow, UnknownFlow
+from homeassistant.data_entry_flow import AbortFlow, InvalidData, UnknownFlow
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
@@ -117,11 +117,6 @@ _RADII: dict[str, tuple[str, int]] = {
     "other": (CONF_RADIUS_OTHER, DEFAULT_RADIUS_OTHER),
 }
 _DEFAULT_SHARED_RADIUS = 50
-# Time that a joined submit waits after the flow is removed before it answers
-# "unknown flow". The browser ignores that answer only after it received the
-# response of the first submit; nothing orders the two responses on the network.
-# The user sees no delay, because the first response finishes the dialog.
-_JOIN_GRACE_SECONDS: float = 10
 # Field names of the review action. Each conflict takes the next name and no
 # earlier name comes back, so the schema rejects a late duplicate of any
 # confirm that hit a conflict (the frontend can send one Enter press twice).
@@ -419,8 +414,9 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         # Outcome of the running submit: a form, an error, or None.
         self._submit: asyncio.Future[ConfigFlowResult | Exception | None] | None = None
         self._removed = asyncio.Event()
-        # Task of the request that claimed the flow.
+        # Request task and unique ID of the submit that claimed the flow.
         self._submit_task: asyncio.Task[object] | None = None
+        self._submit_unique_id: str | None = None
 
     @callback
     def async_remove(self) -> None:
@@ -436,18 +432,19 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
 
         The frontend can send one Enter press twice. A joined submit does not
         read its input, fetch or create. It gets the form or error of the first
-        submit. If the first submit ends the flow, it gets "unknown flow" after
-        Home Assistant removed the flow.
+        submit, or a silent reply if the first submit ends the flow.
         """
         if user_input is None:
             return await step(None)
         if (running := self._submit) is not None:
-            return await self._join_submit(running)
+            if not self._submit_was_lost(running):
+                return await self._join_submit(running)
+            self._release_submit()
 
         # Claim before the first await, so no second submit can pass.
         running = self._submit = asyncio.get_running_loop().create_future()
         self._submit_task = asyncio.current_task()
-        unique_id = self.unique_id
+        self._submit_unique_id = self.unique_id
         outcome: ConfigFlowResult | Exception | None = None
         ends_flow = False
         try:
@@ -468,10 +465,27 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         finally:
             if not ends_flow:
                 # Form, error or cancellation: allow a new submit.
-                self._submit = None
-                if self.unique_id != unique_id:
-                    self.context["unique_id"] = unique_id
+                self._release_submit()
             running.set_result(outcome)
+
+    def _release_submit(self) -> None:
+        """Drop the claim and the unique ID that the claiming submit set."""
+        self._submit = None
+        if self.unique_id != self._submit_unique_id:
+            self.context["unique_id"] = self._submit_unique_id
+
+    def _submit_was_lost(
+        self, running: asyncio.Future[ConfigFlowResult | Exception | None]
+    ) -> bool:
+        """Return True if a finishing submit ended but the flow is still open.
+
+        Home Assistant cancels a request when its client disconnects. If that
+        happens while it creates the entry, the flow is not removed.
+        """
+        task = self._submit_task
+        assert task is not None
+        # The same task can only submit again after its earlier submit ended.
+        return running.done() and (task.done() or task is asyncio.current_task())
 
     async def _join_submit(
         self, running: asyncio.Future[ConfigFlowResult | Exception | None]
@@ -484,12 +498,15 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         if outcome is not None:
             return outcome
         if self._submit is running:
-            # The first submit ends the flow. Entry setup can still be running.
-            # If that request is lost first, Home Assistant keeps the flow, so
-            # also stop when its task ends.
+            # The first submit ends the flow. Entry setup can still be running,
+            # so wait and keep the dialog busy.
             await self._wait_for_end_of_submit()
-            await asyncio.sleep(_JOIN_GRACE_SECONDS)
-            raise UnknownFlow
+            if self._removed.is_set():
+                # HTTP 400 with no errors. The dialog shows nothing for it, so
+                # it cannot matter which of the two responses arrives first.
+                raise InvalidData(
+                    "Duplicate submit", path=None, error_message=None, schema_errors={}
+                )
         # The first submit was cancelled. Show the form again; create nothing.
         assert self.cur_step is not None
         return self.cur_step

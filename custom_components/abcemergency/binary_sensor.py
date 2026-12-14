@@ -7,8 +7,7 @@ Binary sensors are created for all instance types (state, zone, person).
 For state instances, the sensors indicate if any alert is active in the state.
 For zone and person instances, active_alert is on when the monitored point is
 inside an incident polygon or an incident centroid is within configured radii;
-warning-level sensors
-also account for polygon containment.
+warning-level sensors also account for polygon containment.
 """
 
 from __future__ import annotations

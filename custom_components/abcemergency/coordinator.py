@@ -97,6 +97,7 @@ from .sources import (
     readable_geometry,
 )
 from .warning_levels import (
+    WARNING_ALERT_TYPES,
     abc_local_radio_url,
     highest_hazard_severity,
     official_warning_url,
@@ -668,25 +669,23 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         filtered: list[Emergency] = []
         excluded_count = 0
 
-        for emergency, emergency_states in zip(emergencies, joined.states, strict=True):
+        for emergency, (named, verified) in zip(emergencies, joined.states, strict=True):
             emergency_id = emergency.get("id", "")
             if not emergency_id:
                 self._last_feed_incomplete = True
                 continue
-            if not emergency_states:
-                # A card with no matching feature cannot be safely excluded.
+            if target_state_lower in named:
+                filtered.append(emergency)
+            elif verified:
+                excluded_count += 1
+            else:
+                # A card with no verified feature cannot be safely excluded.
                 # A feature that disagrees with it is a dispute, not a gap.
                 if emergency_id in known_ids:
                     self._last_feed_disputed = True
                 else:
                     self._last_feed_incomplete = True
                 filtered.append(emergency)
-                continue
-
-            if target_state_lower in emergency_states:
-                filtered.append(emergency)
-            else:
-                excluded_count += 1
 
         if excluded_count > 0:
             _LOGGER.debug(
@@ -1984,14 +1983,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             feature_alert_info,
         )
         freshness, age_seconds = warning_freshness(updated)
-        # A map feature that calls this record a plain incident still creates
-        # no tier, but it disagrees with the tier that the source states.
-        marker_disputes_tier = (
-            warning_levels.official_warning_tier is None
+        # A map feature that calls this record a plain incident does not remove
+        # the tier that the card states, but any stated tier then disagrees.
+        marker_disputes_tier = bool(
+            feature_alert_type
+            and feature_alert_type.casefold() not in WARNING_ALERT_TYPES
             and resolve_warning_levels(
                 hazard or "", tier_text or "", feature_alert_level, None, feature_alert_info
             ).official_warning_tier
-            is not None
         )
 
         # Affected ABC local radio station: a plain brand name plus a verified

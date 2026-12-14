@@ -25,6 +25,8 @@ _OFFICIAL_TIER_TO_LEVEL: dict[str, tuple[str, str]] = {
     "watch and act": ("severe", "Watch and Act"),
     "advice": ("moderate", "Advice"),
 }
+# Feature alert types whose map data may state an AWS tier.
+WARNING_ALERT_TYPES = frozenset({"warning", "watch", "advice"})
 _HAZARD_SEVERITY_PRIORITY: dict[str, int] = {
     "extreme": 4,
     "severe": 3,
@@ -54,6 +56,8 @@ def resolve_warning_levels(
     and may diverge from an explicitly issued warning. The prepared human text is
     the ABC-provided AWS tier; the matched GeoJSON ``alertLevel`` is its fallback.
     Unknown text remains unclassified and is not guessed into an AWS level.
+    A non-warning feature type rejects tiers from the feature, never the tier
+    that the card itself states.
     """
     # Some current feed records keep the AWS tier on the matched feature, nested
     # under alertLevelInfoPrepared. Its text is explicit tier evidence; `level`
@@ -67,7 +71,7 @@ def resolve_warning_levels(
         raw_tier = nested_text.strip().casefold()
     else:
         raw_tier = ""
-    if alert_type and alert_type.casefold() not in {"warning", "watch", "advice"}:
+    if not prepared_text and alert_type and alert_type.casefold() not in WARNING_ALERT_TYPES:
         raw_tier = ""
 
     resolved = _OFFICIAL_TIER_TO_LEVEL.get(raw_tier)

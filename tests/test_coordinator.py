@@ -139,6 +139,14 @@ def _make_feature(emergency_id: str, state: str) -> dict:
     }
 
 
+def _with_card_agencies(response: dict) -> dict:
+    """Name each feature's agency as its card does, as the ABC feed does."""
+    sources = {card["id"]: card["cardBody"]["source"] for card in response["emergencies"]}
+    for feature in response["features"]:
+        feature["properties"]["orgName"] = sources[feature["id"]]
+    return response
+
+
 @pytest.fixture
 def sample_api_response() -> dict:
     """Provide a sample API response with multiple incidents."""
@@ -5248,7 +5256,7 @@ class TestStateFiltering:
         }
 
         mock_client.async_get_emergencies_by_state = AsyncMock(
-            return_value=response_with_mixed_states
+            return_value=_with_card_agencies(response_with_mixed_states)
         )
 
         coordinator = ABCEmergencyCoordinator(
@@ -5401,7 +5409,7 @@ class TestStateFiltering:
         }
 
         mock_client.async_get_emergencies_by_state = AsyncMock(
-            return_value=response_with_multiple_states
+            return_value=_with_card_agencies(response_with_multiple_states)
         )
 
         coordinator = ABCEmergencyCoordinator(
@@ -5570,7 +5578,7 @@ class TestStateFiltering:
         }
 
         mock_client.async_get_emergencies_by_state = AsyncMock(
-            return_value=response_with_mixed_states
+            return_value=_with_card_agencies(response_with_mixed_states)
         )
 
         coordinator = ABCEmergencyCoordinator(
@@ -5734,7 +5742,7 @@ class TestStateFiltering:
         }
 
         mock_client.async_get_emergencies_by_state = AsyncMock(
-            return_value=response_with_mixed_states
+            return_value=_with_card_agencies(response_with_mixed_states)
         )
 
         coordinator = ABCEmergencyCoordinator(
@@ -5847,9 +5855,9 @@ async def test_create_incident_uses_matched_feature_aws_level_when_explicit(
 async def test_feature_alert_type_incident_cannot_create_aws_warning_tier(
     hass: HomeAssistant,
 ) -> None:
-    """Non-warning feature types do not turn text into an AWS tier."""
+    """Non-warning feature types do not turn map data into an AWS tier."""
     emergency = json.loads(Path("tests/fixtures/issue145_split_fields.json").read_text())
-    emergency["alertLevelInfoPrepared"]["text"] = "Emergency"
+    emergency["alertLevelInfoPrepared"]["text"] = ""
     coordinator = ABCEmergencyCoordinator(
         hass,
         MagicMock(),
@@ -5862,6 +5870,7 @@ async def test_feature_alert_type_incident_cannot_create_aws_warning_tier(
         emergency,
         latitude=None,
         longitude=None,
+        feature_alert_level="Emergency",
         feature_alert_type="incident",
     )
 

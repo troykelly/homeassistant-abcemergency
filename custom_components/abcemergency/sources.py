@@ -12,7 +12,11 @@ from __future__ import annotations
 import json
 from typing import cast
 
-from .const import Emergency, Feature
+from shapely import normalize
+from shapely.errors import GEOSException
+from shapely.geometry import MultiPolygon, Point, Polygon
+
+from .const import STATES, Emergency, Feature
 
 _TEXT_FIELDS = (
     "state",
@@ -34,23 +38,26 @@ _FIELD_GROUPS = (
 )
 
 
-# About 1 km: card and feature geometry of one incident differ by less.
-_SAME_PLACE_DEGREES = 0.01
+# About 200 m: two point labels of one incident without an area.
+_SAME_POINT_DEGREES = 0.002
+# About 1 m: rounding of one area written twice.
+_SAME_AREA_DEGREES = 0.00001
 
 
 class JoinedFeatures(list[Feature]):
     """One verified feature for each card, in card order.
 
-    ``states`` holds the states that may own each card; None means unknown.
+    ``states`` holds the states that the map data names for each card and
+    whether a verified entry names one, so that it may exclude the card.
     """
 
     def __init__(
         self,
         features: list[Feature] | None = None,
-        states: list[frozenset[str] | None] | None = None,
+        states: list[tuple[frozenset[str], bool]] | None = None,
     ) -> None:
         super().__init__(features or [])
-        self.states = states if states is not None else [None] * len(self)
+        self.states = states if states is not None else [(frozenset(), False)] * len(self)
 
 
 def _is_position(value: object) -> bool:
@@ -201,7 +208,8 @@ def _claim(card: Emergency) -> str:
 def _agency(value: object) -> str | None:
     if not isinstance(value, str):
         return None
-    return " ".join(value.split()).casefold() or None
+    name = " ".join(value.split()).casefold()
+    return name.removeprefix("australian government ") or None
 
 
 def _source(card: Emergency) -> str | None:
@@ -218,23 +226,19 @@ def _agencies_differ(card: Emergency, feature: Feature) -> bool:
     return source is not None and agency is not None and source != agency
 
 
-def _extent(record: object) -> tuple[list[float] | None, list[float] | None]:
-    """Return the centre point and the polygon bounding box of a record."""
-    geometry = record.get("geometry") if isinstance(record, dict) else None
-    point: list[float] | None = None
-    positions: list[list[float]] = []
+def _parts(record: object) -> tuple[list[list[float]], list[list[list[list[float]]]]]:
+    """Return the readable points and polygons of a record."""
+    points: list[list[float]] = []
+    polygons: list[list[list[list[float]]]] = []
 
     def walk(value: object) -> None:
-        nonlocal point
         if not isinstance(value, dict):
             return
         kind, coordinates = value.get("type"), value.get("coordinates")
         if kind == "Point" and _is_position(coordinates):
-            point = cast("list[float]", coordinates)
-        elif kind == "Polygon" and _is_polygon(coordinates):
-            positions.extend(
-                p for ring in cast("list[list[list[float]]]", coordinates) for p in ring
-            )
+            points.append(cast("list[float]", coordinates))
+        elif kind == "Polygon" and _is_polygon(coordinates) and coordinates:
+            polygons.append(cast("list[list[list[float]]]", coordinates))
         elif kind == "MultiPolygon" and isinstance(coordinates, list):
             for polygon in coordinates:
                 walk({"type": "Polygon", "coordinates": polygon})
@@ -242,44 +246,60 @@ def _extent(record: object) -> tuple[list[float] | None, list[float] | None]:
             for member in value["geometries"]:
                 walk(member)
 
-    walk(geometry)
-    if not positions:
-        return point, None
-    lons, lats = [p[0] for p in positions], [p[1] for p in positions]
-    return point, [min(lons), min(lats), max(lons), max(lats)]
+    walk(record.get("geometry") if isinstance(record, dict) else None)
+    return points, polygons
+
+
+def _area(polygons: list[list[list[list[float]]]]) -> MultiPolygon | None:
+    """Return the exact area of the polygons, holes included, or None."""
+    try:
+        return MultiPolygon(
+            [
+                Polygon([p[:2] for p in rings[0]], [[p[:2] for p in ring] for ring in rings[1:]])
+                for rings in polygons
+            ]
+        )
+    except (GEOSException, ValueError):
+        return None
 
 
 def _near(first: list[float], second: list[float]) -> bool:
     return all(
-        abs(a - b) <= _SAME_PLACE_DEGREES for a, b in zip(first[:2], second[:2], strict=True)
+        abs(a - b) <= _SAME_POINT_DEGREES for a, b in zip(first[:2], second[:2], strict=True)
     )
 
 
-def _within(point: list[float], box: list[float]) -> bool:
-    return all(
-        box[axis] - _SAME_PLACE_DEGREES <= point[axis] <= box[axis + 2] + _SAME_PLACE_DEGREES
-        for axis in (0, 1)
-    )
+def _covers(area: MultiPolygon, points: list[list[float]]) -> bool:
+    try:
+        return any(area.covers(Point(p[:2])) for p in points)
+    except GEOSException:
+        return False
 
 
 def _place(card: Emergency, feature: Feature) -> bool | None:
-    """Return whether two geometries describe one place; None without evidence."""
+    """Return whether two geometries describe one place; None without evidence.
+
+    Two areas must be the same area: equal bounds or nearby centres prove
+    nothing. A point belongs to an area only when the area covers it.
+    """
     shape, other = _shape(card), _shape(feature)
     if shape is None or other is None:
         return None
     if shape == other:
         return True
-    point, box = _extent(card)
-    other_point, other_box = _extent(feature)
-    if box and other_box:
-        return _near(box[:2], other_box[:2]) and _near(box[2:], other_box[2:])
-    if point and other_point:
-        return _near(point, other_point)
-    if point and other_box:
-        return _within(point, other_box)
-    if other_point and box:
-        return _within(other_point, box)
-    return None
+    points, polygons = _parts(card)
+    other_points, other_polygons = _parts(feature)
+    area = _area(polygons) if polygons else None
+    other_area = _area(other_polygons) if other_polygons else None
+    if area is not None and other_area is not None:
+        return bool(normalize(area).equals_exact(normalize(other_area), _SAME_AREA_DEGREES))
+    if any(_near(a, b) for a in points for b in other_points):
+        return True
+    if area is not None and other_points:
+        return _covers(area, other_points)
+    if other_area is not None and points:
+        return _covers(other_area, points)
+    return False if points and other_points else None
 
 
 def _compatible(card: Emergency, feature: Feature) -> bool:
@@ -310,7 +330,8 @@ def _holds_tier(values: dict[str, object]) -> bool:
 
 def _state(feature: Feature) -> str | None:
     state = cast("dict[str, object]", feature.get("properties") or {}).get("state")
-    return state.lower() if isinstance(state, str) and state else None
+    lowered = state.lower() if isinstance(state, str) else None
+    return lowered if lowered in STATES else None
 
 
 def join_features(
@@ -337,18 +358,20 @@ def join_features(
     }
     any_disputed = bool(contradicted)
     joined: list[Feature] = []
-    states: list[frozenset[str] | None] = []
+    states: list[tuple[frozenset[str], bool]] = []
     for card in emergencies:
         card_id = card.get("id")
         same_id = by_id.get(card_id or "", [])
         candidates = [f for f in same_id if _compatible(card, f)]
         if candidates and len(cards_by_id[card_id]) > 1:
             candidates = _candidates(card, cards_by_id[card_id], candidates)
-        # Only a state on this record's own feature may exclude it, and then
-        # any copy of the ID that names the monitored state keeps it.
-        own_state = any(_state(f) for f in candidates)
+        # Any entry of the ID that names the monitored state keeps the card,
+        # but only an entry verified as this record may exclude it.
         states.append(
-            frozenset(state for f in same_id if (state := _state(f))) if own_state else None
+            (
+                frozenset(state for f in same_id if (state := _state(f))),
+                any(_state(f) and _proves(card, f) for f in candidates),
+            )
         )
         merged: dict[str, object] = {}
         disputed = card_id in contradicted or any(

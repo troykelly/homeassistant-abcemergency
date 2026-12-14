@@ -61,6 +61,20 @@ Binary sensors are ideal for automation triggers because the state change from `
 
 ## Sensors
 
+### Person counts that are not proven
+
+A person entry reads `unknown`, not `0`, when nothing shows that there is no incident: the person is outside the supported states, or part of a feed is missing. This applies to the total, nearby, per-type and per-level count sensors. The `containing_count`, `inside_count` and `nearby_count` attributes, and `inside_polygon` on the count sensors, are `null` in the same cases. A count above `0` stays, and can be lower than the real number while data is missing. After lost GPS or a failed check, the count sensors are `unavailable`. Zone and state entries are not changed.
+
+In templates, `int(0)` and `float(0)` turn `unknown` and `unavailable` back into `0`. Test for a number first:
+
+```yaml
+condition:
+  - condition: template
+    value_template: >
+      {{ is_number(states('sensor.abc_emergency_dad_incidents_total'))
+         and states('sensor.abc_emergency_dad_incidents_total') | int == 0 }}
+```
+
 ### All Instance Types
 
 These sensors are created for State, Zone, and Person modes.

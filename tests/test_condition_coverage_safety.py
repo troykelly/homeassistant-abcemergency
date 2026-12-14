@@ -1,0 +1,329 @@
+"""Unknown coverage must never read as "not covered" (#154).
+
+Each case runs a real config entry, coordinator and ``automation:`` setup, and
+asserts on whether the action ran behind the condition and behind its negation.
+The feed is synthetic.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.abcemergency import condition as condition_module
+from custom_components.abcemergency import trigger as trigger_module
+from custom_components.abcemergency.const import (
+    CONF_INSTANCE_TYPE,
+    CONF_PERSON_ENTITY_ID,
+    CONF_PERSON_NAME,
+    CONF_STATE,
+    CONF_ZONE_NAME,
+    DOMAIN,
+    INSTANCE_TYPE_PERSON,
+    INSTANCE_TYPE_STATE,
+    INSTANCE_TYPE_ZONE,
+)
+from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
+
+if not (trigger_module.HAS_CLASS_TRIGGER_API and condition_module.HAS_CLASS_CONDITION_API):
+    pytest.skip(
+        "class-based trigger/condition API unavailable on this Core", allow_module_level=True
+    )
+
+SYDNEY = (-33.8688, 151.2093)
+BORDER = (-36.0737, 146.9135)  # Albury: the radius needs the NSW and VIC feeds.
+OVERSEAS = (51.5072, -0.1276)
+PERSON = "person.test_user"
+RUN = "test_run"
+RAN = "test_automation_ran"
+
+
+def _warning(point: tuple[float, float], hazard: str = "Bushfire") -> dict[str, Any]:
+    lat, lon = point
+    ring = [
+        [lon - 0.05, lat - 0.05],
+        [lon + 0.05, lat - 0.05],
+        [lon + 0.05, lat + 0.05],
+        [lon - 0.05, lat + 0.05],
+        [lon - 0.05, lat - 0.05],
+    ]
+    return {
+        "id": "one",
+        "headline": "Headline one",
+        "to": "/emergency/warning/one",
+        "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate", "style": "moderate"},
+        "emergencyTimestampPrepared": {
+            "date": "2026-12-08T01:00:00+00:00",
+            "formattedTime": "12:00:00 pm AEDT",
+            "prefix": "Effective from",
+            "updatedTime": "2026-12-08T01:00:00+00:00",
+        },
+        "eventLabelPrepared": {"icon": "fire", "labelText": hazard},
+        "cardBody": {"type": hazard, "size": None, "status": "Going", "source": "NSW RFS"},
+        "geometry": {"type": "Polygon", "coordinates": [ring]},
+    }
+
+
+class Feed:
+    """The synthetic feed: warnings and failed states, changed between polls."""
+
+    def __init__(self) -> None:
+        self.warnings: list[dict[str, Any]] = []
+        self.failed: set[str] = set()
+
+    async def fetch(self, state: str) -> dict[str, Any]:
+        if state in self.failed:
+            raise ABCEmergencyConnectionError("down")
+        return {"emergencies": self.warnings if state == "nsw" else [], "features": []}
+
+
+@pytest.fixture
+def feed() -> Iterator[Feed]:
+    source = Feed()
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client:
+        client.return_value.async_get_emergencies_by_state = AsyncMock(side_effect=source.fetch)
+        yield source
+
+
+async def _add_entry(hass: HomeAssistant, data: dict[str, Any]) -> MockConfigEntry:
+    entry = MockConfigEntry(domain=DOMAIN, entry_id="watched", data=data, version=3)
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def _add_zone(hass: HomeAssistant, point: tuple[float, float]) -> MockConfigEntry:
+    return await _add_entry(
+        hass,
+        {
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE,
+            CONF_ZONE_NAME: "Test Zone",
+            CONF_LATITUDE: point[0],
+            CONF_LONGITUDE: point[1],
+        },
+    )
+
+
+async def _passes(hass: HomeAssistant, hazard: str | None = None) -> tuple[bool, bool]:
+    """Run one automation behind the condition and one behind its negation."""
+    options: dict[str, Any] = {"config_entry_id": "watched"}
+    if hazard is not None:
+        options["event_type"] = hazard
+    covered = {"condition": "abcemergency.currently_covered", "options": options}
+    conditions = {"covered": covered, "negated": {"condition": "not", "conditions": [covered]}}
+    ran: list[str] = []
+
+    @callback
+    def _record(event: Event) -> None:
+        ran.append(event.data["name"])
+
+    hass.bus.async_listen(RAN, _record)
+    assert await async_setup_component(
+        hass,
+        "automation",
+        {
+            "automation": [
+                {
+                    "id": name,
+                    "alias": name,
+                    "triggers": [{"trigger": "event", "event_type": RUN}],
+                    "conditions": [item],
+                    "actions": [{"event": RAN, "event_data": {"name": name}}],
+                }
+                for name, item in conditions.items()
+            ]
+        },
+    )
+    await hass.async_block_till_done()
+    for name in conditions:
+        state = hass.states.get(f"automation.{name}")
+        assert state is not None and state.state == "on"
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    return "covered" in ran, "negated" in ran
+
+
+async def _poll(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    await hass.data[DOMAIN][entry.entry_id].async_refresh()
+    await hass.async_block_till_done()
+
+
+async def test_complete_feed_without_warning_is_not_covered(
+    hass: HomeAssistant, feed: Feed
+) -> None:
+    await _add_zone(hass, BORDER)
+
+    assert await _passes(hass) == (False, True)
+
+
+async def test_partial_feed_without_warning_is_unknown(hass: HomeAssistant, feed: Feed) -> None:
+    feed.failed = {"vic"}
+    await _add_zone(hass, BORDER)
+
+    assert await _passes(hass) == (False, False)
+
+
+async def test_partial_feed_with_covering_warning_is_covered(
+    hass: HomeAssistant, feed: Feed
+) -> None:
+    feed.warnings = [_warning(BORDER)]
+    feed.failed = {"vic"}
+    await _add_zone(hass, BORDER)
+
+    assert await _passes(hass) == (True, False)
+
+
+async def test_partial_feed_with_only_another_hazard_is_unknown(
+    hass: HomeAssistant, feed: Feed
+) -> None:
+    feed.warnings = [_warning(BORDER)]
+    feed.failed = {"vic"}
+    await _add_zone(hass, BORDER)
+
+    assert await _passes(hass, "Flood") == (False, False)
+
+
+async def test_recovered_feed_can_report_not_covered(hass: HomeAssistant, feed: Feed) -> None:
+    feed.failed = {"vic"}
+    entry = await _add_zone(hass, BORDER)
+    feed.failed = set()
+    await _poll(hass, entry)
+
+    assert await _passes(hass) == (False, True)
+
+
+async def test_person_outside_supported_area_is_unknown(hass: HomeAssistant, feed: Feed) -> None:
+    hass.states.async_set(PERSON, "away", {"latitude": OVERSEAS[0], "longitude": OVERSEAS[1]})
+    await _add_entry(
+        hass,
+        {
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+            CONF_PERSON_ENTITY_ID: PERSON,
+            CONF_PERSON_NAME: "Test User",
+        },
+    )
+
+    assert await _passes(hass) == (False, False)
+
+
+async def test_person_gps_lost_after_the_snapshot_is_unknown(
+    hass: HomeAssistant, feed: Feed
+) -> None:
+    """The person loses GPS before the next poll: the old "not covered" is stale."""
+    hass.states.async_set(PERSON, "home", {"latitude": SYDNEY[0], "longitude": SYDNEY[1]})
+    await _add_entry(
+        hass,
+        {
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+            CONF_PERSON_ENTITY_ID: PERSON,
+            CONF_PERSON_NAME: "Test User",
+        },
+    )
+    hass.states.async_set(PERSON, "unknown", {})
+
+    assert await _passes(hass) == (False, False)
+
+
+async def test_removed_person_entity_is_unknown(hass: HomeAssistant, feed: Feed) -> None:
+    hass.states.async_set(PERSON, "home", {"latitude": SYDNEY[0], "longitude": SYDNEY[1]})
+    await _add_entry(
+        hass,
+        {
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+            CONF_PERSON_ENTITY_ID: PERSON,
+            CONF_PERSON_NAME: "Test User",
+        },
+    )
+    hass.states.async_remove(PERSON)
+
+    assert await _passes(hass) == (False, False)
+
+
+@pytest.mark.parametrize(
+    ("warnings", "moved_to", "expected"),
+    [
+        # Moved since a clear snapshot: nothing is known about the new position.
+        ([], BORDER, (False, False)),
+        # Moved since a covering snapshot: keep the warning until the next poll.
+        ([_warning(SYDNEY)], BORDER, (True, False)),
+        # GPS jitter under 100 m is the same location.
+        ([], (SYDNEY[0] + 0.0005, SYDNEY[1]), (False, True)),
+    ],
+)
+async def test_person_moved_after_the_snapshot(
+    hass: HomeAssistant,
+    feed: Feed,
+    warnings: list[dict[str, Any]],
+    moved_to: tuple[float, float],
+    expected: tuple[bool, bool],
+) -> None:
+    feed.warnings = warnings
+    hass.states.async_set(PERSON, "home", {"latitude": SYDNEY[0], "longitude": SYDNEY[1]})
+    await _add_entry(
+        hass,
+        {
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+            CONF_PERSON_ENTITY_ID: PERSON,
+            CONF_PERSON_NAME: "Test User",
+        },
+    )
+    hass.states.async_set(PERSON, "away", {"latitude": moved_to[0], "longitude": moved_to[1]})
+
+    assert await _passes(hass) == expected
+
+
+async def test_state_entry_has_no_monitored_location(hass: HomeAssistant, feed: Feed) -> None:
+    feed.warnings = [_warning(SYDNEY)]
+    await _add_entry(hass, {CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "nsw"})
+
+    assert await _passes(hass) == (False, False)
+
+
+async def test_empty_hazard_means_any_hazard(hass: HomeAssistant, feed: Feed) -> None:
+    feed.warnings = [_warning(SYDNEY)]
+    await _add_zone(hass, SYDNEY)
+
+    assert await _passes(hass, "") == (True, False)
+
+
+async def test_trigger_with_empty_hazard_runs_for_any_hazard(
+    hass: HomeAssistant, feed: Feed
+) -> None:
+    entry = await _add_zone(hass, SYDNEY)
+    ran: list[Event] = []
+
+    @callback
+    def _record(event: Event) -> None:
+        ran.append(event)
+
+    hass.bus.async_listen(RAN, _record)
+    assert await async_setup_component(
+        hass,
+        "automation",
+        {
+            "automation": {
+                "alias": "entered",
+                "triggers": [
+                    {
+                        "trigger": "abcemergency.warning_entered",
+                        "options": {"config_entry_id": "watched", "event_type": ""},
+                    }
+                ],
+                "actions": [{"event": RAN}],
+            }
+        },
+    )
+    await hass.async_block_till_done()
+
+    feed.warnings = [_warning(SYDNEY)]
+    await _poll(hass, entry)
+
+    assert len(ran) == 1

@@ -206,6 +206,7 @@ def _snapshot(
     data = MagicMock(spec=CoordinatorData)
     data.containing_incidents = containing
     data.location_available = location_available
+    data.feed_incomplete = False
     return data  # type: ignore[return-value]
 
 

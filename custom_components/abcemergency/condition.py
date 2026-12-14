@@ -9,13 +9,16 @@ blueprints remain the fallback. Newer Core keeps the class-based path.
 
 from __future__ import annotations
 
+from typing import Literal
+
 import voluptuous as vol
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN
-from .coordinator import ABCEmergencyCoordinator
+from .const import CONF_PERSON_ENTITY_ID, DOMAIN, INSTANCE_TYPE_PERSON, INSTANCE_TYPE_STATE
+from .coordinator import SAME_LOCATION_KM, ABCEmergencyCoordinator
+from .helpers import calculate_distance
 
 CONF_CONFIG_ENTRY_ID = "config_entry_id"
 CONF_EVENT_TYPE = "event_type"
@@ -58,7 +61,7 @@ if HAS_CLASS_CONDITION_API:
             options = config.options or {}
             self._entry_id: str = str(options[CONF_CONFIG_ENTRY_ID])
             event_type = options.get(CONF_EVENT_TYPE)
-            self._event_type: str | None = str(event_type) if event_type is not None else None
+            self._event_type: str | None = str(event_type) if event_type else None
 
         def _async_check(self, **kwargs: Unpack[ConditionCheckParams]) -> bool:
             """Read the latest snapshot only; Core 2026.10 calls this on the condition itself."""
@@ -70,12 +73,47 @@ if HAS_CLASS_CONDITION_API:
                 raise ConditionErrorMessage(
                     "currently_covered", "latest feed update failed; coverage unknown"
                 )
-            if not data.location_available:
+            person = self._person_position(coordinator)
+            if (
+                not data.location_available
+                or data.instance_type == INSTANCE_TYPE_STATE
+                or person == "lost"
+            ):
                 raise ConditionErrorMessage("currently_covered", "location unavailable")
-            return any(
+            covered = any(
                 self._event_type is None or incident.event_type == self._event_type
                 for incident in data.containing_incidents
             )
+            # A partial feed or an old position can prove coverage, never its absence.
+            if not covered and (data.feed_incomplete or person == "moved"):
+                raise ConditionErrorMessage("currently_covered", "coverage unknown")
+            return covered
+
+        def _person_position(
+            self, coordinator: ABCEmergencyCoordinator
+        ) -> Literal["current", "moved", "lost"]:
+            """Compare the monitored person's position now with the snapshot."""
+            data = coordinator.data
+            if data.instance_type != INSTANCE_TYPE_PERSON:
+                return "current"
+            entry = self._hass.config_entries.async_get_entry(self._entry_id)
+            person_id = entry.data.get(CONF_PERSON_ENTITY_ID) if entry is not None else None
+            state = self._hass.states.get(person_id) if person_id else None
+            if state is None:
+                return "lost"
+            latitude = state.attributes.get("latitude")
+            longitude = state.attributes.get("longitude")
+            if (
+                latitude is None
+                or longitude is None
+                or data.current_latitude is None
+                or data.current_longitude is None
+            ):
+                return "lost"
+            distance_km = calculate_distance(
+                data.current_latitude, data.current_longitude, latitude, longitude
+            )
+            return "moved" if distance_km > SAME_LOCATION_KM else "current"
 
         async def async_get_checker(self) -> ConditionChecker:
             """Return the checker for Core before 2026.10, which has no native checker."""

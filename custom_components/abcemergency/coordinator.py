@@ -101,6 +101,8 @@ _LOGGER = logging.getLogger(__name__)
 
 # Bound the aggregate load when multiple entries refresh at the same time.
 _STATE_FETCH_TIMEOUT = 45
+# A person position this close to the snapshot position is the same location (GPS jitter).
+SAME_LOCATION_KM = 0.1
 _STATE_FETCH_LIMIT = asyncio.Semaphore(4)
 _STATE_FETCH_LIMIT_LOOP: asyncio.AbstractEventLoop | None = None
 
@@ -916,7 +918,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 current.current_latitude,
                 current.current_longitude,
             )
-            <= 0.1
+            <= SAME_LOCATION_KM
         )
 
     @staticmethod

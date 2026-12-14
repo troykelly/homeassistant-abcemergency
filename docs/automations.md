@@ -1294,9 +1294,9 @@ The visual automation editor offers these choices for one ABC Emergency entry:
 
 - **Warning area started covering this location** (`warning_entered`): an incident polygon starts covering the monitored location.
 - **Warning escalated while covering this location** (`warning_escalated`): a covering warning moves to a higher alert level.
-- **Currently covered by a warning** (`currently_covered`): true while the latest snapshot shows a covering warning. It never fetches the feed. It raises an explicit error when the data is unavailable.
+- **Currently covered by a warning** (`currently_covered`): true while the latest snapshot shows a covering warning. It never fetches the feed. It raises an explicit error when coverage is unknown: the last update failed, the feed is partial and shows no matching covering warning, the location is unknown or outside the supported area, a person has moved more than 100 m since a snapshot that shows no covering warning, the entry monitors a whole state, or the entry is not loaded. A `not` condition does not pass on that error.
 
-Each option takes a config entry and an optional hazard (`event_type`).
+Each option takes a config entry and an optional hazard (`event_type`). An empty hazard means any hazard.
 
 Decision: the minimum Home Assistant Core is the repository floor 2024.12.0 (set by #133), because the floor is already the supported minimum. Where that Core lacks the class-based trigger and condition API, the module does not import, nothing is registered, and the blueprints remain the fallback.
 

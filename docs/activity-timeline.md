@@ -41,10 +41,31 @@ To store none of it, list the `abc_emergency_*` event types under
 [`recorder: exclude: event_types`](https://www.home-assistant.io/integrations/recorder/#exclude).
 That also removes the Activity rows, for all entries.
 
-Events that an earlier version stored keep the exact values until the normal retention period
-removes them. To remove them sooner, run `recorder.purge` with `keep_days: 0`. This deletes all
-recorder states and events, not only this integration's. It keeps
-[long-term statistics](#long-term-statistics-stay-until-you-delete-them).
+### Events stored by v0.4.50 and earlier
+
+Those versions stored positions in person events. When a person entry starts, this version looks for
+that entry's stored events and sets only those fields to none. It does the same when you remove the
+entry. Each event stays, with its time and other fields. Zone events, other integrations' events and
+state history are not changed. One exception: Recorder stores identical data once, so a copy of a
+person event under another event type changes with it. The warning's ID, headline, type and time remain.
+
+The Recorder does this in the background, after Home Assistant has started. The log says how many
+stored records changed.
+
+Limits:
+
+- This is not secure erasure. Old values can remain in unused space in database files and backups,
+  including the SQLite `-wal` file, and in any copy that you exported.
+- It does not reach events of a person entry that was removed before this version, or of a disabled
+  entry until you enable or remove it.
+- It keeps the order of stored events. Those versions fired the events of one check nearest first,
+  so the order can still show which warning was nearer.
+- It does not reach copies that your automations made, for example a notification or a log entry.
+- Without the Recorder integration it does nothing. It was tested with SQLite only.
+
+To remove the events that it cannot reach, wait for the normal retention period, or run
+`recorder.purge` with `keep_days: 0`. That action deletes all recorder states and events, not only
+this integration's. It keeps [long-term statistics](#long-term-statistics-stay-until-you-delete-them).
 
 **This privacy rule covers events only. State history still records location-related values.** The person
 entity records exact coordinates. A person entry's own entities also record location-derived native

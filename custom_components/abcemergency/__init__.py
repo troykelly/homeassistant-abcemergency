@@ -46,6 +46,7 @@ from .const import (
     INSTANCE_TYPE_ZONE,
 )
 from .coordinator import ABCEmergencyCoordinator
+from .event_history import async_minimise_person_events
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -108,6 +109,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # "unavailable" at startup and later add an Activity row for it
     if instance_type in (INSTANCE_TYPE_ZONE, INSTANCE_TYPE_PERSON):
         async_setup_warning_activity_anchor(hass, entry)
+
+    if instance_type == INSTANCE_TYPE_PERSON:
+        async_minimise_person_events(hass, entry.entry_id)
 
     # Create coordinator based on instance type
     if instance_type == INSTANCE_TYPE_STATE:
@@ -183,10 +187,15 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Clear the entry's incident history when the entry is permanently removed.
 
+    Positions in a person entry's stored events are removed too; this is the
+    only chance for an entry that did not start since the upgrade.
+
     Args:
         hass: Home Assistant instance.
         entry: Config entry being removed.
     """
+    if entry.data.get(CONF_INSTANCE_TYPE) == INSTANCE_TYPE_PERSON:
+        async_minimise_person_events(hass, entry.entry_id)
     await ABCEmergencyCoordinator.async_remove_entry_storage(hass, entry.entry_id)
 
 

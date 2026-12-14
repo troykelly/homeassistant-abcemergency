@@ -1,6 +1,7 @@
 {
   "domain": "abcemergency",
   "name": "ABC Emergency",
+  "after_dependencies": ["recorder"],
   "codeowners": ["@troykelly"],
   "config_flow": true,
   "dependencies": [],

@@ -14,6 +14,16 @@ Home Assistant does not exclude any of these attributes itself.
 
 Everything else is still recorded: entity states, warning transitions, warning levels, `status`, `has_polygon`, `geometry_type`, counts, `entity_ids` and `containing_entity_ids`.
 
+## Person-location privacy limitation
+
+Person-mode live entities include values derived from the tracked person's current location. Recorder stores native entity states even when an entity excludes attributes. In particular, `sensor.*_nearest_incident` stores its numeric distance as its state, and each person-mode `geo_location.*` marker stores its distance as its state. A marker's `latitude` and `longitude` identify the public incident, not the tracked person. Other position-derived attributes can include `direction`, `nearest_distance_km` and `nearest_direction`; these are not covered by the attribute exclusions above.
+
+This means Recorder history from person-mode entities can reveal or help infer the person's past position. The integration does not suppress these states: doing so would remove live numeric values used by dashboards and automations. Distances are exact data values; display precision does not round the stored sensor state.
+
+To keep these values out of future Recorder history, add the person entry's ABC Emergency entity IDs to Home Assistant Recorder's `exclude.entities` configuration. Excluding an entity affects history for that entity only; its live state, attributes, dashboards and automations remain available. This excludes the entity's entire history, including useful alert states. To limit only history for the person entry, exclude its sensors, binary sensors and geo-location markers; do not exclude the underlying `person.*` entity unless desired. Confirm IDs in Settings under Devices & services, then ABC Emergency.
+
+Recorder exclusions do not erase rows already stored. Use Home Assistant's Recorder `purge_entities` service for the selected entity IDs to remove their past state history, and retain a backup before purging. Attribute exclusions in this integration do not erase old attributes from existing rows.
+
 ## What you lose
 
 History, the logbook and history queries no longer show the excluded attributes for new rows. For example, you cannot look up a past polygon, a past incident list or past instruction text. Do not use history as a source for these values.

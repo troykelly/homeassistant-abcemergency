@@ -153,6 +153,21 @@ def _assert_live_payloads(hass: HomeAssistant) -> None:
     assert len(total.attributes["incidents"]) == 2
 
 
+def _stored_state_values(hass: HomeAssistant, entity_ids: list[str]) -> dict[str, list[str]]:
+    """Read state values from Recorder's persisted state table."""
+    with get_instance(hass).get_session() as session:
+        rows = session.execute(
+            select(States.state, StatesMeta.entity_id)
+            .select_from(States)
+            .join(StatesMeta, States.metadata_id == StatesMeta.metadata_id)
+            .where(StatesMeta.entity_id.in_(entity_ids))
+        ).all()
+    values = {entity_id: [] for entity_id in entity_ids}
+    for value, entity_id in rows:
+        values[entity_id].append(value)
+    return values
+
+
 async def _history(
     hass: HomeAssistant, start: datetime, entity_ids: list[str]
 ) -> dict[str, list[State]]:
@@ -171,6 +186,84 @@ async def _history(
         entity_id: [state for state in states if isinstance(state, State)]
         for entity_id, states in result.items()
     }
+
+
+async def test_person_mode_recorder_exposes_location_derived_states(
+    async_test_recorder: RecorderContext,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_config_entry_data_person: dict[str, object],
+) -> None:
+    """Record synthetic two-position samples and characterize retained exposure."""
+    from custom_components.abcemergency.const import CONF_PERSON_ENTITY_ID
+
+    freezer.move_to("2026-01-10 00:00:00+00:00")
+    start = datetime.now(UTC)
+    sample_times = (start, start + timedelta(minutes=5))
+    monkeypatch.setattr(
+        "custom_components.abcemergency.coordinator.get_states_for_radius",
+        lambda latitude, longitude, radius: ["nsw", "qld", "vic", "sa", "wa", "tas", "nt", "act"],
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            **mock_config_entry_data_person,
+            CONF_PERSON_ENTITY_ID: "person.synthetic",
+            CONF_ENTITY_SOURCE: "ABC Emergency (Synthetic Person)",
+        },
+        title="Synthetic person",
+        unique_id="recorder-277",
+        entry_id="recorder_277",
+        version=3,
+    )
+    person_state_id = "sensor.abc_emergency_john_nearest_incident"
+    marker_id = "geo_location.abc_emergency_synthetic_person_synthetic_small"
+
+    async with async_test_recorder(hass):
+        with patch("custom_components.abcemergency.ABCEmergencyClient") as client_cls:
+            fetch = AsyncMock(return_value=_feed(start.isoformat(), "extreme"))
+            client_cls.return_value.async_get_emergencies_by_state = fetch
+            for latitude, longitude, sample_time in (
+                (-33.8688, 151.2093, sample_times[0]),
+                (-32.9000, 151.5000, sample_times[1]),
+            ):
+                freezer.move_to(sample_time)
+                hass.states.async_set(
+                    "person.synthetic",
+                    "home",
+                    {"latitude": latitude, "longitude": longitude},
+                )
+                freezer_time = sample_time.isoformat()
+                fetch.return_value = _feed(freezer_time, "extreme")
+                if entry.entry_id not in hass.config_entries.async_entry_ids():
+                    entry.add_to_hass(hass)
+                    assert await hass.config_entries.async_setup(entry.entry_id)
+                else:
+                    await hass.data[DOMAIN][entry.entry_id].async_refresh()
+                await _commit(hass)
+            recorded = await get_instance(hass).async_add_executor_job(
+                _stored_state_values, hass, [person_state_id, marker_id]
+            )
+            live_values = {
+                person_state_id: hass.states.get(person_state_id).state,
+                marker_id: hass.states.get(marker_id).state,
+            }
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            await _commit(hass)
+
+    # This documents the unavoidable exposure: live values are unchanged, and
+    # Recorder retains the location-dependent native state values in history.
+    numeric_sensor_states = {
+        value for value in recorded[person_state_id] if value not in {"unknown", "unavailable"}
+    }
+    numeric_marker_states = {
+        value for value in recorded[marker_id] if value not in {"unknown", "unavailable"}
+    }
+    assert len(numeric_sensor_states) >= 2
+    assert len(numeric_marker_states) >= 1
+    assert float(recorded[person_state_id][0]) != float(live_values[person_state_id])
+    assert live_values[person_state_id] == "111.055282859826"
 
 
 @pytest.mark.parametrize("exclusions", [False, True], ids=["before", "after"])

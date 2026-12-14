@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Literal
 
 import voluptuous as vol
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
@@ -67,10 +68,10 @@ if HAS_CLASS_CONDITION_API:
         def _async_check(self, **kwargs: Unpack[ConditionCheckParams]) -> bool:
             """Read the latest snapshot only; Core 2026.10 calls this on the condition itself."""
             coordinator = self._coordinator()
-            data, succeeded, bound = coordinator.latest_snapshot()
+            data = coordinator.data
             if data is None:
                 raise ConditionErrorMessage("currently_covered", "no data snapshot available")
-            if not succeeded:
+            if not coordinator.last_update_success:
                 raise ConditionErrorMessage(
                     "currently_covered", "latest feed update failed; coverage unknown"
                 )
@@ -79,13 +80,10 @@ if HAS_CLASS_CONDITION_API:
                 self._event_type is None or incident.event_type == self._event_type
                 for incident in data.containing_incidents
             )
-            # The event that started this run already reported that coverage, so
-            # losing the position afterwards must not drop its alert.
-            if (
-                not data.location_available
-                or data.instance_type == INSTANCE_TYPE_STATE
-                or (person == "lost" and not (bound and covered))
-            ):
+            if not data.location_available or data.instance_type == INSTANCE_TYPE_STATE:
+                raise ConditionErrorMessage("currently_covered", "location unavailable")
+            # A reported warning stays reported; only its absence needs a position.
+            if not covered and person == "lost":
                 raise ConditionErrorMessage("currently_covered", "location unavailable")
             # A partial feed or an old position can prove coverage, never its absence.
             if not covered and (data.feed_incomplete or person == "moved"):
@@ -99,7 +97,7 @@ if HAS_CLASS_CONDITION_API:
             entry = self._hass.config_entries.async_get_entry(self._entry_id)
             person_id = entry.data.get(CONF_PERSON_ENTITY_ID) if entry is not None else None
             state = self._hass.states.get(person_id) if person_id else None
-            if state is None:
+            if state is None or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
                 return "lost"
             latitude = state.attributes.get("latitude")
             longitude = state.attributes.get("longitude")

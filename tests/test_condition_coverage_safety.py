@@ -580,6 +580,10 @@ def _count_containment_events(hass: HomeAssistant) -> list[str]:
     return seen
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="#282: source revision order is not trustworthy yet; a guard here hid later warnings",
+)
 @pytest.mark.parametrize("person", [False, True])
 async def test_older_revision_cannot_clear_a_newer_warning(
     hass: HomeAssistant, feed: Feed, person: bool
@@ -597,6 +601,10 @@ async def test_older_revision_cannot_clear_a_newer_warning(
     assert (stale, events) == ((True, False), [])
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="#282: source revision order is not trustworthy yet; a guard here hid later warnings",
+)
 async def test_older_revision_cannot_cover_again_after_a_contraction(
     hass: HomeAssistant, feed: Feed
 ) -> None:
@@ -649,3 +657,89 @@ async def test_warning_gone_from_a_complete_feed_is_forgotten(
     await _poll(hass, entry)
 
     assert await _passes(hass) == (True, False)
+
+
+@pytest.mark.parametrize("position_state", ["unknown", "unavailable"])
+async def test_person_state_without_a_position_is_unknown_despite_coordinates(
+    hass: HomeAssistant, feed: Feed, position_state: str
+) -> None:
+    await _add_person(hass)
+    hass.states.async_set(PERSON, position_state, {"latitude": SYDNEY[0], "longitude": SYDNEY[1]})
+
+    assert await _passes(hass) == (False, False)
+
+
+async def test_reported_coverage_survives_a_lost_position(hass: HomeAssistant, feed: Feed) -> None:
+    """A known warning is never turned into "unknown" or "not covered"."""
+    feed.warnings = [_warning(SYDNEY)]
+    await _add_person(hass)
+    hass.states.async_set(PERSON, "unknown", {})
+
+    assert await _passes(hass) == (True, False)
+
+
+@pytest.mark.parametrize(
+    ("event", "before", "after"),
+    [
+        ("abc_emergency_new_incident", [], [_warning(SYDNEY)]),
+        ("abc_emergency_entered_polygon", [], [_warning(SYDNEY)]),
+        ("abc_emergency_exited_polygon", [_warning(SYDNEY)], []),
+    ],
+)
+async def test_no_event_describes_unpublished_data(
+    hass: HomeAssistant, feed: Feed, event: str, before: list[Card], after: list[Card]
+) -> None:
+    """Every reader of an event, relayed or not, sees the data behind it."""
+    feed.warnings = before
+    entry = await _add_zone(hass, SYDNEY)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    seen: list[tuple[int, bool]] = []
+
+    @callback
+    def _record(_: Event) -> None:
+        seen.append((len(coordinator.data.containing_incidents), coordinator.last_update_success))
+
+    hass.bus.async_listen(event, _record)
+    feed.warnings = after
+    await _poll(hass, entry)
+
+    assert seen == [(len(after), True)]
+
+
+async def test_cancel_after_a_new_incident_event_keeps_the_entry_alert(
+    hass: HomeAssistant, feed: Feed
+) -> None:
+    entry = await _add_zone(hass, SYDNEY)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    events = _count_containment_events(hass)
+    announced: list[Event] = []
+
+    @callback
+    def _record(event: Event) -> None:
+        announced.append(event)
+
+    hass.bus.async_listen("abc_emergency_new_incident", _record)
+    waiting = asyncio.Event()
+
+    async def _stuck_save() -> None:
+        waiting.set()
+        await asyncio.Event().wait()
+
+    feed.warnings = [_warning(SYDNEY)]
+    with patch.object(coordinator, "_save_seen_incidents", _stuck_save):
+        refresh = hass.async_create_task(coordinator.async_refresh())
+        await waiting.wait()
+        refresh.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await refresh
+    interrupted = await _passes_while_busy(hass)
+    await _poll(hass, entry)
+
+    assert (interrupted, events, len(announced)) == ((False, False), ["entered_polygon"], 1)
+
+
+async def test_person_without_coordinates_is_unknown(hass: HomeAssistant, feed: Feed) -> None:
+    await _add_person(hass)
+    hass.states.async_set(PERSON, "home", {})
+
+    assert await _passes(hass) == (False, False)

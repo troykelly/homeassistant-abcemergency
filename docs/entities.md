@@ -342,6 +342,16 @@ The legacy attributes above always describe the **nearest** incident of any seve
 | `distance_km` | float or null | Distance to that incident's reported location |
 | `event_type` | string | Incident type |
 | `hazard_severity` | string | Raw source hazard severity, independent of the tier |
+| `warning_url` | string or null | Validated ABC link for that incident |
+| `new_warning` | bool | `true` for one update only: a tiered warning selected for the first time, at a new level, or whose area now covers the location (see below) |
+
+`new_warning` lets an automation send once for each warning, also when a second warning replaces the first at the same level. Trigger on the `notification_incident` attribute and require `new_warning`. Its limits:
+
+- A warning is identified by its source ID only. The same event under a new ID counts as new. A different event that reuses a present ID does not.
+- A warning that is present but was never the selected one counts as new when it becomes the selected one.
+- A warning that leaves a complete feed, changes level, or stops covering the location counts as new if that state returns. A person near a boundary can receive more than one message.
+- A failed or partial refresh removes nothing from this memory, and a lower level seen only in a partial refresh is not marked.
+- A restart or reload forgets the memory, so present warnings are marked again.
 
 **Example attributes:**
 ```yaml
@@ -357,6 +367,8 @@ notification_incident:
   distance_km: 12.4
   event_type: "Bushfire"
   hazard_severity: "extreme"
+  warning_url: "https://www.abc.net.au/emergency/warning/AUREMER-72f8a1"
+  new_warning: false
 ```
 
 ---

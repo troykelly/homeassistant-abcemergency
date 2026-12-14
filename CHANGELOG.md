@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Tiered Notifications sends for a second warning at the same level** - When another warning replaces the selected one, for example a second Emergency Warning, the blueprint now sends again. It also sends when the selected warning's area starts to cover the location. A repeat refresh or recovery from a failed refresh sends nothing, and no all-clear is sent. `notification_incident` gains `new_warning`. Re-import the blueprint to get the change (#286)
 - **A second setup for the same person or zone now explains itself** - On Home Assistant versions that showed the raw text `already_in_progress`, the dialog now says that the first setup is still active and what you can and cannot do about it. Newer versions show Home Assistant's own message (#273)
 - **Recorder exclusion guidance keeps the Activity timeline** - Excluding the `warning_activity` entity drops the entry's Activity rows. The new examples exclude a person's history and keep that entity. Exclusions and purges do not delete long-term statistics that already exist, such as a person entry's nearest-incident distance; the guide explains how to delete them. See [Keep a person's history out of the Recorder](docs/activity-timeline.md#keep-a-persons-history-out-of-the-recorder) (#151)
 

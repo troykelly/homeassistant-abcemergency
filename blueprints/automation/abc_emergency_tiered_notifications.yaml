@@ -59,27 +59,36 @@ max: 10
 trigger_variables:
   nearest_sensor: !input nearest_incident_sensor
 
-# Each trigger fires once when the selected record reaches that official tier,
-# including an escalation while a lower tier is already active.
+# The integration marks the selected record new_warning once: for a warning it
+# has not selected before (also a second one at the same tier), for a level
+# change, and when the warning area starts to cover the location (issue #286).
+# A repeat refresh, or recovery from a failed one, is not marked.
 trigger:
+  - platform: state
+    entity_id: !input nearest_incident_sensor
+    attribute: notification_incident
+    id: selected_warning
+  # Fallback for an integration version that does not publish new_warning.
   - platform: template
     value_template: >-
-      {{ (state_attr(nearest_sensor, 'notification_incident') or {}).get('official_warning_tier')
-         == 'Emergency Warning' }}
+      {% set i = state_attr(nearest_sensor, 'notification_incident') or {} %}
+      {{ 'new_warning' not in i and i.get('official_warning_tier') == 'Emergency Warning' }}
     id: emergency_warning
   - platform: template
     value_template: >-
-      {{ (state_attr(nearest_sensor, 'notification_incident') or {}).get('official_warning_tier')
-         == 'Watch and Act' }}
+      {% set i = state_attr(nearest_sensor, 'notification_incident') or {} %}
+      {{ 'new_warning' not in i and i.get('official_warning_tier') == 'Watch and Act' }}
     id: watch_and_act
   - platform: template
     value_template: >-
-      {{ (state_attr(nearest_sensor, 'notification_incident') or {}).get('official_warning_tier')
-         == 'Advice' }}
+      {% set i = state_attr(nearest_sensor, 'notification_incident') or {} %}
+      {{ 'new_warning' not in i and i.get('official_warning_tier') == 'Advice' }}
     id: advice
 
 variables:
-  incident: "{{ state_attr(nearest_sensor, 'notification_incident') or {} }}"
+  # The record that caused this run, so a queued run cannot read a later one.
+  incident: >-
+    {{ (trigger.to_state.attributes.get('notification_incident') if trigger.to_state else none) or {} }}
   tier: "{{ incident.get('official_warning_tier') or '' }}"
   # Rendered only from the selected record: no tier is inferred here.
   summary: >-
@@ -96,14 +105,15 @@ variables:
     {{ [{'action': 'URI', 'title': 'Open ABC warning', 'uri': warning_url}] if warning_url else [] }}
 
 condition:
-  # The record must still carry the tier that triggered this run.
-  - "{{ tier | replace(' ', '_') | lower == trigger.id }}"
+  - >-
+    {{ tier != '' and (incident.get('new_warning') == true
+       if trigger.id == 'selected_warning'
+       else tier | replace(' ', '_') | lower == trigger.id) }}
 
 action:
   - choose:
       - conditions:
-          - condition: trigger
-            id: emergency_warning
+          - "{{ tier == 'Emergency Warning' }}"
         sequence:
           - device_id: !input notify_device
             domain: mobile_app
@@ -116,8 +126,7 @@ action:
               ttl: 0
               channel: alarm_stream
       - conditions:
-          - condition: trigger
-            id: watch_and_act
+          - "{{ tier == 'Watch and Act' }}"
         sequence:
           - device_id: !input notify_device
             domain: mobile_app
@@ -130,8 +139,7 @@ action:
               ttl: 0
               channel: alerts
       - conditions:
-          - condition: trigger
-            id: advice
+          - "{{ tier == 'Advice' }}"
         sequence:
           - device_id: !input notify_device
             domain: mobile_app

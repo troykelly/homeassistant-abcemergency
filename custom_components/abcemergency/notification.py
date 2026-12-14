@@ -6,7 +6,9 @@ reads one coherent record instead of re-deriving tiers from separate sensors.
 
 from __future__ import annotations
 
-from .models import EmergencyIncident, NotificationIncident
+from dataclasses import replace
+
+from .models import CoordinatorData, EmergencyIncident, NotificationIncident
 
 _OFFICIAL_TIER_RANK: dict[str, int] = {
     "Emergency Warning": 3,
@@ -60,3 +62,51 @@ def select_notification_incident(
         hazard_severity=winner.hazard_severity,
         warning_url=winner.warning_url,
     )
+
+
+class AnnouncedWarnings:
+    """Remember which selected warnings were already new once (issue #286).
+
+    Identity is the source ID alone: two IDs are never treated as one warning.
+    The memory lives with the coordinator, so a restart or reload forgets it,
+    and a doubtful case counts as new rather than staying silent.
+    """
+
+    def __init__(self) -> None:
+        """Start with nothing announced."""
+        # Source ID -> (official tier, area has covered the point)
+        self._known: dict[str, tuple[str, bool]] = {}
+
+    def mark(self, data: CoordinatorData) -> CoordinatorData:
+        """Return the snapshot with ``new_warning`` set on its selected record."""
+        if not data.feed_incomplete:
+            self._forget_ended(data)
+        record = data.notification_incident
+        if record is None or record.official_warning_tier is None:
+            return data
+        tier = record.official_warning_tier
+        known = self._known.get(record.id)
+        if known is not None and known[0] != tier:
+            # Missing coverage cannot establish that a warning was lowered.
+            if data.feed_incomplete and _OFFICIAL_TIER_RANK[tier] < _OFFICIAL_TIER_RANK[known[0]]:
+                return data
+            known = None
+        covered_before = known is not None and known[1]
+        self._known[record.id] = (tier, record.contains_point or covered_before)
+        new = known is None or (record.contains_point and not covered_before)
+        return replace(data, notification_incident=replace(record, new_warning=new))
+
+    def _forget_ended(self, data: CoordinatorData) -> None:
+        """Drop warnings a complete snapshot no longer shows at the same level."""
+        current = [*data.incidents, *data.containing_incidents]
+        for incident_id, (tier, covered) in list(self._known.items()):
+            matches = [
+                i for i in current if i.id == incident_id and i.official_warning_tier == tier
+            ]
+            if matches:
+                self._known[incident_id] = (
+                    tier,
+                    covered and any(i.contains_point for i in matches),
+                )
+            else:
+                del self._known[incident_id]

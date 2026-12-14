@@ -588,6 +588,7 @@ def test_nearest_sensor_legacy_attributes_unchanged_and_record_additive(
         "event_type": "Flood",
         "hazard_severity": "severe",
         "warning_url": "https://www.abc.net.au/emergency/warning/AUREMER-X",
+        "new_warning": False,
     }
 
 
@@ -617,6 +618,7 @@ def test_record_distance_is_nullable() -> None:
         "event_type": "Flood",
         "hazard_severity": "extreme",
         "warning_url": None,
+        "new_warning": False,
     }
     assert _notification_incident_attr(CoordinatorData()) is None
 

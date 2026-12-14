@@ -109,6 +109,8 @@ _LOGGER = logging.getLogger(__name__)
 
 # Bound the aggregate load when multiple entries refresh at the same time.
 _STATE_FETCH_TIMEOUT = 45
+# Results a person refresh may compute before the position counts as unknown.
+_PERSON_SOURCE_ATTEMPTS = 3
 _STATE_FETCH_LIMIT = asyncio.Semaphore(4)
 _STATE_FETCH_LIMIT_LOOP: asyncio.AbstractEventLoop | None = None
 
@@ -205,6 +207,15 @@ async def _async_fetch_state(
             request.task.cancel()
     # The last caller can take the original; the others need their own copy
     return _copy_response(response) if request.waiters else response
+
+
+class _PersonFeed(NamedTuple):
+    """One refresh's feed for a set of states, reusable after a move."""
+
+    emergencies: list[Emergency]
+    features: list[Feature]
+    complete: bool
+    incomplete: bool
 
 
 class _ContainmentSummary(TypedDict):
@@ -433,6 +444,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
+        # Set only during a refresh, so a retry does not read the same feeds again.
+        self._person_feeds: dict[tuple[str, ...], _PersonFeed] | None = None
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
         self._geometry_work_generation = 0
         self._geometry_cache_valid = True
@@ -866,14 +879,65 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Raises:
             UpdateFailed: If fetching or processing data fails.
         """
-        if self._instance_type == INSTANCE_TYPE_STATE:
-            data = await self._update_state_mode()
-        elif self._instance_type == INSTANCE_TYPE_ZONE:
-            data = await self._update_zone_mode()
-        elif self._instance_type == INSTANCE_TYPE_PERSON:
-            data = await self._update_person_mode()
-        else:
-            raise UpdateFailed("Unknown instance type")
+        self._person_feeds = {}
+        try:
+            return await self._async_refresh_current_source()
+        finally:
+            self._person_feeds = None
+
+    async def _async_refresh_current_source(self) -> CoordinatorData:
+        """Return a result for where the monitored source is when it completes."""
+        checked = self._last_successful_feed_check
+        for _ in range(_PERSON_SOURCE_ATTEMPTS):
+            if self._instance_type == INSTANCE_TYPE_STATE:
+                data = await self._update_state_mode()
+            elif self._instance_type == INSTANCE_TYPE_ZONE:
+                data = await self._update_zone_mode()
+            elif self._instance_type == INSTANCE_TYPE_PERSON:
+                data = await self._update_person_mode()
+            else:
+                raise UpdateFailed("Unknown instance type")
+            data = self._complete_snapshot(data)
+
+            # Ignore a refresh that completes after the entry was unloaded or removed.
+            if not self._is_current_entry() or self._history_removed:
+                return data
+
+            # The person can change while the feeds are read (issue #287).
+            if not self._person_source_is_current(data):
+                self._last_successful_feed_check = checked
+                continue
+
+            # Detect new incidents and fire events
+            await self._handle_new_incident_detection(data)
+
+            # Unload or a newer location poll can supersede this result while the
+            # seen-incident store is saving. Never publish stale containment state.
+            if not self._is_current_entry():
+                return data
+            with self._geometry_generation_lock:
+                result_is_current = (
+                    self._geometry_cache_valid
+                    and data.geometry_generation == self._geometry_work_generation
+                )
+            if not result_is_current:
+                return data
+            # The save also yields. Nothing below this check awaits.
+            if not self._person_source_is_current(data):
+                self._last_successful_feed_check = checked
+                continue
+
+            # Partial feeds can confirm positive containment and escalation events,
+            # but cannot establish an exit from coverage that may be missing.
+            self._fire_containment_events(data)
+
+            return data
+
+        # The person never held still: publish no result for an old position.
+        return self._complete_snapshot(self._without_location())
+
+    def _complete_snapshot(self, data: CoordinatorData) -> CoordinatorData:
+        """Stamp a mode result and retain what an incomplete check cannot clear."""
         if not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)
         data = replace(
@@ -895,31 +959,55 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if data.feed_incomplete:
             self._last_feed_incomplete = True
             data = replace(data, alert_unclassified=True)
-
-        # Ignore a refresh that completes after the entry was unloaded or removed.
-        if not self._is_current_entry() or self._history_removed:
-            return data
-
-        # Detect new incidents and fire events
-        await self._handle_new_incident_detection(data)
-
-        # Unload or a newer location poll can supersede this result while the
-        # seen-incident store is saving. Never publish stale containment state.
-        if not self._is_current_entry():
-            return data
-        with self._geometry_generation_lock:
-            result_is_current = (
-                self._geometry_cache_valid
-                and data.geometry_generation == self._geometry_work_generation
-            )
-        if not result_is_current:
-            return data
-
-        # Partial feeds can confirm positive containment and escalation events,
-        # but cannot establish an exit from coverage that may be missing.
-        self._fire_containment_events(data)
-
         return data
+
+    def _person_position(self) -> tuple[float, float] | None:
+        """Return the person's current coordinates, or None when not usable.
+
+        An unusable person state can keep old coordinates; they are not a
+        current position (issue #287).
+        """
+        state = self.hass.states.get(self._person_entity_id or "")
+        if state is None or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            return None
+        latitude = state.attributes.get("latitude")
+        longitude = state.attributes.get("longitude")
+        if latitude is None or longitude is None:
+            return None
+        return latitude, longitude
+
+    def _person_source_is_current(self, data: CoordinatorData) -> bool:
+        """Whether a result still describes where the person is."""
+        if self._instance_type != INSTANCE_TYPE_PERSON or not data.location_available:
+            return True
+        position = self._person_position()
+        if position is None:
+            return False
+        return self._person_location_matches(
+            replace(data, current_latitude=position[0], current_longitude=position[1]), data
+        )
+
+    def _without_location(self) -> CoordinatorData:
+        """Return the last known snapshot for a person with no current position.
+
+        Unknown location cannot prove that any previously known alert cleared.
+        Entity availability communicates the stale data.
+        """
+        if self.data is None:
+            return CoordinatorData(
+                instance_type=INSTANCE_TYPE_PERSON,
+                location_available=False,
+                feed_incomplete=True,
+            )
+        return replace(
+            self.data,
+            instance_type=INSTANCE_TYPE_PERSON,
+            location_available=False,
+            feed_incomplete=True,
+            # Never carry a stale winner for an unknown location.
+            notification_incident=None,
+            # This refresh confirms no feed for a current position (#124).
+        )
 
     @staticmethod
     def _person_location_matches(
@@ -1337,38 +1425,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             raise UpdateFailed("No person entity configured")
 
         # Get person's current location
-        person_state = self.hass.states.get(self._person_entity_id)
-        if person_state is None:
+        if self.hass.states.get(self._person_entity_id) is None:
             raise PersonEntityNotFoundError("Configured person entity was not found")
 
-        latitude = person_state.attributes.get("latitude")
-        longitude = person_state.attributes.get("longitude")
-
-        # An unusable person state can keep old coordinates; they are not a
-        # current position (issue #287).
-        if (
-            person_state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE)
-            or latitude is None
-            or longitude is None
-        ):
-            # Unknown location cannot prove that any previously known alert cleared.
-            # Keep last known snapshot; entity availability communicates stale data.
+        position = self._person_position()
+        if position is None:
             _LOGGER.debug("Configured person has no current location")
-            if self.data is not None:
-                return replace(
-                    self.data,
-                    instance_type=INSTANCE_TYPE_PERSON,
-                    location_available=False,
-                    feed_incomplete=True,
-                    # Never carry a stale winner for an unknown location.
-                    notification_incident=None,
-                    # This refresh fetched nothing: it confirms no feed (#124).
-                )
-            return CoordinatorData(
-                instance_type=INSTANCE_TYPE_PERSON,
-                location_available=False,
-                feed_incomplete=True,
-            )
+            return self._without_location()
+        latitude, longitude = position
 
         # Fetch every state whose box meets the largest configured radius (Issue #122)
         states = get_states_for_radius(latitude, longitude, max(self._radii.values()))
@@ -1388,8 +1452,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 current_longitude=longitude,
             )
 
-        _LOGGER.debug("Fetching emergency data for configured person")
-        filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
+        feeds = {} if self._person_feeds is None else self._person_feeds
+        feed = feeds.get(tuple(states))
+        if feed is None:
+            _LOGGER.debug("Fetching emergency data for configured person")
+            fetched = await self._fetch_states_filtered(states)
+            feed = feeds[tuple(states)] = _PersonFeed(*fetched, self._last_feed_incomplete)
+        self._last_feed_incomplete = feed.incomplete
+        filtered_emergencies, features, feed_complete, _ = feed
 
         data = await self._async_process_location_emergencies(
             filtered_emergencies,

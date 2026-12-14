@@ -806,7 +806,7 @@ class TestBinarySensorIsOnFunctions:
             description.key: description.is_on_fn(data)
             for description in BINARY_SENSOR_DESCRIPTIONS
         }
-        assert values["active_alert"] is False
+        assert values["active_alert"] is True
         assert values["emergency_warning"]
         assert values["watch_and_act"]
         assert values["advice"]
@@ -1796,7 +1796,7 @@ def _issue177_states(data: CoordinatorData) -> dict[str, bool]:
 
 
 class TestActiveAlertContainmentIssue177:
-    """Issue #177 ruling C: zone active_alert = containing_count > 0 or nearby_count > 0."""
+    """Issues #177/#278: location active_alert = containing_count > 0 or nearby_count > 0."""
 
     def test_zone_far_centroid_containing_untiered_extreme_is_on(self) -> None:
         """Containing polygon with a far centroid turns active_alert ON, tiers stay OFF."""
@@ -1851,13 +1851,13 @@ class TestActiveAlertContainmentIssue177:
         assert _issue177_states(on)["active_alert"] is True
         assert _issue177_states(off)["active_alert"] is False
 
-    def test_person_mode_unchanged(self) -> None:
-        """Person mode still follows nearby_count only (pinned existing values)."""
+    def test_person_mode_matches_zone_mode(self) -> None:
+        """Issue #278: a covering incident alerts a person, as it does a zone."""
         cases = {
             (False, False): False,
             (False, True): True,
             (True, True): True,
-            (True, False): False,
+            (True, False): True,
         }
         for (containing, nearby), expected in cases.items():
             data = _issue177_data(INSTANCE_TYPE_PERSON, containing=containing, nearby=nearby)

@@ -166,7 +166,7 @@ A failed complete feed (or no initial snapshot) makes the Home Assistant entity 
 | **Entity ID** | `sensor.abc_emergency_*_highest_hazard_severity` |
 | **State** | Highest raw hazard severity (`extreme`, `severe`, `moderate`, `minor`), `unclassified` (incidents present but none has a recognised severity), or `unknown` (no incidents) |
 
-**Description:** Available for all instance types (State, Zone and Person modes). The highest raw hazard severity across incidents in the monitored area. It is independent of the Australian Warning System tier. An incident can be `extreme` while no official tier is confirmed (the untiered extreme case).
+**Description:** Available for all instance types (State, Zone and Person modes). The highest raw hazard severity across incidents in the monitored area. For Zone and Person modes this includes incidents within your radii and incidents whose polygon contains the location. It is independent of the Australian Warning System tier. An incident can be `extreme` while no official tier is confirmed (the untiered extreme case).
 
 **Untiered extreme:** When this sensor is `extreme` but no official tier is confirmed, `active_alert` stays ON and `emergency_warning`, `watch_and_act` and `advice` stay OFF. Treat it as an urgent hazard: check the source instructions and follow the issuing authority. It is never an all-clear.
 
@@ -507,8 +507,11 @@ Binary sensors are created for all instance types and are ideal for automations.
 
 **Behavior by mode:**
 - **State mode:** On when `incidents_total > 0`.
-- **Zone mode:** On when the monitored point is inside any incident polygon (`inside_polygon` is ON, containing count > 0) or `incidents_nearby > 0` (an incident centroid within your radii). A large polygon whose centroid is outside your radius still turns this ON while it contains your location, even though `incidents_nearby` stays `0`.
-- **Person mode:** On only when `incidents_nearby > 0` (an incident centroid within your configured radii). Polygon containment alone does not turn this sensor ON for a person instance.
+- **Zone and Person modes:** On when the monitored point is inside any incident polygon (`inside_polygon` is ON, containing count > 0) or `incidents_nearby > 0` (an incident centroid within your radii). A large polygon whose centroid is outside your radius still turns this ON while it contains the location, even though `incidents_nearby` stays `0`.
+
+With an incomplete feed, a failed feed or no GPS fix, the sensor does not report a new OFF: it is ON from known incidents, or `unavailable`.
+
+**Person automations (changed):** Before this change, a Person entry ignored polygon containment here. A trigger on this sensor turning `on` now also fires when the person is inside a polygon whose centroid is outside the radius, for example when they travel into it or a warning polygon grows over them. The sensor can also stay ON longer. The containing incident can be a different one from `nearest_incident`, so read `binary_sensor.*_inside_polygon` to name it. A Home Assistant restart or an update can turn the sensor ON at once for a person who is already inside.
 
 `incidents_nearby` and the per-level `containing_count` attributes keep their own meanings: `incidents_nearby` counts only incidents whose centroid is within your radii, and `containing_count` counts only incidents whose polygon contains your location. For Zone/Person modes, containment can activate the corresponding warning-level binary sensors (`emergency_warning`, `watch_and_act`, `advice`) even if the incident centroid is outside your radius; it does not change the proximity count.
 
@@ -574,7 +577,7 @@ For State mode:
 
 ## Binary Sensor Hierarchy
 
-The warning-level sensors form a hierarchy: an Emergency Warning also activates Watch and Act and Advice; Watch and Act also activates Advice. `active_alert` is based on incident presence/proximity, so it is not a strict lower rung for every mode (for example, in Person mode a containing warning outside the configured radius activates warning-level sensors while `active_alert` remains OFF).
+The warning-level sensors form a hierarchy: an Emergency Warning also activates Watch and Act and Advice; Watch and Act also activates Advice. `active_alert` is based on incident presence, proximity or containment, so it can be ON while every warning-level sensor is OFF.
 
 ```
 emergency_warning: ON → watch_and_act: ON → advice: ON

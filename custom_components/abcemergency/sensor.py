@@ -488,6 +488,17 @@ LOCATION_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = 
 )
 
 
+def _reports_incident(value: object) -> bool:
+    """Return whether a sensor value reports a warning or an incident.
+
+    A count of zero, "none" and "unknown" do not, and neither does the time of
+    a feed check. A distance of 0.0 does.
+    """
+    if value is None or value in ("none", "unknown") or isinstance(value, datetime):
+        return False
+    return not (isinstance(value, int) and value == 0)
+
+
 class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
     """Sensor entity for ABC Emergency."""
 
@@ -532,8 +543,11 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         goes unavailable while the coordinator has never completed its
         first refresh, since there is no data at all to derive a value from.
         """
+        if self.setup_interrupted:
+            # Keep a known warning visible; never claim there is none.
+            return self.has_location_data and _reports_incident(self.native_value)
         if self.entity_description.reports_own_unknown:
-            return not self.setup_interrupted and self.coordinator.data is not None
+            return self.coordinator.data is not None
         return super().available
 
     @property

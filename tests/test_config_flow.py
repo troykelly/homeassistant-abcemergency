@@ -1226,6 +1226,36 @@ class TestConfigFlowZoneCoverage:
         assert result["data"][CONF_LATITUDE] == -33.8688
 
 
+def _warning_feed(level: str) -> dict[str, object]:
+    """Return a synthetic feed with one bushfire warning."""
+    text = {"extreme": "Emergency", "moderate": "Advice"}[level]
+    incident = {
+        "id": "AUREMER-test1",
+        "headline": "Synthetic fire",
+        "to": "/emergency/warning/AUREMER-test1",
+        "alertLevelInfoPrepared": {"text": text, "level": level, "style": level},
+        "emergencyTimestampPrepared": {
+            "date": "2025-12-06T05:34:00+00:00",
+            "formattedTime": "4:34:00 pm AEDT",
+            "prefix": "Effective from",
+            "updatedTime": "2025-12-06T05:53:02+00:00",
+        },
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {
+            "type": "Bush Fire",
+            "size": "5 ha",
+            "status": "Out of control",
+            "source": "Synthetic",
+        },
+        "geometry": {
+            "crs": {"type": "name", "properties": {"name": "EPSG:4326"}},
+            "type": "GeometryCollection",
+            "geometries": [{"type": "Point", "coordinates": [151.0, -33.87]}],
+        },
+    }
+    return {**_feed("nsw"), "emergencies": [incident], "incidentsNumber": 1, "stateCount": 1}
+
+
 def _feed(state: str) -> dict[str, object]:
     """Return an empty synthetic feed."""
     return {
@@ -1602,15 +1632,17 @@ def _live_domains(hass: HomeAssistant, entry: ConfigEntry) -> set[str]:
 class _Browser:
     """A real client connection to a server that cancels like Home Assistant."""
 
-    def __init__(self, hass: HomeAssistant, flow_id: str) -> None:
-        """Prepare a server whose only route submits the state step."""
+    def __init__(
+        self, hass: HomeAssistant, flow_id: str, values: dict[str, object] | None = None
+    ) -> None:
+        """Prepare a server whose only route submits a form (the state step)."""
         self.task: asyncio.Task[object] | None = None
         self.request: web.Request | None = None
 
         async def submit(request: web.Request) -> web.Response:
             current_request.set(request)
             self.task, self.request = asyncio.current_task(), request
-            await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
+            await hass.config_entries.flow.async_configure(flow_id, values or {CONF_STATE: "nsw"})
             return web.Response()
 
         app = web.Application()
@@ -1640,11 +1672,30 @@ class _Browser:
         await self._runner.cleanup()
 
 
-async def _lose_request_during(hass: HomeAssistant, flow_id: str, stage: str) -> ConfigEntry:
+async def _radius_target(hass: HomeAssistant, kind: str) -> tuple[str, dict[str, object]]:
+    """Start a flow and stop at the step that chooses a zone or person."""
+    hass.states.async_set("person.alex", "home", {"latitude": -33.8688, "longitude": 151.2093})
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await flow.async_configure(result["flow_id"], {CONF_INSTANCE_TYPE: kind})
+    target: dict[str, object] = (
+        {CONF_PERSON_ENTITY_ID: "person.alex"}
+        if kind == "person"
+        else {
+            CONF_ZONE_NAME: "Weekender",
+            "location": {"latitude": -33.8688, "longitude": 151.2093},
+        }
+    )
+    return result["flow_id"], target
+
+
+async def _lose_request_during(
+    hass: HomeAssistant, flow_id: str, stage: str, values: dict[str, object] | None = None
+) -> ConfigEntry:
     """Disconnect the creating request while the real setup is at a stage."""
     target, hold = _stage(stage)
     with patch(target, hold.patched()):
-        browser = _Browser(hass, flow_id)
+        browser = _Browser(hass, flow_id, values)
         await browser.post()
         async with asyncio.timeout(10):
             await hold.reached.wait()
@@ -1741,6 +1792,145 @@ class TestDisconnectDuringRealSetup:
             assert "unavailable" not in {
                 state for entity_id, state in states().items() if entity_id.startswith("binary_")
             }
+        await _stop_refresh(hass)
+
+    @pytest.mark.parametrize("level", ["extreme", "moderate"])
+    @pytest.mark.parametrize("stage", ["sensor", "binary_sensor"])
+    async def test_a_known_warning_stays_and_reload_reads_the_feed_again(
+        self,
+        hass: HomeAssistant,
+        hass_storage: dict[str, object],
+        level: str,
+        stage: str,
+    ) -> None:
+        """Setup that stopped keeps the warning; reload repairs the same entry."""
+        for domain in (DOMAIN, *PLATFORMS):
+            assert await async_setup_component(hass, domain, {})
+        current = AsyncMock(return_value=_warning_feed(level))
+        with patch(
+            "custom_components.abcemergency.ABCEmergencyClient.async_get_emergencies_by_state",
+            current,
+        ):
+            entry = await _lose_request_during(hass, await _state_flow(hass), stage)
+            if entry.state is config_entries.ConfigEntryState.LOADED:
+                await _stop_refresh(hass)
+                return
+            registry = er.async_get(hass)
+
+            def states() -> dict[str, str]:
+                """Return the state of each entity by its registry key."""
+                return {
+                    item.unique_id.removeprefix(f"{entry.entry_id}_"): state.state
+                    for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+                    if item.domain != "geo_location"
+                    and (state := hass.states.get(item.entity_id)) is not None
+                }
+
+            expected = {"extreme": "extreme", "moderate": "moderate"}[level]
+            warned = {"incidents_total": "1", "highest_alert_level": expected, "bushfires": "1"}
+            if stage == "binary_sensor":
+                shown = states()
+                assert {key: shown[key] for key in warned} == warned
+                assert shown["active_alert"] == "on"
+            assert not {"off", "none", "0", "unknown"} & set(states().values())
+
+            first = er.async_entries_for_config_entry(registry, entry.entry_id)[0]
+            registry.async_update_entity(first.entity_id, name="Mine")
+            hass.config_entries.async_update_entry(entry, options={"keep": 7})
+            before = {
+                item.unique_id: (item.entity_id, item.name, item.device_id)
+                for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+            }
+            old = hass.data[DOMAIN][entry.entry_id]
+            warning = states()
+            current.side_effect = ABCEmergencyConnectionError("synthetic")
+
+            await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+
+            assert entry.state is config_entries.ConfigEntryState.SETUP_RETRY
+            # Nothing that was known to be current is turned into "no alert".
+            assert states() == warning
+
+            current.side_effect = None
+            current.return_value = _feed("nsw")
+
+            assert await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+
+            assert entry.state is config_entries.ConfigEntryState.LOADED
+            assert entry.options == {"keep": 7}
+            coordinator = hass.data[DOMAIN][entry.entry_id]
+            assert coordinator is not old
+            assert all(
+                entity.coordinator is coordinator
+                for platform in async_get_platforms(hass, DOMAIN)
+                for entity in platform.entities.values()
+                if hasattr(entity, "coordinator")
+            )
+            after = {
+                item.unique_id: (item.entity_id, item.name, item.device_id)
+                for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+                if item.domain != "geo_location"
+            }
+            assert after == {key: before[key] for key in after}
+            shown = states()
+            assert shown["incidents_total"] == "0"
+            assert shown["active_alert"] == "off"
+            assert shown["highest_alert_level"] == "none"
+
+            current.return_value = _warning_feed("extreme")
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+            assert states()["highest_alert_level"] == "extreme"
+            assert states()["active_alert"] == "on"
+            await _stop_refresh(hass)
+            assert await hass.config_entries.async_unload(entry.entry_id)
+
+    @pytest.mark.parametrize("kind", ["zone", "person"])
+    async def test_reload_keeps_the_identity_of_a_radius_entry(
+        self, hass: HomeAssistant, held_feed: _HeldFeed, kind: str
+    ) -> None:
+        """The same entry, devices and entity IDs; no location is not "no alert"."""
+        for domain in (DOMAIN, *PLATFORMS):
+            assert await async_setup_component(hass, domain, {})
+        held_feed.release.set()
+        flow_id, target = await _radius_target(hass, kind)
+        flow = hass.config_entries.flow
+        await flow.async_configure(flow_id, target)
+        await flow.async_configure(flow_id, {"radius_mode": "all"})
+        await flow.async_configure(flow_id, {"radius_all": 20})
+        entry = await _lose_request_during(
+            hass, flow_id, "binary_sensor", {"radius_action": "confirm"}
+        )
+        registry = er.async_get(hass)
+
+        def identity() -> dict[str, tuple[str, str | None]]:
+            """Return the entity and device ID of each registry key."""
+            return {
+                item.unique_id: (item.entity_id, item.device_id)
+                for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+                if item.domain != "geo_location"
+            }
+
+        before = identity()
+        if kind == "person":
+            hass.states.async_set("person.alex", "unknown", {})
+
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        assert hass.config_entries.async_entries(DOMAIN) == [entry]
+        assert before.items() <= identity().items()
+        alerts = {
+            state.state
+            for entity_id, _ in identity().values()
+            if entity_id.startswith("binary_sensor.")
+            and (state := hass.states.get(entity_id)) is not None
+        }
+        # Without a GPS fix a person entry must not claim there is no alert.
+        assert alerts == ({"unavailable"} if kind == "person" else {"off"})
         await _stop_refresh(hass)
 
     @pytest.mark.parametrize("action", ["disable", "reload"])

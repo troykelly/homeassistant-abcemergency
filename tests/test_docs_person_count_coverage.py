@@ -1,7 +1,7 @@
-"""The documented guard for a person's zero count, on a loaded entry (issue #287).
+"""The documented clear signal for a person, on a loaded entry (issue #287).
 
 Every test drives a synthetic person and feed. Entity states are those of the
-integration as it is; only the documented condition is under test.
+integration as it is; only the documented trigger is under test.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 import yaml
+from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
@@ -30,7 +31,7 @@ from custom_components.abcemergency.exceptions import ABCEmergencyConnectionErro
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from homeassistant.core import HomeAssistant, State
+    from homeassistant.core import Event, HomeAssistant, State
 
 PERSON = "person.synthetic"
 SYDNEY = (-33.8688, 151.2093)
@@ -166,63 +167,79 @@ DOC = Path(__file__).parents[1] / "docs" / "entities.md"
 HEADING = "### A person's zero count is not always a clear result"
 
 
-def _documented_condition() -> dict[str, Any]:
+def _documented_trigger() -> list[dict[str, Any]]:
     section = DOC.read_text(encoding="utf-8").split(HEADING, 1)[1]
     block = section.split("```yaml\n", 1)[1].split("```", 1)[0]
-    return yaml.safe_load(block)["condition"]
+    return yaml.safe_load(block)["trigger"]
 
 
-async def _passes(person: _Person) -> bool:
-    """Whether an automation with the documented condition runs its action now."""
-    conditions = _documented_condition()
-    real = {
-        "sensor.abc_emergency_dad_warning_state": person.entity("warning_state").entity_id,
-        "sensor.abc_emergency_dad_incidents_total": person.entity("incidents_total").entity_id,
-    }
-    for part in conditions:
-        part["entity_id"] = real[part["entity_id"]]
+async def _watch(person: _Person) -> list[object]:
+    """Run an automation with the documented trigger; return its runs."""
+    triggers = _documented_trigger()
+    for part in triggers:
+        assert part["entity_id"] == "sensor.abc_emergency_dad_warning_state"
+        part["entity_id"] = person.entity("warning_state").entity_id
     ran: list[object] = []
-    person.hass.bus.async_listen("synthetic_ran", callback(lambda event: ran.append(event)))
+    person.hass.bus.async_listen("synthetic_clear", callback(lambda event: ran.append(event)))
     assert await async_setup_component(
         person.hass,
         "automation",
-        {
-            "automation": {
-                "trigger": {"platform": "event", "event_type": "synthetic_check"},
-                "condition": conditions,
-                "action": {"event": "synthetic_ran"},
-            }
-        },
+        {"automation": {"trigger": triggers, "action": {"event": "synthetic_clear"}}},
     )
     await person.hass.async_block_till_done()
-    person.hass.bus.async_fire("synthetic_check")
-    await person.hass.async_block_till_done()
-    return bool(ran)
+    return ran
 
 
-async def test_guard_passes_for_a_proven_zero(load: Any) -> None:
+async def _warned(person: _Person, point: tuple[float, float]) -> None:
+    person.feed.warnings = [_warning(point)]
+    await person.move(point)
+
+
+async def test_trigger_fires_for_a_proven_clear(load: Any) -> None:
     person = await load(SYDNEY)
+    await _warned(person, SYDNEY)
+    ran = await _watch(person)
 
-    assert person.entity("incidents_total").state == "0"
-    assert await _passes(person)
-
-
-@pytest.mark.parametrize("gap", ["outside", "partial"])
-async def test_guard_rejects_an_unproven_zero(load: Any, gap: str) -> None:
-    person = await load(SYDNEY if gap == "outside" else ALBURY)
-    if gap == "outside":
-        await person.move(AUCKLAND)
-    else:
-        person.feed.failing = {"vic"}
-        await person.refresh()
-
-    assert person.entity("incidents_total").state == "0"
-    assert not await _passes(person)
-
-
-async def test_guard_rejects_a_warning(load: Any) -> None:
-    person = await load(SYDNEY)
-    person.feed.warnings = [_warning(SYDNEY)]
+    person.feed.warnings = []
     await person.refresh()
 
-    assert not await _passes(person)
+    assert len(ran) == 1
+
+
+@pytest.mark.parametrize("gap", ["outside", "partial", "no_coordinates"])
+async def test_trigger_ignores_a_zero_that_proves_nothing(load: Any, gap: str) -> None:
+    point = ALBURY if gap == "partial" else SYDNEY
+    person = await load(point)
+    await _warned(person, point)
+    ran = await _watch(person)
+
+    person.feed.warnings = []
+    if gap == "outside":
+        await person.move(AUCKLAND)
+    elif gap == "partial":
+        person.feed.failing = {"vic"}
+        await person.refresh()
+    else:
+        await person.move(None, STATE_UNKNOWN)
+
+    assert ran == []
+
+
+async def test_attributes_lag_behind_a_count_change(load: Any) -> None:
+    """Why the guide forbids mixing the two: record what a count trigger sees."""
+    person = await load(SYDNEY)
+    await _warned(person, SYDNEY)
+    total = person.entity("incidents_total").entity_id
+    seen: list[tuple[str, bool]] = []
+
+    @callback
+    def read(event: Event) -> None:
+        if event.data["entity_id"] == total:
+            complete = person.entity("warning_state").attributes["feed_complete"]
+            seen.append((event.data["new_state"].state, complete))
+
+    person.hass.bus.async_listen("state_changed", read)
+    await person.move(AUCKLAND)
+
+    assert seen == [("0", True)]
+    assert person.entity("warning_state").attributes["feed_complete"] is False

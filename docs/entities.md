@@ -63,24 +63,18 @@ Binary sensors are ideal for automation triggers because the state change from `
 
 ### A person's zero count is not always a clear result
 
-A person entry's count sensors can read `0` when nothing was checked: the person is outside the supported states, or part of a feed is missing. Before you treat a `0` as "no incidents", also require `location_available` and `feed_complete` on the entry's `warning_state` sensor:
+A person entry's count sensors can read `0` when nothing was checked: the person is outside the supported states, or part of a feed is missing. Do not use a `0` count as "no incidents". Use the entry's `warning_state` sensor, which reads `none` only when the location is known, the feeds are complete and no incident is inside or nearby:
 
 ```yaml
-condition:
-  - condition: state
+trigger:
+  - platform: state
     entity_id: sensor.abc_emergency_dad_warning_state
-    attribute: location_available
-    state: true
-  - condition: state
-    entity_id: sensor.abc_emergency_dad_warning_state
-    attribute: feed_complete
-    state: true
-  - condition: state
-    entity_id: sensor.abc_emergency_dad_incidents_total
-    state: "0"
+    to: "none"
 ```
 
-This does not cover a person whose state is `unknown` or `unavailable` but who keeps old coordinates. The integration checks those coordinates, so both attributes can be `true` for an old position.
+Do not combine a count trigger with `warning_state` or its attributes. The sensors update one at a time, so when a count changes, `warning_state` can still show the previous check.
+
+This does not cover a person whose state is `unknown` or `unavailable` but who keeps old coordinates. The integration checks those coordinates, so `warning_state` can read `none` for an old position.
 
 ### All Instance Types
 

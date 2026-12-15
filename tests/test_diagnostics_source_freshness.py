@@ -712,3 +712,40 @@ async def test_unpublished_duplicate_poll_does_not_hide_a_good_histogram(
     assert data["source_freshness"] == {"current": 2}
     gate.set()
     await refresh
+
+
+@pytest.mark.parametrize("blank", [" ", "\t", "\u00a0"])
+async def test_blank_id_record_withholds_the_histogram_for_zone_and_state(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    blank: str,
+) -> None:
+    """A record whose ID is only whitespace cannot be attributed, so nothing is binned."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    fetch.return_value = _response(
+        _dated("V-1", _at(-timedelta(minutes=5))), _dated(blank, _at(-timedelta(hours=9)))
+    )
+    zone = _zone_entry()
+    await _load(hass, zone)
+    zone_data = await _served(hass, hass_client, zone)
+    state_data = await _state_served(hass, hass_client, fetch, *fetch.return_value["emergencies"])
+
+    assert zone_data["source_freshness"] is None
+    assert state_data["source_freshness"] is None
+
+
+async def test_caller_context_is_not_changed_by_a_refresh(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+) -> None:
+    """Refreshing from a caller leaves no provenance behind in its context."""
+    import contextvars
+
+    entry = _zone_entry()
+    await _load(hass, entry)
+    before = {var: var.get(None) for var in contextvars.copy_context()}
+    await hass.data[DOMAIN][entry.entry_id].async_refresh()
+
+    assert {var: var.get(None) for var in contextvars.copy_context()} == before

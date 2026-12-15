@@ -90,6 +90,12 @@ def _freshness_counts(data: CoordinatorData) -> dict[str, int] | None:
     which of several duplicates won (#282).
     """
     ids = [incident.id for incident in data.incidents]
+    # A blank or non-text ID cannot be attributed to one warning (#298)
+    if any(
+        not isinstance(i, str) or not i.strip()
+        for i in ids + [incident.id for incident in data.containing_incidents]
+    ):
+        return None
     if len(ids) != len(set(ids)):
         # Which duplicate is shown depends on feed order (#282): bin nothing
         return None

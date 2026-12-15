@@ -25,7 +25,7 @@ def test_additional_companion_examples_open_only_the_selected_warning() -> None:
     text = (DOCS / "notifications.md").read_text(encoding="utf-8")
     for heading, next_heading in (
         ("### Android Actionable Notification", "## Group Notifications"),
-        ("### Send Alert", "### With Inline Buttons"),
+        ("### Message Example", "### With Inline Buttons"),
         ("### Send Email", "### HTML Email"),
         ("### HTML Email", "---"),
     ):

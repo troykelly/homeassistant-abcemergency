@@ -480,10 +480,10 @@ The integration polls the ABC Emergency API every 5 minutes. This interval is fi
 1. **Source data freshness** - Emergency services typically update data every few minutes, so polling faster wouldn't give fresher data
 2. **Responsible API usage** - The ABC Emergency service is free and public; we shouldn't overload it
 3. **Battery/resource usage** - More frequent polling means more processing and network usage
-4. **Emergency response** - 5 minutes is fast enough for emergency awareness while being responsible
+4. **Emergency response** - A 5 minute check can be far behind events; follow official warnings
 
 **What if I need faster updates?**
-For critical situations, rely on official emergency service apps which may push notifications in real-time. ABC Emergency integration is for awareness, not as a primary alert system.
+For critical situations, follow your state or territory emergency service and its official warnings, and check [ABC Emergency](https://www.abc.net.au/emergency). In a life-threatening emergency, call 000. ABC Emergency integration is for awareness, not as a primary alert system.
 
 </details>
 

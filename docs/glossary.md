@@ -19,7 +19,7 @@ An entity that can only be in one of two states: **on** or **off**. Used to repr
 A special entity type with latitude/longitude coordinates that can be displayed on the Home Assistant map. ABC Emergency creates these for each incident.
 
 ### Automation
-Rules that trigger actions based on conditions. For example, "when the emergency_warning binary sensor turns on, send a notification."
+Rules that trigger actions based on conditions. For example, "when the emergency_warning binary sensor turns on, record the time."
 
 ### Blueprint
 A reusable automation template that can be imported and configured. The ABC Emergency blueprints are currently [withdrawn](automations.md#importable-blueprints).

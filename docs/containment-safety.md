@@ -1,6 +1,10 @@
 # Containment Detection Safety Guide
 
-**Comprehensive guide to keeping you and your family safe when inside emergency zones.**
+**This documentation has no tested way to send you a warning.** The integration shows warning
+data in Home Assistant and does not notify anyone by itself. Its blueprints and alert examples
+are withdrawn, so do not rely on it to tell you about a warning. Instead,
+follow your state or territory emergency service and its official warnings, and check
+[ABC Emergency](https://www.abc.net.au/emergency). In a life-threatening emergency, call 000.
 
 <p align="center">
   <a href="https://my.home-assistant.io/redirect/automations/"><img src="https://my.home-assistant.io/badges/automations.svg" alt="View Automations"></a>
@@ -30,7 +34,7 @@ Traditional emergency alerts tell you an incident is "15km away." But what if yo
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-**Containment detection tells you when you're inside the actual boundary of an emergency zone, not just near its center.**
+**Containment detection reports whether a point was inside a reported warning boundary at the last check, not only near its center.**
 
 This matters because:
 - Large bushfire zones can span 50+ kilometers
@@ -42,9 +46,11 @@ This matters because:
 
 ## Importable Blueprints
 
-**No automation, script or blueprint here is offered as a way to be warned.** Instead,
-follow your state or territory emergency service and its official warnings.
-In a life-threatening emergency, call 000.
+**This documentation has no tested way to send you a warning.** The integration shows warning
+data in Home Assistant and does not notify anyone by itself. Its blueprints and alert examples
+are withdrawn, so do not rely on it to tell you about a warning. Instead,
+follow your state or territory emergency service and its official warnings, and check
+[ABC Emergency](https://www.abc.net.au/emergency). In a life-threatening emergency, call 000.
 
 The blueprints below are withdrawn. A copy that you already imported keeps running unchanged.
 
@@ -160,11 +166,11 @@ Events are NOT fired on the first data load after startup. This prevents false "
 
 ---
 
-## Safety Automations
+## Earlier Safety Automations
 
 ### Maximum Urgency: Inside Emergency Warning Zone
 
-This is the most critical alert automation. It reports an Emergency Warning (red level) containment sensor and directs you to the issuing authority for protective actions. It does not infer evacuation or shelter instructions.
+This earlier automation reported an Emergency Warning containment sensor. It did not infer evacuation or shelter instructions.
 
 > **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
@@ -292,7 +298,7 @@ automation:
 
 ### Severity Escalation Alert
 
-This is critical - get notified when an emergency you're already inside gets worse:
+This earlier example reported an escalation of a covering warning:
 
 > **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
@@ -338,7 +344,7 @@ automation:
 
 ### Severity De-escalation (Good News)
 
-Let people know when conditions are improving:
+This earlier example reported a lower warning level:
 
 > **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
@@ -368,11 +374,11 @@ automation:
 
 ---
 
-## Family Safety Automations
+## Earlier Family Automations
 
 ### Alert Family When Member Enters Zone
 
-For Person mode instances tracking family members:
+These earlier examples were for Person mode instances:
 
 > **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
@@ -405,7 +411,7 @@ automation:
 
 ### Family Member Inside Emergency Warning
 
-Maximum alert when a family member is inside a red-level zone:
+This earlier example reported a family member inside a red-level area:
 
 > **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
@@ -463,9 +469,9 @@ automation:
 
 ---
 
-## Periodic Reminders While Inside Zone
+## Earlier Periodic Reminders
 
-The `abc_emergency_inside_polygon` event fires on each data update (every 5 minutes) while you're inside a zone. Use this for periodic reminders:
+The `abc_emergency_inside_polygon` event fires on each data update (every 5 minutes) while you're inside a zone. An earlier example used it for reminders:
 
 > **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
@@ -573,7 +579,7 @@ automation:
 
 ### Emergency Lighting
 
-Flash lights based on containment status:
+This earlier example changed lights with containment status:
 
 > **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
@@ -667,7 +673,7 @@ automation:
 
 ### Climate Control
 
-Shut down HVAC to prevent smoke inhalation during bushfires:
+This earlier example turned off air conditioning on a bushfire entry event:
 
 > **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
@@ -701,6 +707,9 @@ automation:
 
 ## Testing Your Automations
 
+The events below can be fired from **Developer Tools** to inspect what an existing automation
+does. A test does not show that a real warning would reach anyone.
+
 ### Developer Tools Events
 
 Test containment events using Developer Tools:
@@ -722,7 +731,7 @@ Event data:
   monitored_longitude: 151.2093
 ```
 
-3. Click "Fire Event" to test your automations
+3. Click "Fire Event"
 
 ### Testing Severity Changes
 
@@ -768,42 +777,27 @@ Event data:
 
 ## Best Practices
 
-### 1. Layer Your Alerts
+### Do not rely on Home Assistant to warn you
 
-Don't rely on a single notification. Use multiple channels:
-- Mobile push notifications
-- TTS announcements
-- Visual indicators (lights)
-- External sirens for critical alerts
+**This documentation has no tested way to send you a warning.** The integration shows warning
+data in Home Assistant and does not notify anyone by itself. Its blueprints and alert examples
+are withdrawn, so do not rely on it to tell you about a warning. Instead,
+follow your state or territory emergency service and its official warnings, and check
+[ABC Emergency](https://www.abc.net.au/emergency). In a life-threatening emergency, call 000.
 
-### 2. Use Critical Notifications Wisely
+A warning can be missed because data is missing or late, a location is old, records conflict,
+a check fails, Home Assistant restarts, or a phone or network is unavailable.
 
-Reserve `priority: critical` for genuinely life-threatening situations:
-- Inside Emergency Warning zones
-- Severity escalation to Emergency Warning
-- Very close proximity to major incidents
+### Have a Plan
 
-### 3. Test Regularly
-
-Fire test events periodically to ensure your automations still work:
-- After Home Assistant updates
-- After configuration changes
-- Seasonally before fire/flood season
-
-### 4. Consider Family Members
-
-If using Person mode for family tracking:
-- Get their consent before tracking
-- Notify them when they enter zones (not just you)
-- Consider their notification preferences
-
-### 5. Have a Plan
-
-Automations are aids, not replacements for emergency planning:
 - Know your evacuation routes
 - Have a bushfire survival plan
 - Know your flood risk
 - Keep emergency kits ready
+
+### Consider Family Members
+
+If using Person mode for family tracking, get their consent before tracking.
 
 ---
 

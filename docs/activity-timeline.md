@@ -25,8 +25,8 @@ A field that is not listed for a kind of event is not in its data at all.
 
 None means unknown. It does not mean far away or safe. For automations on a person entry:
 
-- A condition such as `distance_km is not none and distance_km < 25` never passes. To keep alerts,
-  let `instance_type == 'person'` pass the condition, as in the
+- A condition such as `distance_km is not none and distance_km < 25` never passes. An earlier
+  example let `instance_type == 'person'` pass the condition, as in the withdrawn
   [automation example](automations.md). A numeric comparison without the none check raises a
   template error.
 - For live distance or direction, read the entry's sensors, for example its nearest incident sensor.

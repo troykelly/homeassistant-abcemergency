@@ -236,7 +236,7 @@ Only `person.*` entities with location tracking appear in the dropdown. If your 
 ### Best Use Cases
 
 - Family safety monitoring
-- Alerting when someone travels into an emergency zone
+- Seeing whether a warning area covers a person's last known location
 - Peace of mind for family members
 - Traveler safety
 
@@ -272,9 +272,9 @@ Or manually:
 | Instance | Mode | Purpose |
 |----------|------|---------|
 | NSW Overview | State | See all NSW emergencies |
-| Home | Zone | Alerts for home location |
-| Mum | Person | Track alerts near Mum |
-| Dad | Person | Track alerts near Dad |
+| Home | Zone | Incidents for home location |
+| Mum | Person | Incidents near Mum |
+| Dad | Person | Incidents near Dad |
 
 #### Property Portfolio
 

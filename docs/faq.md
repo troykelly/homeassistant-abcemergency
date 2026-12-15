@@ -73,13 +73,13 @@ Sensors show `unknown` when:
 2. There's no data available (e.g., no nearest incident when none exist)
 3. There's a connection problem with the ABC Emergency API
 
-### How do I know which entity to use in automations?
+### Which entity shows what?
 
 | Purpose | Entity to Use |
 |---------|--------------|
-| Trigger on any warning | `binary_sensor.*_advice` |
-| Trigger on urgent warnings | `binary_sensor.*_watch_and_act` |
-| Trigger on critical warnings | `binary_sensor.*_emergency_warning` |
+| Any warning level | `binary_sensor.*_advice` |
+| Watch and Act or higher | `binary_sensor.*_watch_and_act` |
+| Emergency Warning | `binary_sensor.*_emergency_warning` |
 | Check distance to nearest | `sensor.*_nearest_incident` |
 | Count incidents by type | `sensor.*_bushfires`, `*_floods`, `*_storms` |
 
@@ -100,7 +100,7 @@ This integration specifically uses ABC Emergency data, which aggregates informat
 
 ### Can I use this with Apple HomeKit?
 
-Yes, indirectly. Binary sensors can be exposed to HomeKit through Home Assistant's HomeKit integration, allowing HomeKit automations to trigger on ABC Emergency alerts.
+Yes, indirectly. Binary sensors can be exposed to HomeKit through Home Assistant's HomeKit integration, so HomeKit can read their state. That is not a tested way to be warned.
 
 ---
 

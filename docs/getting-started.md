@@ -84,8 +84,8 @@ You'll be asked to select how you want to monitor emergencies:
 | Option | Use Case |
 |--------|----------|
 | **Monitor a State/Territory** | See all emergencies in a state (NSW, VIC, QLD, etc.) |
-| **Monitor a fixed location (zone)** | Get alerts within a radius of a specific location |
-| **Monitor a person's location** | Track alerts near a person as they move |
+| **Monitor a fixed location (zone)** | See incidents within a radius of a specific location |
+| **Monitor a person's location** | See incidents near a person's last known location |
 
 ### Step 2: Configure Your Choice
 
@@ -194,12 +194,16 @@ Or manually:
 
 ## Next Steps
 
-Now that you're set up:
+**This documentation has no tested way to send you a warning.** The integration shows warning
+data in Home Assistant and does not notify anyone by itself. Its blueprints and alert examples
+are withdrawn, so do not rely on it to tell you about a warning. Instead,
+follow your state or territory emergency service and its official warnings, and check
+[ABC Emergency](https://www.abc.net.au/emergency). In a life-threatening emergency, call 000.
 
-1. **[Configure notifications](notifications.md)** - Set up mobile alerts
-2. **[Create automations](automations.md)** - Automate your emergency response
-3. **[Explore entities](entities.md)** - Understand all available data
-4. **[Troubleshoot issues](troubleshooting.md)** - If something's not working
+1. **[Read the warning sensors](entities.md#binary-sensors)** - `emergency_warning`, `watch_and_act`
+   and `advice` are `on` when a warning of that level is found; `off` does not confirm safety
+2. **[Explore entities](entities.md)** - Understand all available data
+3. **[Troubleshoot issues](troubleshooting.md)** - If something's not working
 
 ---
 

@@ -26,7 +26,7 @@ Welcome to the ABC Emergency for Home Assistant documentation.
 | [Containment Guide](containment-safety.md) | Containment sensors and events; its blueprints and acting examples are withdrawn |
 | [Activity Timeline](activity-timeline.md) | Warning entry, level changes and exit in Home Assistant Activity |
 | [Notifications](notifications.md) | Notification setup; acting examples are withdrawn |
-| [Scripts](scripts.md) | Emergency briefings and scripts |
+| [Scripts](scripts.md) | Scripts; several are withdrawn |
 | [Dashboard Maps](dashboard-maps.md) | Map card configuration |
 
 ### Advanced & Troubleshooting
@@ -64,8 +64,8 @@ ABC Emergency supports three ways to monitor emergencies:
 | Mode | Best For | Description |
 |------|----------|-------------|
 | **State Mode** | Overview | Monitor all incidents in a state/territory |
-| **Zone Mode** | Fixed locations | Alerts within radius of home, office, etc. |
-| **Person Mode** | Family safety | Track alerts near people as they move |
+| **Zone Mode** | Fixed locations | Incidents within a radius of home, office, etc. |
+| **Person Mode** | Family safety | Incidents near a person's last known location |
 
 ---
 

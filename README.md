@@ -5,7 +5,7 @@
 <h1 align="center">ABC Emergency for Home Assistant</h1>
 
 <p align="center">
-  <strong>Real-time Australian emergency alerts in your smart home</strong>
+  <strong>Australian emergency incident data in Home Assistant</strong>
 </p>
 
 <p align="center">
@@ -62,7 +62,7 @@ It is not a warning service: data can be missing, late or wrong.
 | Mode | Best For | How It Works |
 |------|----------|--------------|
 | **State Mode** | Overview of all emergencies | Monitors every incident in a state/territory |
-| **Zone Mode** | Protecting fixed locations | Incidents within configurable radius of your home, office, etc. |
+| **Zone Mode** | Fixed locations | Incidents within configurable radius of your home, office, etc. |
 | **Person Mode** | Family safety | Follows a person's location as they move |
 
 ### Australian Warning System Integration
@@ -85,23 +85,23 @@ This integration uses the official [Australian Warning System](https://www.austr
 - Structure fires
 - And more...
 
-### Smart Alerting
+### Incident data
 
-- **Per-incident events** - Get notified for each new incident as it appears
+- **Per-incident events** - An event for each new incident seen at a check
 - **Per-incident-type radius** - Bushfires alert at 50km, structure fires at 10km
-- **Nearest incident tracking** - Know exactly how far away the closest threat is
-- **Binary sensors** - Simple on/off triggers for each warning level
+- **Nearest incident** - Distance to the closest reported incident
+- **Binary sensors** - On/off states for each warning level
 - **Geo-location entities** - See all incidents on your Home Assistant map
 
 ### Point-in-Polygon Containment Detection
 
-Know when you're not just *near* an emergency, but **inside** the actual warning zone:
+Sensors and events for whether a reported warning area covers a monitored point:
 
 - **Containment vs Proximity** - Being inside an emergency zone is fundamentally different from being nearby
 - **Polygon boundary detection** - Uses actual emergency polygon boundaries, not just distance
-- **Enter/exit events** - Get notified when you enter or leave an emergency zone
-- **Severity change events** - Get alerted when an emergency escalates (e.g., Advice → Emergency Warning) while you're inside
-- **Per-alert-level containment** - Know if you're inside an Emergency Warning, Watch and Act, or Advice zone
+- **Enter/exit events** - Fired when a check finds that coverage of a point changed
+- **Severity change events** - Fired when a check finds that an emergency escalated (e.g., Advice → Emergency Warning) while you're inside
+- **Per-alert-level containment** - Sensors for Emergency Warning, Watch and Act, and Advice areas
 
 ### Advanced Polygon Mapping
 
@@ -176,9 +176,11 @@ Click the button above to add the integration, or manually:
 
 ### 3. Warnings
 
-**No automation, script or blueprint here is offered as a way to be warned.** Instead,
-follow your state or territory emergency service and its official warnings.
-In a life-threatening emergency, call 000.
+**This documentation has no tested way to send you a warning.** The integration shows warning
+data in Home Assistant and does not notify anyone by itself. Its blueprints and alert examples
+are withdrawn, so do not rely on it to tell you about a warning. Instead,
+follow your state or territory emergency service and its official warnings, and check
+[ABC Emergency](https://www.abc.net.au/emergency). In a life-threatening emergency, call 000.
 
 ---
 
@@ -195,7 +197,7 @@ In a life-threatening emergency, call 000.
 | [Dashboard Walkthrough](docs/dashboard-walkthrough.md) | Warning-state dashboard view; its examples are withdrawn |
 | [Events](docs/automations.md#event-based-automations) | Per-incident events; the acting examples are withdrawn |
 | [Notifications](docs/notifications.md) | Notification setup; acting examples are withdrawn |
-| [Scripts](docs/scripts.md) | Emergency briefings, evacuation checklists |
+| [Scripts](docs/scripts.md) | Scripts and checklists; several are withdrawn |
 | [Troubleshooting](docs/troubleshooting.md) | Common issues and solutions |
 | [FAQ](docs/faq.md) | Frequently asked questions |
 | [Glossary](docs/glossary.md) | Term definitions |
@@ -206,9 +208,11 @@ In a life-threatening emergency, call 000.
 
 ## Example Automations
 
-**No automation, script or blueprint here is offered as a way to be warned.** Instead,
-follow your state or territory emergency service and its official warnings.
-In a life-threatening emergency, call 000.
+**This documentation has no tested way to send you a warning.** The integration shows warning
+data in Home Assistant and does not notify anyone by itself. Its blueprints and alert examples
+are withdrawn, so do not rely on it to tell you about a warning. Instead,
+follow your state or territory emergency service and its official warnings, and check
+[ABC Emergency](https://www.abc.net.au/emergency). In a life-threatening emergency, call 000.
 
 The examples that were here have been removed.
 

@@ -1,6 +1,12 @@
 # Automations Guide
 
-Home Assistant automation examples for ABC Emergency alerts. Examples that act on a warning are withdrawn.
+**This documentation has no tested way to send you a warning.** The integration shows warning
+data in Home Assistant and does not notify anyone by itself. Its blueprints and alert examples
+are withdrawn, so do not rely on it to tell you about a warning. Instead,
+follow your state or territory emergency service and its official warnings, and check
+[ABC Emergency](https://www.abc.net.au/emergency). In a life-threatening emergency, call 000.
+
+This page describes entities and events. Examples that act on a warning are withdrawn and kept for recognition.
 
 <p align="center">
   <a href="https://my.home-assistant.io/redirect/automations/"><img src="https://my.home-assistant.io/badges/automations.svg" alt="View Automations"></a>
@@ -12,9 +18,11 @@ Home Assistant automation examples for ABC Emergency alerts. Examples that act o
 
 ## Importable Blueprints
 
-**No automation, script or blueprint here is offered as a way to be warned.** Instead,
-follow your state or territory emergency service and its official warnings.
-In a life-threatening emergency, call 000.
+**This documentation has no tested way to send you a warning.** The integration shows warning
+data in Home Assistant and does not notify anyone by itself. Its blueprints and alert examples
+are withdrawn, so do not rely on it to tell you about a warning. Instead,
+follow your state or territory emergency service and its official warnings, and check
+[ABC Emergency](https://www.abc.net.au/emergency). In a life-threatening emergency, call 000.
 
 The blueprints below are withdrawn. A copy that you already imported keeps running unchanged.
 
@@ -61,7 +69,7 @@ automation:
 
 ## Tiered Notifications by Warning Level
 
-Send different notification priorities based on the warning level.
+This earlier example sent different priorities by warning level.
 
 The messages render `notification_incident`, the single incident the integration selected for this location (official tier first). They do not use the nearest incident's headline, which may belong to an unrelated, lower-severity incident. The shipped Tiered Notifications blueprint triggers directly on that record's tier.
 
@@ -711,7 +719,7 @@ automation:
 
 ## Severe Hazard With No Official Tier
 
-Raw hazard severity can be `extreme` while no Australian Warning System tier is confirmed. This automation is high priority, gives source instructions, and makes no official-tier claim. It never says "Emergency Warning" and is not an all-clear.
+Raw hazard severity can be `extreme` while no Australian Warning System tier is confirmed. This earlier example makes no official-tier claim. It never says "Emergency Warning" and is not an all-clear.
 
 It uses one template trigger that becomes true only when hazard severity is `extreme`, `active_alert` is ON, both `emergency_warning` and `watch_and_act` are OFF, and at least one nearby incident has `extreme` hazard severity with no `official_warning_tier`. An extreme incident that carries an official tier, such as Advice, never fires it: that incident already has a confirmed warning level. The trigger fires only when it changes to true. It covers a new untiered extreme hazard, and the withdrawal of an official Emergency Warning or Watch and Act while the hazard stays `extreme`. It sends no message when another untiered extreme incident is already present and the trigger stays true. It is delayed while another incident holds Watch and Act, because Watch and Act must be OFF. If the withdrawal and the hazard change arrive in the same poll, the template changes from false to true once, so one state change sends exactly one message.
 
@@ -786,7 +794,7 @@ When you're not just *near* an emergency, but actually **inside** the warning zo
 
 ### Critical Alert: Inside Emergency Warning Zone
 
-This automation fires when the Emergency Warning containment sensor turns on. Check the official warning for protective actions; the automation does not infer evacuation or shelter instructions.
+This earlier example ran when the Emergency Warning containment sensor turned on.
 
 > **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
@@ -877,7 +885,7 @@ automation:
 
 ### Filter Entered Events by Alert Level
 
-Only trigger for specific warning levels:
+This earlier example filtered on warning level:
 
 > **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
@@ -979,7 +987,7 @@ automation:
 
 ### Periodic Reminder While Inside Zone
 
-The `abc_emergency_inside_polygon` event fires on each update while inside a zone. Use it for periodic reminders:
+The `abc_emergency_inside_polygon` event fires on each update while inside a zone. An earlier example used it for reminders:
 
 > **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
@@ -1132,7 +1140,7 @@ The integration fires Home Assistant events when **new incidents** are detected.
 
 ### Why Use Events?
 
-- **Per-incident notifications** - Get alerted for each new incident, not just when counts change
+- **Per-incident events** - One event for each new incident, not only a change in counts
 - **Rich incident data** - Event payload contains all incident details for use in templates
 - **Type-specific triggers** - Trigger only on bushfires, floods, storms, etc.
 - **Instance awareness** - Event data identifies which integration instance detected the incident
@@ -1234,7 +1242,7 @@ automation:
 
 ### Filter by Instance
 
-If you have multiple integration instances (e.g., home, office, beach house), filter events by instance:
+If you have multiple integration instances (e.g., home, office, beach house), an earlier example filtered events by instance:
 
 > **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
@@ -1278,7 +1286,7 @@ To see current warnings, check the entry's entities, such as its `inside_emergen
 
 ### Filter by Distance
 
-Only alert for incidents within a certain distance. A person entry's event gives
+This earlier example filtered on distance. A person entry's event gives
 [no distance](activity-timeline.md#location-privacy), so this example's condition passes all of them. It
 says `NEARBY` only when the event gives a distance:
 
@@ -1320,7 +1328,7 @@ automation:
 
 ### Filter by Alert Level
 
-Only trigger for serious warnings:
+This earlier example filtered on warning level:
 
 > **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
@@ -1428,7 +1436,7 @@ The visual automation editor offers these choices for one ABC Emergency entry:
 
 Each option takes a config entry and an optional hazard (`event_type`).
 
-Decision: the minimum Home Assistant Core is the repository floor 2024.12.0 (set by #133), because the floor is already the supported minimum. Where that Core lacks the class-based trigger and condition API, the module does not import, nothing is registered, and the blueprints remain the fallback.
+Decision: the minimum Home Assistant Core is the repository floor 2024.12.0 (set by #133), because the floor is already the supported minimum. Where that Core lacks the class-based trigger and condition API, the module does not import, nothing is registered, and this project offers no replacement: the blueprints are withdrawn.
 
 ---
 

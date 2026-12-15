@@ -1,12 +1,14 @@
 # Scripts Guide
 
-> **No automation, script or blueprint here is offered as a way to be warned.** Instead,
-> follow your state or territory emergency service and its official warnings.
-> In a life-threatening emergency, call 000.
+> **This documentation has no tested way to send you a warning.** The integration shows warning
+> data in Home Assistant and does not notify anyone by itself. Its blueprints and alert examples
+> are withdrawn, so do not rely on it to tell you about a warning. Instead,
+> follow your state or territory emergency service and its official warnings, and check
+> [ABC Emergency](https://www.abc.net.au/emergency). In a life-threatening emergency, call 000.
 
 Home Assistant script examples for ABC Emergency. Several are withdrawn; read the notice beside an example before you use it.
 
-Scripts are reusable sequences of actions that can be triggered by automations, buttons, voice commands, or the UI.
+Scripts are reusable sequences of actions.
 
 ---
 

@@ -1093,3 +1093,70 @@ def test_periodic_reminder_blueprint_says_to_keep_monitoring() -> None:
     )
 
     assert "Continue to monitor" in source
+
+
+# Prose, not only examples, must not send anyone to build an alert on this data.
+DIRECTS = re.compile(
+    r"\b(?:set up|configure|create|layer|send|use)\b(?![^.|]{0,20}radi)[^.|]{0,45}"
+    r"\b(?:alerts?|notifications?|push|TTS|sirens?|lights?|automations)\b"
+    r"|\bget (?:notified|alerted)\b|\bautomate your\b|\bkeep(?:ing)? you[^.]*\bsafe\b"
+    r"|\btells you when\b|\bknow (?:exactly|when|if)\b|real-time [^.<]*\balerts\b"
+    r"|remain the fallback|use multiple channels|test your automations|ensure your automations"
+    r"|avoid notification spam|for (?:less )?(?:urgent|critical) (?:updates|warnings|alerts)"
+    r"|\bget alerts\b|\btrack alerts\b|\balerts (?:within|for)\b|\balerting when\b|\btrigger on\b"
+    r"|fast enough for emergency",
+    re.IGNORECASE,
+)
+DENIES = re.compile(r"\b(?:no|not|never|cannot|withdrawn)\b", re.IGNORECASE)
+RISK = "This documentation has no tested way to send you a warning."
+
+
+def test_no_prose_directs_anyone_to_build_alerts() -> None:
+    directed = []
+    for path in _markdown():
+        if path.name in ("CHANGELOG.md", "CLAUDE.md", "CONTRIBUTING.md"):
+            continue
+        for line in _prose(str(path.relative_to(ROOT))).splitlines():
+            for sentence in re.split(r"(?<=[.!?:])\s+", line):
+                if DIRECTS.search(sentence) and not DENIES.search(sentence):
+                    directed.append(f"{path.relative_to(ROOT)}: {sentence.strip()[:90]}")
+
+    assert directed == []
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "README.md",
+        "docs/getting-started.md",
+        "docs/automations.md",
+        "docs/containment-safety.md",
+        "docs/notifications.md",
+    ],
+)
+def test_setup_pages_state_the_risk_and_the_official_route(document: str) -> None:
+    text = " ".join(line.lstrip("> ") for line in _page(document).splitlines())
+
+    for needed in (RISK, OFFICIAL_ROUTE, "https://www.abc.net.au/emergency", "call 000"):
+        assert needed in text
+
+
+def test_setup_guide_keeps_the_warning_sensors_discoverable() -> None:
+    steps = _page("docs/getting-started.md").split("## Next Steps", 1)[1].split("\n## ", 1)[0]
+
+    assert "entities.md#binary-sensors" in steps
+    assert "notifications.md" not in steps
+
+
+async def test_integration_alone_shows_a_warning_and_notifies_nobody(load: Any) -> None:
+    person = await load(SYDNEY)
+    services = ("mobile_app_your_phone", "persistent_notification")
+    calls = [async_mock_service(person.hass, "notify", name) for name in services]
+    created = async_mock_service(person.hass, "persistent_notification", "create")
+
+    person.feed.warnings = [_covering_warning(SYDNEY)]
+    await person.refresh()
+
+    assert person.entity("emergency_warning", "binary_sensor").state == "on"
+    assert calls == [[], []]
+    assert created == []

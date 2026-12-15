@@ -1,8 +1,10 @@
 # Entities Reference
 
-> **No automation, script or blueprint here is offered as a way to be warned.** Instead,
-> follow your state or territory emergency service and its official warnings.
-> In a life-threatening emergency, call 000.
+> **This documentation has no tested way to send you a warning.** The integration shows warning
+> data in Home Assistant and does not notify anyone by itself. Its blueprints and alert examples
+> are withdrawn, so do not rely on it to tell you about a warning. Instead,
+> follow your state or territory emergency service and its official warnings, and check
+> [ABC Emergency](https://www.abc.net.au/emergency). In a life-threatening emergency, call 000.
 
 Complete documentation for all entities created by ABC Emergency for Home Assistant.
 
@@ -57,7 +59,7 @@ For ABC Emergency, binary sensors indicate whether a condition is true:
 - `on` = Alert is active
 - `off` = The last check found no matching incident. This does not confirm safety; see [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
 
-Binary sensors are ideal for automation triggers because the state change from `off` to `on` is easy to detect.
+A change from `off` to `on` can be read by an automation.
 
 </details>
 
@@ -532,7 +534,7 @@ containing_count: 1
 
 ## Binary Sensors
 
-Binary sensors are created for all instance types and are ideal for automations.
+Binary sensors are created for all instance types.
 
 ### active_alert
 
@@ -591,7 +593,7 @@ For State mode:
 
 **Description:** Indicates Watch and Act level or higher affecting the monitored area, whether nearby or containing your monitored point. Conditions are changing and you should prepare to take action.
 
-**Note:** This sensor is "on" for both Watch and Act AND Emergency Warning levels, making it useful for "at least this severity" automations.
+**Note:** This sensor is "on" for both Watch and Act AND Emergency Warning levels.
 
 **Attributes:** Same structure as `emergency_warning`, but includes incidents at both levels.
 
@@ -762,7 +764,7 @@ incidents:
 
 ## Containment Events
 
-The integration fires events when your containment status changes. These are useful for automation triggers.
+The integration fires events when your containment status changes. They describe what a check saw, not delivery of a warning.
 
 > **Important:** For comprehensive containment documentation, containment sensors and events (its blueprints are withdrawn), see the **[Containment Safety Guide](containment-safety.md)**.
 
@@ -801,7 +803,7 @@ Same event data structure as `abc_emergency_entered_polygon`.
 
 ### abc_emergency_inside_polygon
 
-Fired on **each update** while inside a polygon. Useful for periodic reminders.
+Fired on **each update** while inside a polygon. A missed check fires nothing.
 
 Same event data structure as `abc_emergency_entered_polygon`.
 

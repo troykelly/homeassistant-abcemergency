@@ -15,6 +15,7 @@ names only on a Core that reads it. It never removes the entry ID.
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, get_args
 
 from homeassistant.config_entries import ConfigEntryState
@@ -31,6 +32,7 @@ from .const import (
 )
 from .coverage_status import assess_coverage
 from .entity import entity_source_for_entry
+from .warning_levels import MAX_FUTURE_SKEW, warning_freshness
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -70,11 +72,22 @@ def _known_types(counts: dict[str, int]) -> dict[str, int]:
 
 
 def _freshness_counts(incidents: list[EmergencyIncident]) -> dict[str, int]:
-    """Count seen warnings by source age label: no time, ID or text leaves here."""
+    """Count seen warnings by source age at this report; no time or ID leaves here.
+
+    The label that was set at poll time is not used: it goes stale during an
+    outage. Age is read again from each validated source time, against one UTC
+    time for the whole report. A missing time, or one later than this report
+    allows, is ``unknown``. A recent time proves neither complete coverage nor
+    which of several duplicates won (#282).
+    """
+    now = datetime.now(UTC)
     counts: dict[str, int] = {}
     for incident in incidents:
-        label = incident.warning_freshness
-        key = label if label in ("current", "stale") else "unknown"
+        updated = incident.updated
+        if updated is None or updated.tzinfo is None or updated - now > MAX_FUTURE_SKEW:
+            key = "unknown"
+        else:
+            key, _ = warning_freshness(updated, now)
         counts[key] = counts.get(key, 0) + 1
     return counts
 

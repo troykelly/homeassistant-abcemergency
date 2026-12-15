@@ -12,13 +12,20 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
 
 from custom_components.abcemergency.diagnostics import async_get_config_entry_diagnostics
 
 from .test_diagnostics_coverage import (
+    MALFORMED,
+    PERSON,
     _emergency,
     _load,
+    _person_entry,
+    _place_person,
     _refresh,
     _response,
     _zone_entry,
@@ -99,3 +106,140 @@ async def test_unloaded_entry_reports_no_freshness(hass: HomeAssistant, fetch: A
     await hass.async_block_till_done()
 
     assert await _freshness(hass, entry) is None
+
+
+# --- The served file, with a clock that moves (report-time freshness) ---------
+
+
+async def _served(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator, entry: object
+) -> dict[str, object]:
+    """Return the ``data`` section of the file that Home Assistant serves."""
+    client = await hass_client()
+    response = await client.get(f"/api/diagnostics/config_entry/{entry.entry_id}")  # type: ignore[attr-defined]
+    assert response.status == 200
+    text = await response.text()
+    data = json.loads(text)["data"]
+    serialized = json.dumps(data)
+    for secret in ("Wallaby", "Quokka", "Zanzibar", PERSON, "AUREMER", "151.2", "-33.8", "2026-"):
+        assert secret not in serialized
+    assert isinstance(data, dict)
+    return data
+
+
+def _at(delta: timedelta) -> str:
+    return (datetime.now(UTC) + delta).isoformat()
+
+
+async def test_outage_ages_a_warning_past_three_hours(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A 2h59m warning is stale in the file once the outage crosses 3 hours."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()  # sign in at real time, before the clock is moved
+    freezer.move_to(datetime.now(UTC))  # token times stay valid
+    fetch.return_value = _response(_dated("A-1", _at(-timedelta(hours=2, minutes=59))))
+    entry = _zone_entry()
+    await _load(hass, entry)
+    assert (await _served(hass, hass_client, entry))["source_freshness"] == {"current": 1}
+
+    fetch.side_effect = TimeoutError("raw")
+    freezer.tick(timedelta(minutes=3))
+    await _refresh(hass, entry)
+    data = await _served(hass, hass_client, entry)
+
+    assert data["coverage_status"] == "failed"
+    assert data["counts_basis"] == "earlier_check"
+    assert data["source_freshness"] == {"stale": 1}
+
+
+async def test_seen_snapshot_ages_too(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Warnings kept from an earlier check age with the clock."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()  # sign in at real time, before the clock is moved
+    freezer.move_to(datetime.now(UTC))  # token times stay valid
+    fetch.return_value = _response(_dated("A-1", _at(-timedelta(hours=2, minutes=59))))
+    entry = _zone_entry()
+    await _load(hass, entry)
+    fetch.return_value = _response(MALFORMED)  # lists none, with a gap
+    freezer.tick(timedelta(minutes=3))
+    await _refresh(hass, entry)
+    data = await _served(hass, hass_client, entry)
+
+    assert data["counts_basis"] == "unconfirmed"
+    assert data["source_freshness"] == {"stale": 1}
+
+
+async def test_clock_rollback_and_future_time_are_unknown(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A warning dated after the report time proves nothing."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()  # sign in at real time, before the clock is moved
+    freezer.move_to(datetime.now(UTC))  # token times stay valid
+    now = datetime.now(UTC)
+    fetch.return_value = _response(_dated("A-1", _at(-timedelta(minutes=10))))
+    entry = _zone_entry()
+    await _load(hass, entry)
+
+    freezer.move_to(now - timedelta(hours=1))
+    report = await async_get_config_entry_diagnostics(hass, entry)
+
+    assert report["source_freshness"] == {"unknown": 1}
+
+
+async def test_duplicates_are_only_counted_as_seen(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A fresh time proves neither coverage nor which duplicate won (#282)."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()  # sign in at real time, before the clock is moved
+    freezer.move_to(datetime.now(UTC))  # token times stay valid
+    fetch.return_value = _response(
+        _dated("A-1", _at(-timedelta(minutes=5))), _dated("A-1", _at(-timedelta(hours=9)))
+    )
+    entry = _zone_entry()
+    await _load(hass, entry)
+    data = await _served(hass, hass_client, entry)
+
+    assert data["coverage_status"] == "completeness_unverified"
+    assert data["feed_incomplete"] is None
+    assert sum(data["source_freshness"].values()) == data["total_count"]  # type: ignore[union-attr]
+
+
+async def test_two_person_entries_share_data_only(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Each file's data section holds nothing of the other entry (#288 is not claimed fixed)."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()  # sign in at real time, before the clock is moved
+    freezer.move_to(datetime.now(UTC))  # token times stay valid
+    fetch.return_value = _response(_dated("A-1", _at(-timedelta(minutes=5))))
+    _place_person(hass, -33.8688, 151.2093)
+    person, zone = _person_entry(), _zone_entry()
+    await _load(hass, person)
+    await _load(hass, zone)
+
+    for entry, foreign in ((person, zone), (zone, person)):
+        client = await hass_client()
+        response = await client.get(f"/api/diagnostics/config_entry/{entry.entry_id}")
+        data = json.dumps(json.loads(await response.text())["data"])
+        assert foreign.entry_id not in data
+        assert '"source_freshness": {"current": 1}' in data

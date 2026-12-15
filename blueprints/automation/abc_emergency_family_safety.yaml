@@ -1,0 +1,114 @@
+blueprint:
+  name: ABC Emergency - Family Safety Monitor
+  description: >
+    Monitor alerts near a family member and notify when they enter an emergency zone.
+    Use Person Mode integration instances to track family members.
+    Notifications render the single incident the integration selected for the
+    family member (the nearest incident sensor's notification_incident attribute):
+    its own official tier, headline and distance. An incident without an official
+    tier is reported as a hazard with no official warning level.
+  domain: automation
+  source_url: https://github.com/troykelly/homeassistant-abcemergency/blob/main/blueprints/automation/abc_emergency_family_safety.yaml
+  input:
+    family_member_alert_sensor:
+      name: Family Member Alert Sensor (Compatibility)
+      description: Retained for existing blueprint configurations. Notifications are driven by the selected incident sensor to avoid stale or duplicate alerts.
+      selector:
+        entity:
+          filter:
+            - integration: abcemergency
+              domain: binary_sensor
+    family_member_nearest_sensor:
+      name: Family Member Nearest Incident Sensor
+      description: The nearest incident sensor for the family member (e.g., sensor.abc_emergency_dad_nearest_incident)
+      selector:
+        entity:
+          filter:
+            - integration: abcemergency
+              domain: sensor
+    family_member_name:
+      name: Family Member Name
+      description: Name to use in notifications (e.g., "Dad", "Mum", "Sarah")
+      default: "Family Member"
+      selector:
+        text:
+    notify_device:
+      name: Notification Device
+      description: The mobile device to send notifications to
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+    only_warn_for_warnings:
+      name: Only Notify for Official Warnings
+      description: >-
+        Only notify when the selected incident carries an official warning tier
+        (Advice, Watch and Act, Emergency Warning), not just any incident. Notifies
+        again when that tier changes, for example an escalation.
+      default: false
+      selector:
+        boolean:
+    warning_sensor:
+      name: Warning Level Sensor (Optional)
+      description: >-
+        Retained for compatibility and no longer required: official warnings are read
+        from the selected incident record of the nearest incident sensor.
+      default: {}
+      selector:
+        entity:
+          filter:
+            - integration: abcemergency
+              domain: binary_sensor
+
+mode: queued
+max: 10
+
+trigger_variables:
+  nearest_sensor: !input family_member_nearest_sensor
+
+trigger:
+  # Watch the selected incident entity rather than the aggregate alert sensor:
+  # the selected record can change between tiered and untiered while the alert
+  # sensor remains on, and coordinator entity updates are asynchronous.
+  - platform: state
+    entity_id: !input family_member_nearest_sensor
+    id: selected_incident
+  # A new selection or tier change triggers from the nearest-incident entity.
+
+variables:
+  member_name: !input family_member_name
+  check_warnings: !input only_warn_for_warnings
+  incident: "{{ (trigger.to_state.attributes.get('notification_incident') or {}) if trigger.id == 'selected_incident' and trigger.to_state else (state_attr(nearest_sensor, 'notification_incident') or {}) }}"
+  previous_incident: >-
+    {{ (trigger.from_state.attributes.get('notification_incident') or {}) if trigger.id == 'selected_incident' and trigger.from_state else {} }}
+  tier: "{{ incident.get('official_warning_tier') or '' }}"
+
+condition:
+  # Tiered incidents notify from their tier trigger only (never twice).
+  # State-trigger attribute refreshes are common (for example warning age), so
+  # only notify when a real selected incident id or tier changes. Empty/newly
+  # unavailable selection is a clear/outage, not an incident notification.
+  - >-
+    {{ trigger.id == 'selected_incident'
+       and incident.get('id')
+       and (
+         incident.get('id') != previous_incident.get('id')
+         or tier != (previous_incident.get('official_warning_tier') or '')
+       )
+       and (tier != '' or not check_warnings) }}
+
+action:
+  - device_id: !input notify_device
+    domain: mobile_app
+    type: notify
+    title: >-
+      {% if tier %}{{ tier }} near {{ member_name }}{% else %}Emergency Near {{ member_name }}{% endif %}
+    message: >-
+      {% if tier %}{{ tier }}{% else %}Hazard{% endif %} near {{ member_name }}'s location.
+      {{ incident.get('event_type') or 'Incident' }}:
+      {{ incident.get('headline') or ('Incident ' ~ incident.get('id', 'unknown')) }}.
+      {% if incident.get('contains_point') %}Warning area includes {{ member_name }}'s location.{% endif %}
+      {% if incident.get('distance_km') is not none %}Distance: {{ incident.get('distance_km') }} km.{% else %}Distance unknown.{% endif %}
+      {% if not tier %}No official warning level has been issued for this incident.{% endif %}
+    data:
+      priority: high

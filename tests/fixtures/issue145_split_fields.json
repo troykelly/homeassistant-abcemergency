@@ -1,0 +1,18 @@
+{
+  "id": "AUREMER-cc015fac36fefd0b616941bc93236ee9",
+  "headline": "Extreme heatwave warning for New South Wales",
+  "to": "/emergency/warning/AUREMER-cc015fac36fefd0b616941bc93236ee9",
+  "alertLevelInfoPrepared": {
+    "text": "",
+    "abcAlertLevel": "20",
+    "abcEventType": "Severe Weather",
+    "level": "extreme",
+    "style": "minor"
+  },
+  "emergencyTimestampPrepared": {
+    "updatedTime": "2026-12-04T06:33:00+00:00"
+  },
+  "eventLabelPrepared": {"labelText": "Extreme Heat", "icon": "heat"},
+  "cardBody": {"type": null, "size": null, "status": null, "source": "Australian Government Bureau of Meteorology"},
+  "geometry": {"type": "Point", "coordinates": [151.2, -33.8]}
+}

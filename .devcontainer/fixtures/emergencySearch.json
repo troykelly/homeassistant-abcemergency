@@ -1,0 +1,285 @@
+{
+  "_comment": "SYNTHETIC development fixture for the abcemergency dev Home Assistant. Not live ABC data. Served by .devcontainer/fixture_server.py as /emergency-web/api/emergencySearch for every state.",
+  "emergencies": [
+    {
+      "id": "SYNTHETIC-1",
+      "headline": "SYNTHETIC Bushfire, Lane Cove (Emergency)",
+      "to": "/emergency/warning/SYNTHETIC-1",
+      "alertLevelInfoPrepared": {
+        "text": "Emergency",
+        "level": "extreme",
+        "style": "extreme"
+      },
+      "emergencyTimestampPrepared": {
+        "date": "2026-12-05T00:00:00+00:00",
+        "formattedTime": "2026-12-05T00:00:00+00:00",
+        "prefix": "Updated",
+        "updatedTime": "2026-12-05T00:00:00+00:00"
+      },
+      "eventLabelPrepared": {
+        "icon": "fire",
+        "labelText": "Bushfire"
+      },
+      "cardBody": {
+        "type": "Bushfire",
+        "size": null,
+        "status": "Going",
+        "source": "SYNTHETIC fixture (not live data)"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              151.1,
+              -33.8
+            ],
+            [
+              151.3,
+              -33.8
+            ],
+            [
+              151.3,
+              -33.95
+            ],
+            [
+              151.1,
+              -33.95
+            ],
+            [
+              151.1,
+              -33.8
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "id": "SYNTHETIC-2",
+      "headline": "SYNTHETIC Grass Fire, Penrith (Watch and Act)",
+      "to": "/emergency/warning/SYNTHETIC-2",
+      "alertLevelInfoPrepared": {
+        "text": "Watch and Act",
+        "level": "severe",
+        "style": "severe"
+      },
+      "emergencyTimestampPrepared": {
+        "date": "2026-12-05T00:00:00+00:00",
+        "formattedTime": "2026-12-05T00:00:00+00:00",
+        "prefix": "Updated",
+        "updatedTime": "2026-12-05T00:00:00+00:00"
+      },
+      "eventLabelPrepared": {
+        "icon": "fire",
+        "labelText": "Grass Fire"
+      },
+      "cardBody": {
+        "type": "Grass Fire",
+        "size": null,
+        "status": "Going",
+        "source": "SYNTHETIC fixture (not live data)"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          150.69,
+          -33.75
+        ]
+      }
+    },
+    {
+      "id": "SYNTHETIC-3",
+      "headline": "SYNTHETIC Flood, Windsor (Advice)",
+      "to": "/emergency/warning/SYNTHETIC-3",
+      "alertLevelInfoPrepared": {
+        "text": "Advice",
+        "level": "moderate",
+        "style": "moderate"
+      },
+      "emergencyTimestampPrepared": {
+        "date": "2026-12-05T00:00:00+00:00",
+        "formattedTime": "2026-12-05T00:00:00+00:00",
+        "prefix": "Updated",
+        "updatedTime": "2026-12-05T00:00:00+00:00"
+      },
+      "eventLabelPrepared": {
+        "icon": "weather",
+        "labelText": "Flood"
+      },
+      "cardBody": {
+        "type": "Flood",
+        "size": null,
+        "status": "Going",
+        "source": "SYNTHETIC fixture (not live data)"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          150.82,
+          -33.61
+        ]
+      }
+    },
+    {
+      "id": "SYNTHETIC-4",
+      "headline": "SYNTHETIC Storm, Wollongong (Advice)",
+      "to": "/emergency/warning/SYNTHETIC-4",
+      "alertLevelInfoPrepared": {
+        "text": "Advice",
+        "level": "moderate",
+        "style": "moderate"
+      },
+      "emergencyTimestampPrepared": {
+        "date": "2026-12-05T00:00:00+00:00",
+        "formattedTime": "2026-12-05T00:00:00+00:00",
+        "prefix": "Updated",
+        "updatedTime": "2026-12-05T00:00:00+00:00"
+      },
+      "eventLabelPrepared": {
+        "icon": "weather",
+        "labelText": "Storm"
+      },
+      "cardBody": {
+        "type": "Storm",
+        "size": null,
+        "status": "Going",
+        "source": "SYNTHETIC fixture (not live data)"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          150.89,
+          -34.42
+        ]
+      }
+    },
+    {
+      "id": "SYNTHETIC-5",
+      "headline": "SYNTHETIC Burn Off, Newcastle (Information)",
+      "to": "/emergency/warning/SYNTHETIC-5",
+      "alertLevelInfoPrepared": {
+        "text": "",
+        "level": "minor",
+        "style": "minor"
+      },
+      "emergencyTimestampPrepared": {
+        "date": "2026-12-05T00:00:00+00:00",
+        "formattedTime": "2026-12-05T00:00:00+00:00",
+        "prefix": "Updated",
+        "updatedTime": "2026-12-05T00:00:00+00:00"
+      },
+      "eventLabelPrepared": {
+        "icon": "fire",
+        "labelText": "Burn Off"
+      },
+      "cardBody": {
+        "type": "Burn Off",
+        "size": null,
+        "status": "Going",
+        "source": "SYNTHETIC fixture (not live data)"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          151.78,
+          -32.93
+        ]
+      }
+    }
+  ],
+  "features": [
+    {
+      "type": "Feature",
+      "id": "SYNTHETIC-1",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          0,
+          0
+        ]
+      },
+      "properties": {
+        "id": "SYNTHETIC-1",
+        "state": "nsw",
+        "headline": "SYNTHETIC Bushfire, Lane Cove (Emergency)"
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "SYNTHETIC-2",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          0,
+          0
+        ]
+      },
+      "properties": {
+        "id": "SYNTHETIC-2",
+        "state": "nsw",
+        "headline": "SYNTHETIC Grass Fire, Penrith (Watch and Act)"
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "SYNTHETIC-3",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          0,
+          0
+        ]
+      },
+      "properties": {
+        "id": "SYNTHETIC-3",
+        "state": "nsw",
+        "headline": "SYNTHETIC Flood, Windsor (Advice)"
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "SYNTHETIC-4",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          0,
+          0
+        ]
+      },
+      "properties": {
+        "id": "SYNTHETIC-4",
+        "state": "nsw",
+        "headline": "SYNTHETIC Storm, Wollongong (Advice)"
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "SYNTHETIC-5",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          0,
+          0
+        ]
+      },
+      "properties": {
+        "id": "SYNTHETIC-5",
+        "state": "nsw",
+        "headline": "SYNTHETIC Burn Off, Newcastle (Information)"
+      }
+    }
+  ],
+  "mapBound": [
+    [
+      150.0,
+      -35.0
+    ],
+    [
+      152.0,
+      -32.0
+    ]
+  ],
+  "stateName": "nsw",
+  "incidentsNumber": 5,
+  "stateCount": 5
+}

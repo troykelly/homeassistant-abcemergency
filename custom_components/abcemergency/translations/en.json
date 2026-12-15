@@ -1,0 +1,445 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "ABC Emergency",
+        "description": "What would you like to monitor?",
+        "data": {
+          "instance_type": "Monitoring type"
+        }
+      },
+      "state": {
+        "title": "Select State/Territory",
+        "description": "Select the Australian state or territory to monitor for emergencies.",
+        "data": {
+          "state": "State/Territory"
+        }
+      },
+      "zone_name": {
+        "title": "Zone Configuration",
+        "description": "Configure a monitoring zone for proximity-based alerts.",
+        "data": {
+          "zone_name": "Zone name",
+          "location": "Location"
+        }
+      },
+      "zone_radius_mode": {
+        "title": "Alert radii",
+        "description": "Choose how to set the distances from this location.\n\nDefault radii: Bushfire {bushfire} · Earthquake {earthquake} · Storm {storm} · Flood {flood} · Structure fire {fire} · Extreme heat {heat} · Other incidents {other}.\n\nA radius sets which incidents count as nearby. Warning-area coverage is separate: the Inside sensors turn on when a warning area contains the location, whatever the radius.",
+        "data": {
+          "radius_mode": "How do you want to set the radii?"
+        }
+      },
+      "zone_radius": {
+        "title": "Alert Radii by Incident Type",
+        "description": "Submit creates the entry with these values.\n\nA radius sets which incidents count as nearby. Warning-area coverage is separate: the Inside sensors turn on when a warning area contains the location, whatever the radius.",
+        "data": {
+          "radius_bushfire": "Bushfire radius",
+          "radius_earthquake": "Earthquake radius",
+          "radius_storm": "Storm radius",
+          "radius_flood": "Flood radius",
+          "radius_fire": "Structure fire radius",
+          "radius_heat": "Extreme heat radius",
+          "radius_other": "Other incidents radius"
+        },
+        "data_description": {
+          "radius_bushfire": "Whole kilometres, 1 to 500.",
+          "radius_earthquake": "Whole kilometres, 1 to 500.",
+          "radius_storm": "Whole kilometres, 1 to 500.",
+          "radius_flood": "Whole kilometres, 1 to 500.",
+          "radius_fire": "Whole kilometres, 1 to 500.",
+          "radius_heat": "Whole kilometres, 1 to 500.",
+          "radius_other": "Whole kilometres, 1 to 500."
+        }
+      },
+      "zone_radius_all": {
+        "title": "One radius for all types",
+        "description": "Default radii: Bushfire {bushfire} · Earthquake {earthquake} · Storm {storm} · Flood {flood} · Structure fire {fire} · Extreme heat {heat} · Other incidents {other}.\n\nNothing is saved until you confirm on the review screen.",
+        "data": {
+          "radius_all": "Radius for all incident types",
+          "keep_types": "Types that keep their own value"
+        },
+        "data_description": {
+          "radius_all": "Whole kilometres, 1 to 500.",
+          "keep_types": "A ticked type keeps its default radius, or the value you edited. All other types use the radius above. Types already ticked are only a suggestion based on the values, not a saved choice."
+        }
+      },
+      "zone_radius_review": {
+        "title": "Review alert radii",
+        "description": "Shared radius: **{shared}**. Types with their own value: **{count}**.\n\n| Incident type | Default | Own value | Final |\n|:--|--:|--:|--:|\n| Bushfire | {bushfire_now} | {bushfire_own} | **{bushfire_new}** |\n| Earthquake | {earthquake_now} | {earthquake_own} | **{earthquake_new}** |\n| Storm | {storm_now} | {storm_own} | **{storm_new}** |\n| Flood | {flood_now} | {flood_own} | **{flood_new}** |\n| Structure fire | {fire_now} | {fire_own} | **{fire_new}** |\n| Extreme heat | {heat_now} | {heat_own} | **{heat_new}** |\n| Other incidents | {other_now} | {other_own} | **{other_new}** |\n\nNothing has been created yet.",
+        "data": {
+          "radius_action": "What do you want to do?"
+        }
+      },
+      "zone_radius_edit": {
+        "title": "Edit individual radii",
+        "description": "Next returns to the review screen. Nothing is created yet.",
+        "data": {
+          "radius_bushfire": "Bushfire radius",
+          "radius_earthquake": "Earthquake radius",
+          "radius_storm": "Storm radius",
+          "radius_flood": "Flood radius",
+          "radius_fire": "Structure fire radius",
+          "radius_heat": "Extreme heat radius",
+          "radius_other": "Other incidents radius"
+        },
+        "data_description": {
+          "radius_bushfire": "Whole kilometres, 1 to 500.",
+          "radius_earthquake": "Whole kilometres, 1 to 500.",
+          "radius_storm": "Whole kilometres, 1 to 500.",
+          "radius_flood": "Whole kilometres, 1 to 500.",
+          "radius_fire": "Whole kilometres, 1 to 500.",
+          "radius_heat": "Whole kilometres, 1 to 500.",
+          "radius_other": "Whole kilometres, 1 to 500."
+        }
+      },
+      "person": {
+        "title": "Select Person",
+        "description": "Select a person entity to monitor. The integration will track emergencies near this person's current location.",
+        "data": {
+          "person_entity_id": "Person"
+        }
+      },
+      "person_radius_mode": {
+        "title": "Alert radii",
+        "description": "Choose how to set the distances from the person.\n\nDefault radii: Bushfire {bushfire} · Earthquake {earthquake} · Storm {storm} · Flood {flood} · Structure fire {fire} · Extreme heat {heat} · Other incidents {other}.\n\nA radius sets which incidents count as nearby. Warning-area coverage is separate: the Inside sensors turn on when a warning area contains the location, whatever the radius.",
+        "data": {
+          "radius_mode": "How do you want to set the radii?"
+        }
+      },
+      "person_radius": {
+        "title": "Alert Radii by Incident Type",
+        "description": "Submit creates the entry with these values.\n\nA radius sets which incidents count as nearby. Warning-area coverage is separate: the Inside sensors turn on when a warning area contains the location, whatever the radius.",
+        "data": {
+          "radius_bushfire": "Bushfire radius",
+          "radius_earthquake": "Earthquake radius",
+          "radius_storm": "Storm radius",
+          "radius_flood": "Flood radius",
+          "radius_fire": "Structure fire radius",
+          "radius_heat": "Extreme heat radius",
+          "radius_other": "Other incidents radius"
+        },
+        "data_description": {
+          "radius_bushfire": "Whole kilometres, 1 to 500.",
+          "radius_earthquake": "Whole kilometres, 1 to 500.",
+          "radius_storm": "Whole kilometres, 1 to 500.",
+          "radius_flood": "Whole kilometres, 1 to 500.",
+          "radius_fire": "Whole kilometres, 1 to 500.",
+          "radius_heat": "Whole kilometres, 1 to 500.",
+          "radius_other": "Whole kilometres, 1 to 500."
+        }
+      },
+      "person_radius_all": {
+        "title": "One radius for all types",
+        "description": "Default radii: Bushfire {bushfire} · Earthquake {earthquake} · Storm {storm} · Flood {flood} · Structure fire {fire} · Extreme heat {heat} · Other incidents {other}.\n\nNothing is saved until you confirm on the review screen.",
+        "data": {
+          "radius_all": "Radius for all incident types",
+          "keep_types": "Types that keep their own value"
+        },
+        "data_description": {
+          "radius_all": "Whole kilometres, 1 to 500.",
+          "keep_types": "A ticked type keeps its default radius, or the value you edited. All other types use the radius above. Types already ticked are only a suggestion based on the values, not a saved choice."
+        }
+      },
+      "person_radius_review": {
+        "title": "Review alert radii",
+        "description": "Shared radius: **{shared}**. Types with their own value: **{count}**.\n\n| Incident type | Default | Own value | Final |\n|:--|--:|--:|--:|\n| Bushfire | {bushfire_now} | {bushfire_own} | **{bushfire_new}** |\n| Earthquake | {earthquake_now} | {earthquake_own} | **{earthquake_new}** |\n| Storm | {storm_now} | {storm_own} | **{storm_new}** |\n| Flood | {flood_now} | {flood_own} | **{flood_new}** |\n| Structure fire | {fire_now} | {fire_own} | **{fire_new}** |\n| Extreme heat | {heat_now} | {heat_own} | **{heat_new}** |\n| Other incidents | {other_now} | {other_own} | **{other_new}** |\n\nNothing has been created yet.",
+        "data": {
+          "radius_action": "What do you want to do?"
+        }
+      },
+      "person_radius_edit": {
+        "title": "Edit individual radii",
+        "description": "Next returns to the review screen. Nothing is created yet.",
+        "data": {
+          "radius_bushfire": "Bushfire radius",
+          "radius_earthquake": "Earthquake radius",
+          "radius_storm": "Storm radius",
+          "radius_flood": "Flood radius",
+          "radius_fire": "Structure fire radius",
+          "radius_heat": "Extreme heat radius",
+          "radius_other": "Other incidents radius"
+        },
+        "data_description": {
+          "radius_bushfire": "Whole kilometres, 1 to 500.",
+          "radius_earthquake": "Whole kilometres, 1 to 500.",
+          "radius_storm": "Whole kilometres, 1 to 500.",
+          "radius_flood": "Whole kilometres, 1 to 500.",
+          "radius_fire": "Whole kilometres, 1 to 500.",
+          "radius_heat": "Whole kilometres, 1 to 500.",
+          "radius_other": "Whole kilometres, 1 to 500."
+        }
+      },
+      "reconfigure_state": {
+        "title": "Change Monitored State/Territory",
+        "description": "Replace the state or territory this entry monitors. Existing automations that reference its entities keep working.",
+        "data": {
+          "state": "State/Territory"
+        }
+      },
+      "reconfigure_zone": {
+        "title": "Change Monitored Location",
+        "description": "Replace the property or location this entry monitors. Existing automations that reference its entities keep working.",
+        "data": {
+          "zone_name": "Zone name",
+          "location": "Location"
+        }
+      },
+      "reconfigure_person": {
+        "title": "Change Monitored Person",
+        "description": "Replace the person entity this entry monitors. Existing automations that reference its entities keep working.",
+        "data": {
+          "person_entity_id": "Person"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to ABC Emergency API",
+      "api_error": "ABC Emergency API returned an error. Please try again later.",
+      "unknown": "Unexpected error occurred. Check logs for details.",
+      "name_required": "Please enter a zone name",
+      "unsupported_location": "The selected point is outside the ABC Emergency coverage area (Australia). Move the pin to a location within an Australian state or territory.",
+      "person_required": "Please select a person entity",
+      "whole_km": "Enter a whole number of kilometres from 1 to 500."
+    },
+    "abort": {
+      "already_configured": "This configuration is already set up",
+      "already_in_progress": "Setup for this person or location is still active, even if you cannot see its dialog. Look in other browser tabs and devices. If you find the dialog, finish setup there, or cancel it with the X button and then start again. If you cannot find it, this message cannot cancel it. Closing this message or trying again does not clear it.",
+      "reconfigure_successful": "The monitored target was updated successfully.",
+      "reconfigure_unsupported": "This entry type does not support reconfiguration.",
+      "radius_setup_cancelled": "Setup cancelled. No entry was created."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "ABC Emergency Options"
+      },
+      "radius_mode": {
+        "title": "Alert radii",
+        "description": "Choose how to set the distances.\n\nCurrent radii: Bushfire {bushfire} · Earthquake {earthquake} · Storm {storm} · Flood {flood} · Structure fire {fire} · Extreme heat {heat} · Other incidents {other}.\n\nA radius sets which incidents count as nearby. Warning-area coverage is separate: the Inside sensors turn on when a warning area contains the location, whatever the radius.",
+        "data": {
+          "radius_mode": "How do you want to set the radii?"
+        }
+      },
+      "radius": {
+        "title": "Alert Radii by Incident Type",
+        "description": "Submit saves these values.\n\nA radius sets which incidents count as nearby. Warning-area coverage is separate: the Inside sensors turn on when a warning area contains the location, whatever the radius.",
+        "data": {
+          "radius_bushfire": "Bushfire radius",
+          "radius_earthquake": "Earthquake radius",
+          "radius_storm": "Storm radius",
+          "radius_flood": "Flood radius",
+          "radius_fire": "Structure fire radius",
+          "radius_heat": "Extreme heat radius",
+          "radius_other": "Other incidents radius"
+        },
+        "data_description": {
+          "radius_bushfire": "Whole kilometres, 1 to 500.",
+          "radius_earthquake": "Whole kilometres, 1 to 500.",
+          "radius_storm": "Whole kilometres, 1 to 500.",
+          "radius_flood": "Whole kilometres, 1 to 500.",
+          "radius_fire": "Whole kilometres, 1 to 500.",
+          "radius_heat": "Whole kilometres, 1 to 500.",
+          "radius_other": "Whole kilometres, 1 to 500."
+        }
+      },
+      "radius_all": {
+        "title": "One radius for all types",
+        "description": "Current radii: Bushfire {bushfire} · Earthquake {earthquake} · Storm {storm} · Flood {flood} · Structure fire {fire} · Extreme heat {heat} · Other incidents {other}.\n\nNothing is saved until you confirm on the review screen.",
+        "data": {
+          "radius_all": "Radius for all incident types",
+          "keep_types": "Types that keep their own value"
+        },
+        "data_description": {
+          "radius_all": "Whole kilometres, 1 to 500.",
+          "keep_types": "A ticked type keeps its current radius, or the value you edited. All other types use the radius above. Types already ticked are only a suggestion based on the values, not a saved choice."
+        }
+      },
+      "radius_review": {
+        "title": "Review alert radii",
+        "description": "Shared radius: **{shared}**. Types with their own value: **{count}**.\n\n| Incident type | Current | Own value | Final |\n|:--|--:|--:|--:|\n| Bushfire | {bushfire_now} | {bushfire_own} | **{bushfire_new}** |\n| Earthquake | {earthquake_now} | {earthquake_own} | **{earthquake_new}** |\n| Storm | {storm_now} | {storm_own} | **{storm_new}** |\n| Flood | {flood_now} | {flood_own} | **{flood_new}** |\n| Structure fire | {fire_now} | {fire_own} | **{fire_new}** |\n| Extreme heat | {heat_now} | {heat_own} | **{heat_new}** |\n| Other incidents | {other_now} | {other_own} | **{other_new}** |\n\nNothing has been saved yet.",
+        "data": {
+          "radius_action": "What do you want to do?",
+          "radius_action_2": "What do you want to do?",
+          "radius_action_3": "What do you want to do?",
+          "radius_action_4": "What do you want to do?",
+          "radius_action_5": "What do you want to do?",
+          "radius_action_6": "What do you want to do?",
+          "radius_action_7": "What do you want to do?",
+          "radius_action_8": "What do you want to do?",
+          "radius_action_9": "What do you want to do?",
+          "radius_action_10": "What do you want to do?"
+        }
+      },
+      "radius_edit": {
+        "title": "Edit individual radii",
+        "description": "Next returns to the review screen. Nothing is saved yet.",
+        "data": {
+          "radius_bushfire": "Bushfire radius",
+          "radius_earthquake": "Earthquake radius",
+          "radius_storm": "Storm radius",
+          "radius_flood": "Flood radius",
+          "radius_fire": "Structure fire radius",
+          "radius_heat": "Extreme heat radius",
+          "radius_other": "Other incidents radius"
+        },
+        "data_description": {
+          "radius_bushfire": "Whole kilometres, 1 to 500.",
+          "radius_earthquake": "Whole kilometres, 1 to 500.",
+          "radius_storm": "Whole kilometres, 1 to 500.",
+          "radius_flood": "Whole kilometres, 1 to 500.",
+          "radius_fire": "Whole kilometres, 1 to 500.",
+          "radius_heat": "Whole kilometres, 1 to 500.",
+          "radius_other": "Whole kilometres, 1 to 500."
+        }
+      }
+    },
+    "abort": {
+      "no_options_state": "State instances have no configurable options",
+      "radius_discarded": "No changes were saved. Your radii are unchanged.",
+      "radius_changed_too_often": "The saved radii changed too many times while this dialog was open. Nothing was saved from this dialog. Open Configure again."
+    },
+    "error": {
+      "whole_km": "Enter a whole number of kilometres from 1 to 500.",
+      "radius_conflict": "The saved radii changed while this form was open. The latest values are shown, and the values you typed are kept. Check them, then continue."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "incidents_total": {
+        "name": "Total Incidents"
+      },
+      "last_successful_feed_check": {
+        "name": "Last Successful Feed Check"
+      },
+      "incidents_nearby": {
+        "name": "Nearby Incidents"
+      },
+      "nearest_incident": {
+        "name": "Nearest Incident"
+      },
+      "highest_alert_level": {
+        "name": "Highest Alert Level",
+        "state": {
+          "none": "No alert",
+          "minor": "Information",
+          "moderate": "Advice",
+          "severe": "Watch and Act",
+          "extreme": "Emergency Warning",
+          "unknown": "Unknown"
+        }
+      },
+      "highest_official_warning_tier": {
+        "name": "Highest Official Warning Tier"
+      },
+      "highest_hazard_severity": {
+        "name": "Highest Hazard Severity"
+      },
+      "bushfires": {
+        "name": "Bushfires"
+      },
+      "floods": {
+        "name": "Floods"
+      },
+      "storms": {
+        "name": "Storms"
+      },
+      "emergency_warnings": {
+        "name": "Emergency Warnings"
+      },
+      "watch_and_acts": {
+        "name": "Watch and Acts"
+      },
+      "advices": {
+        "name": "Advices"
+      },
+      "warning_state": {
+        "name": "Warning State"
+      }
+    },
+    "binary_sensor": {
+      "active_alert": {
+        "name": "Active Alert"
+      },
+      "emergency_warning": {
+        "name": "Emergency Warning"
+      },
+      "watch_and_act": {
+        "name": "Watch and Act"
+      },
+      "advice": {
+        "name": "Advice"
+      },
+      "inside_polygon": {
+        "name": "Inside Emergency Zone"
+      },
+      "inside_emergency_warning": {
+        "name": "Inside Emergency Warning Zone"
+      },
+      "inside_watch_and_act": {
+        "name": "Inside Watch and Act Zone"
+      },
+      "inside_advice": {
+        "name": "Inside Advice Zone"
+      }
+    }
+  },
+  "issues": {
+    "legacy_v2_restore": {
+      "title": "ABC Emergency setup needs restoring",
+      "description": "A migrated ABC Emergency entry could not keep every monitored area. Re-add these before relying on it: {restore}."
+    }
+  },
+  "triggers": {
+    "warning_entered": {
+      "name": "Warning area started covering this location",
+      "description": "Fires when a warning area starts covering the monitored location of the selected ABC Emergency entry."
+    },
+    "warning_escalated": {
+      "name": "Warning escalated while covering this location",
+      "description": "Fires when a warning covering the monitored location of the selected ABC Emergency entry escalates."
+    }
+  },
+  "conditions": {
+    "currently_covered": {
+      "name": "Currently covered by a warning",
+      "description": "True while a warning covers the monitored location of the selected ABC Emergency entry, from the latest snapshot."
+    }
+  },
+  "selector": {
+    "radius_type": {
+      "options": {
+        "bushfire": "Bushfire",
+        "earthquake": "Earthquake",
+        "storm": "Storm",
+        "flood": "Flood",
+        "fire": "Structure fire",
+        "heat": "Extreme heat",
+        "other": "Other incidents"
+      }
+    },
+    "radius_mode": {
+      "options": {
+        "all": "Use one radius for all types",
+        "separate": "Set each type separately"
+      }
+    },
+    "review_setup": {
+      "options": {
+        "edit": "Edit individual radii",
+        "shared": "Change the shared radius",
+        "confirm": "Confirm and create entry",
+        "cancel": "Cancel setup"
+      }
+    },
+    "review_options": {
+      "options": {
+        "edit": "Edit individual radii",
+        "shared": "Change the shared radius",
+        "confirm": "Confirm and save radii",
+        "cancel": "Cancel and keep current radii"
+      }
+    }
+  }
+}

@@ -1,0 +1,196 @@
+"""Automation and script docs must not claim 'no alerts' when active_alert is unavailable.
+
+Issue #190: when ``active_alert`` is unavailable the state is unknown. The
+documented automation and script templates must not say 'All Clear',
+'No active alerts' or 'No active emergencies' in that case. The off-state
+wording must stay unchanged.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+import yaml
+from jinja2 import Environment
+
+DOCS = Path(__file__).parents[1] / "docs"
+
+_FORBIDDEN_WHEN_UNKNOWN: Final = (
+    "No active alerts",
+    "All Clear",
+    "No active emergencies",
+)
+
+_HOME_ALERT: Final = "binary_sensor.abc_emergency_home_active_alert"
+_UNAVAILABLE: Final = ("unavailable", "unknown")
+
+
+@dataclass(frozen=True)
+class _Now:
+    """Stub for the Jinja ``now()`` helper."""
+
+    def strftime(self, fmt: str) -> str:
+        del fmt
+        return "2026-01-01 00:00"
+
+
+def _yaml_blocks(name: str) -> list[object]:
+    """Return every parsed ```yaml block of a docs page."""
+    text = (DOCS / name).read_text()
+    blocks: list[object] = []
+    for chunk in text.split("```yaml")[1:]:
+        body = chunk.split("```", 1)[0]
+        blocks.append(yaml.safe_load(body))
+    return blocks
+
+
+def _script(name: str, key: str) -> dict[str, object]:
+    """Return the script ``key`` from scripts.md."""
+    for block in _yaml_blocks("scripts.md"):
+        if isinstance(block, dict) and "script" in block:
+            scripts = block["script"]
+            if isinstance(scripts, dict) and key in scripts:
+                script = scripts[key]
+                assert isinstance(script, dict), name
+                return script
+    msg = f"script {key!r} not found"
+    raise AssertionError(msg)
+
+
+def _automation(alias_id: str) -> dict[str, object]:
+    """Return the automation with ``id`` from automations.md."""
+    for block in _yaml_blocks("automations.md"):
+        if isinstance(block, dict) and "automation" in block:
+            for item in block["automation"]:
+                if isinstance(item, dict) and item.get("id") == alias_id:
+                    return item
+    msg = f"automation {alias_id!r} not found"
+    raise AssertionError(msg)
+
+
+def _state_matches(value: object, current: str) -> bool:
+    if isinstance(value, list):
+        return current in value
+    return current == str(value)
+
+
+def _condition_ok(condition: dict[str, object], states: dict[str, str]) -> bool:
+    """Evaluate one documented condition. Template conditions never match here."""
+    kind = condition.get("condition")
+    if kind == "state":
+        entity = str(condition["entity_id"])
+        current = states.get(entity, "unknown")
+        return _state_matches(condition["state"], current)
+    return False
+
+
+def _choose_message(script: dict[str, object], states: dict[str, str]) -> str:
+    """Return the message of the first matching choose branch, or the default."""
+    sequence = script["sequence"]
+    assert isinstance(sequence, list)
+    choose = sequence[0]["choose"]
+    for branch in choose:
+        conditions = branch["conditions"]
+        if all(_condition_ok(c, states) for c in conditions):
+            return str(branch["sequence"][0]["data"]["message"])
+    default = sequence[0]["default"]
+    return str(default[0]["data"]["message"])
+
+
+def _render(template: str, states: dict[str, str]) -> str:
+    """Render a documented Jinja template against a fake state machine."""
+
+    def states_fn(entity: str) -> str:
+        return states.get(entity, "unknown")
+
+    def is_state(entity: str, value: str) -> bool:
+        return states.get(entity) == value
+
+    def state_attr(entity: str, name: str) -> str:
+        del entity, name
+        return "x"
+
+    env = Environment(autoescape=False)
+    return env.from_string(template).render(
+        states=states_fn,
+        is_state=is_state,
+        state_attr=state_attr,
+        now=_Now,
+    )
+
+
+def _assert_no_false_clear(rendered: str) -> None:
+    for phrase in _FORBIDDEN_WHEN_UNKNOWN:
+        assert phrase not in rendered, f"unknown state rendered {phrase!r}"
+    assert "unknown" in rendered.lower()
+
+
+def _unavailable_home() -> dict[str, str]:
+    return {_HOME_ALERT: "unavailable"}
+
+
+def test_briefing_unavailable_active_alert_is_unknown_not_no_emergencies() -> None:
+    """Emergency Briefing with active_alert unavailable must say unknown."""
+    script = _script("briefing", "emergency_briefing")
+    message = _choose_message(script, _unavailable_home())
+    rendered = _render(message, _unavailable_home())
+    _assert_no_false_clear(rendered)
+
+
+def test_briefing_off_active_alert_still_says_no_active_emergencies() -> None:
+    """Emergency Briefing with active_alert off keeps the quiet wording."""
+    states = {_HOME_ALERT: "off"}
+    script = _script("briefing", "emergency_briefing")
+    message = _choose_message(script, states)
+    rendered = _render(message, states)
+    assert "No active emergencies" in rendered
+
+
+def test_info_summary_unavailable_active_alert_is_unknown_not_no_alerts() -> None:
+    """Emergency Info Summary with active_alert unavailable must say unknown."""
+    script = _script("summary", "emergency_summary")
+    sequence = script["sequence"]
+    assert isinstance(sequence, list)
+    template = str(sequence[0]["data"]["message"])
+    rendered = _render(template, _unavailable_home())
+    _assert_no_false_clear(rendered)
+
+
+def test_info_summary_off_active_alert_still_says_no_active_alerts() -> None:
+    """Emergency Info Summary with active_alert off keeps the quiet wording."""
+    script = _script("summary", "emergency_summary")
+    sequence = script["sequence"]
+    assert isinstance(sequence, list)
+    template = str(sequence[0]["data"]["message"])
+    rendered = _render(template, {_HOME_ALERT: "off"})
+    assert "No active alerts near home" in rendered
+
+
+def test_all_clear_automation_trigger_only_fires_from_on_to_off() -> None:
+    """The All Clear automation fires only on a real on -> off transition.
+
+    An unavailable active_alert is neither "on" nor "off", so an unknown state
+    can never reach the All Clear branch.
+    """
+    automation = _automation("abc_emergency_all_clear")
+    triggers = automation["trigger"]
+    assert isinstance(triggers, list)
+    trigger = triggers[0]
+    assert isinstance(trigger, dict)
+    assert trigger["entity_id"] == _HOME_ALERT
+    assert str(trigger["from"]) == "on"
+    assert str(trigger["to"]) == "off"
+    for state in _UNAVAILABLE:
+        assert str(trigger["to"]) != state
+        assert str(trigger["from"]) != state
+
+
+def test_all_clear_automation_keeps_off_state_message() -> None:
+    """The All Clear automation keeps the off-state announcement."""
+    automation = _automation("abc_emergency_all_clear")
+    action = automation["action"]
+    assert isinstance(action, list)
+    message = str(action[0]["data"]["message"])
+    assert "No active emergencies" in message

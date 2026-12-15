@@ -6259,7 +6259,7 @@ async def test_zone_update_yields_to_event_loop_before_geometry_processing(
     hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
     assert coordinator._prepared_geometry_by_id["polygon"]
     cached_polygons, cached_prepared = coordinator._prepared_geometry_by_id["polygon"]
-    assert cached_polygons == coordinator_module._geometry_fingerprint(result.incidents[0].polygons)
+    assert cached_polygons == result.incidents[0]._prepared_polygon_source
     assert len(cached_prepared) == 1
     assert coordinator._prepared_geometry_by_id
     with (
@@ -8515,7 +8515,7 @@ async def test_prepared_geometry_cache_adds_no_collector_tracked_copies(
 
     snapshot, _prepared = coordinator._prepared_geometry_by_id["holed"]
     assert not gc.is_tracked(snapshot)
-    assert result.incidents[0]._prepared_polygon_source is result.incidents[0].polygons
+    assert result.incidents[0]._prepared_polygon_source is snapshot
 
 
 async def test_prepared_geometry_cache_rebuilds_after_in_place_ring_change(
@@ -8567,3 +8567,133 @@ async def test_prepared_geometry_cache_never_lends_rings_between_records_with_on
     # poll must not hand its rings to "beside".
     for _ in range(2):
         assert sorted(await containing([beside, around])) == [False, True]
+
+
+async def _process(
+    coordinator: ABCEmergencyCoordinator, emergencies: list[Emergency]
+) -> CoordinatorData:
+    return await coordinator._async_process_location_emergencies(
+        emergencies, -33.5, 151.0, INSTANCE_TYPE_ZONE
+    )
+
+
+async def test_malformed_ring_data_skips_only_that_polygon_not_the_refresh(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_zone: MockConfigEntry,
+) -> None:
+    """Deeply nested surplus data and bad points never abort a refresh (#294)."""
+    coordinator = _geometry_coordinator(hass, mock_client, mock_config_entry_zone)
+
+    def record(name: str, ring: list[list[object]]) -> Emergency:
+        emergency = _holed_emergency([])
+        emergency["id"] = name
+        # A Point member supplies the location, so only the polygon is exercised.
+        emergency["geometry"] = {
+            "type": "GeometryCollection",
+            "geometries": [
+                {"type": "Point", "coordinates": [151.0, -33.5]},
+                {"type": "Polygon", "coordinates": [ring]},
+            ],
+        }  # type: ignore[typeddict-item]
+        return emergency
+
+    def square() -> list[list[object]]:
+        return [list(point) for point in _square_ring(150.0, -34.0, 152.0, -33.0)]
+
+    nested = square()
+    # Only the first two numbers of a point are read, as before this change.
+    nested[0].append(json.loads("[" * 2100 + "0" + "]" * 2100))
+    text = [[str(value) for value in point] for point in square()]
+    records = [
+        record("nested", nested),
+        record("text", text),
+        record("valid", square()),
+    ]
+
+    for _ in range(2):
+        result = await _process(coordinator, records)
+        inside = {
+            incident.id: point_in_incident(-33.5, 151.0, incident) for incident in result.incidents
+        }
+        assert inside == {
+            "nested": True,
+            "text": True,
+            "valid": True,
+        }
+
+
+async def test_in_place_ring_edit_after_preparation_is_seen_by_containment(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_zone: MockConfigEntry,
+) -> None:
+    """A ring edited in place never keeps the old containment answer."""
+    coordinator = _geometry_coordinator(hass, mock_client, mock_config_entry_zone)
+    hole = _square_ring(151.5, -33.3, 151.6, -33.2)
+    emergency = _holed_emergency([_square_ring(150.0, -34.0, 152.0, -33.0), hole])
+    incident = (await _process(coordinator, [emergency])).incidents[0]
+    assert point_in_incident(-33.5, 151.0, incident) is True
+
+    for point, moved in zip(hole, _square_ring(150.9, -33.6, 151.1, -33.4), strict=True):
+        point[:] = moved
+
+    assert point_in_incident(-33.5, 151.0, incident) is False
+
+
+async def test_ring_edit_while_a_batch_waits_never_poisons_the_next_poll(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_zone: MockConfigEntry,
+) -> None:
+    """Key and prepared geometry come from one snapshot, whatever happens in flight."""
+    coordinator = _geometry_coordinator(hass, mock_client, mock_config_entry_zone)
+    home = _square_ring(150.0, -34.0, 152.0, -33.0)
+    away = _square_ring(151.5, -33.3, 151.6, -33.2)
+    hole = deepcopy(away)
+    emergency = _holed_emergency([home, hole])
+    submitted, release = asyncio.Event(), asyncio.Event()
+    executor_job = hass.async_add_executor_job
+
+    async def delayed_job(function: object, *args: object) -> object:
+        submitted.set()
+        await release.wait()
+        return await executor_job(function, *args)  # type: ignore[arg-type]
+
+    with patch.object(hass, "async_add_executor_job", side_effect=delayed_job):
+        first = asyncio.create_task(_process(coordinator, [emergency]))
+        await asyncio.wait_for(submitted.wait(), 3)
+        for point, moved in zip(hole, _square_ring(150.9, -33.6, 151.1, -33.4), strict=True):
+            point[:] = moved
+        release.set()
+        assert (await first).inside_polygon is False
+
+    # The next poll carries the original ring (hole away from the point).
+    fresh = _holed_emergency([deepcopy(home), deepcopy(away)])
+    assert (await _process(coordinator, [fresh])).inside_polygon is True
+
+
+async def test_snapshots_yield_to_the_loop_between_large_incidents(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_zone: MockConfigEntry,
+) -> None:
+    """Snapshotting many points yields, so one poll never blocks the loop for long."""
+    coordinator = _geometry_coordinator(hass, mock_client, mock_config_entry_zone)
+    big = [
+        [150.0 + index * 1e-5, -34.0 + (index % 7) * 1e-5]
+        for index in range(coordinator_module._SNAPSHOT_YIELD_POINTS)
+    ]
+    big += [[152.0, -33.0], [150.0, -33.0], big[0]]
+    emergencies = []
+    for number in range(3):
+        emergency = _holed_emergency([deepcopy(big)])
+        emergency["id"] = f"big-{number}"
+        emergencies.append(emergency)
+
+    with patch.object(
+        coordinator_module.asyncio, "sleep", wraps=coordinator_module.asyncio.sleep
+    ) as sleep:
+        await _process(coordinator, emergencies)
+
+    assert sleep.await_count >= 3

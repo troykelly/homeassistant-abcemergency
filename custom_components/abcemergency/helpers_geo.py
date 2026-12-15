@@ -8,6 +8,7 @@ efficient repeated containment checks.
 from __future__ import annotations
 
 import logging
+from array import array
 from typing import TYPE_CHECKING, Any
 
 from shapely.geometry import Point, Polygon
@@ -60,6 +61,65 @@ def _build_prepared_polygons(polygons: list[StoredPolygon]) -> list[Any]:
     return prepared
 
 
+def snapshot_polygons(polygons: list[StoredPolygon] | None) -> bytes:
+    """Copy ring coordinates into one immutable byte string.
+
+    Only the first two numbers of each point are read, as Shapely does. A polygon
+    that cannot be read (a missing ring, a short or non-numeric point) is stored
+    as a skipped polygon, so one bad record never hides a valid polygon. The
+    result holds no Python container, so the garbage collector never walks it
+    (issue #294), and equal rings always give equal bytes.
+
+    Layout, as 8-byte floats: polygon count, then for each polygon its ring
+    count (0 means skipped) and, for each ring, its point count and its
+    longitude and latitude pairs.
+    """
+    items = polygons or []
+    data = array("d", [float(len(items))])
+    for polygon in items:
+        try:
+            rings = [polygon["outer_ring"], *(polygon.get("inner_rings") or [])]
+            chunk = array("d", [float(len(rings))])
+            for ring in rings:
+                chunk.append(float(len(ring)))
+                chunk.extend([float(point[axis]) for point in ring for axis in (0, 1)])
+        except Exception:
+            chunk = array("d", [0.0])
+        data.extend(chunk)
+    return data.tobytes()
+
+
+def snapshot_point_count(snapshot: bytes) -> int:
+    """Return the size of a snapshot in coordinate pairs, for bounding work."""
+    return len(snapshot) // 16
+
+
+def _polygons_from_snapshot(snapshot: bytes) -> list[StoredPolygon]:
+    """Rebuild the readable polygons of a snapshot, in order."""
+    data = array("d")
+    data.frombytes(snapshot)
+    polygons: list[StoredPolygon] = []
+    position = 1
+    for _ in range(int(data[0])):
+        ring_count = int(data[position])
+        position += 1
+        rings: list[list[list[float]]] = []
+        for _ in range(ring_count):
+            size = int(data[position])
+            position += 1
+            ring = data[position : position + 2 * size]
+            position += 2 * size
+            rings.append([[ring[index], ring[index + 1]] for index in range(0, 2 * size, 2)])
+        if rings:
+            polygons.append({"outer_ring": rings[0], "inner_rings": rings[1:] or None})
+    return polygons
+
+
+def prepare_snapshot(snapshot: bytes) -> list[Any]:
+    """Build prepared polygons from a snapshot, skipping unreadable polygons."""
+    return _build_prepared_polygons(_polygons_from_snapshot(snapshot))
+
+
 def get_prepared_polygons(incident: EmergencyIncident) -> list[Any]:
     """Get prepared Shapely polygons for an incident, creating cache if needed.
 
@@ -72,15 +132,16 @@ def get_prepared_polygons(incident: EmergencyIncident) -> list[Any]:
     Returns:
         List of prepared Shapely geometries. Empty list if no valid polygons.
     """
-    # A cached result is valid only while the current ring coordinates match.
+    # A cached result is valid only while the current ring coordinates match,
+    # also when the rings were edited in place.
+    snapshot = snapshot_polygons(incident.polygons)
     prepared = incident._prepared_polygons
-    polygons = incident.polygons or []
-    if prepared is not None and incident._prepared_polygon_source == polygons:
+    if prepared is not None and incident._prepared_polygon_source == snapshot:
         return prepared
 
-    prepared = _build_prepared_polygons(polygons)
+    prepared = prepare_snapshot(snapshot)
     incident._prepared_polygons = prepared
-    incident._prepared_polygon_source = polygons
+    incident._prepared_polygon_source = snapshot
     return prepared
 
 
@@ -118,11 +179,6 @@ def point_in_polygons(
             continue
 
     return False
-
-
-def prepare_incident_geometry(incident: EmergencyIncident) -> list[Any]:
-    """Build or retrieve prepared geometry for one incident."""
-    return get_prepared_polygons(incident)
 
 
 def point_in_incident(

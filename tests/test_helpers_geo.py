@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from copy import deepcopy
 from datetime import UTC, datetime
 
 import pytest
@@ -11,6 +13,7 @@ from custom_components.abcemergency.helpers_geo import (
     get_prepared_polygons,
     point_in_incident,
     point_in_polygons,
+    snapshot_polygons,
     stored_polygon_to_shapely,
 )
 from custom_components.abcemergency.models import Coordinate, EmergencyIncident
@@ -458,7 +461,10 @@ class TestPreparedGeometryContentCache:
         cold = [get_prepared_polygons(incident) for incident in incidents]
         repeat = [get_prepared_polygons(incident) for incident in incidents]
         assert all(first is second for first, second in zip(cold, repeat, strict=True))
-        assert all(incident._prepared_polygon_source is incident.polygons for incident in incidents)
+        assert all(
+            incident._prepared_polygon_source == snapshot_polygons(incident.polygons)
+            for incident in incidents
+        )
 
     def test_preparation_rebuilds_after_geometry_changes(self) -> None:
         polygon: StoredPolygon = {
@@ -906,3 +912,66 @@ class TestRealWorldCoordinates:
         assert point_in_polygons(-33.5, 150.5, [fire_zone]) is True
         # Home location outside the zone
         assert point_in_polygons(-35.0, 152.0, [fire_zone]) is False
+
+
+class TestPolygonSnapshot:
+    """Snapshots are immutable, unreadable polygons are skipped one by one (#294)."""
+
+    @staticmethod
+    def _incident(polygons: list[StoredPolygon]) -> EmergencyIncident:
+        return EmergencyIncident(
+            id="snapshot",
+            headline="Area",
+            alert_level="",
+            alert_text="",
+            event_type="Bushfire",
+            event_icon="fire",
+            status=None,
+            size=None,
+            source="Test",
+            location=Coordinate(5.0, 5.0),
+            updated=datetime.now(UTC),
+            polygons=polygons,
+            has_polygon=True,
+        )
+
+    @staticmethod
+    def _square(size: float) -> StoredPolygon:
+        return {
+            "outer_ring": [[0.0, 0.0], [size, 0.0], [size, size], [0.0, size], [0.0, 0.0]],
+            "inner_rings": None,
+        }
+
+    def test_snapshot_is_equal_for_equal_rings_and_differs_for_a_changed_hole(self) -> None:
+        holed: StoredPolygon = {
+            **self._square(10.0),
+            "inner_rings": [[[1.0, 1.0], [2.0, 1.0], [2.0, 2.0], [1.0, 1.0]]],
+        }
+        moved: StoredPolygon = {
+            **self._square(10.0),
+            "inner_rings": [[[1.0, 1.0], [2.0, 1.0], [2.0, 3.0], [1.0, 1.0]]],
+        }
+        assert snapshot_polygons([holed]) == snapshot_polygons([deepcopy(holed)])
+        assert snapshot_polygons([holed]) != snapshot_polygons([moved])
+        assert snapshot_polygons(None) == snapshot_polygons([])
+
+    def test_unreadable_polygons_are_skipped_without_hiding_valid_ones(self) -> None:
+        nested = self._square(10.0)
+        nested["outer_ring"][0].append(json.loads("[" * 2100 + "0" + "]" * 2100))
+        broken: list[StoredPolygon] = [
+            {"outer_ring": [[0.0, 0.0], [1.0], [1.0, 1.0]], "inner_rings": None},
+            {"outer_ring": [[None, 0.0], [1.0, 0.0], [1.0, 1.0]], "inner_rings": None},  # type: ignore[list-item]
+            {"inner_rings": None},  # type: ignore[typeddict-item]
+        ]
+        incident = self._incident([*broken, nested, self._square(4.0)])
+        assert len(get_prepared_polygons(incident)) == 2
+        assert point_in_incident(5.0, 5.0, incident) is True
+        assert point_in_incident(2.0, 2.0, self._incident([*broken, self._square(4.0)])) is True
+
+    def test_in_place_ring_edits_are_never_served_from_the_cache(self) -> None:
+        polygon = self._square(10.0)
+        incident = self._incident([polygon])
+        assert point_in_incident(5.0, 5.0, incident) is True
+        polygon["outer_ring"][1][0] = 1.0
+        polygon["outer_ring"][2][0] = 1.0
+        assert point_in_incident(5.0, 5.0, incident) is False

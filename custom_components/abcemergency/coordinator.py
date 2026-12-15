@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import marshal
 import threading
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -90,7 +89,12 @@ from .helpers import (
     sanitize_plain_text,
     sanitize_web_url,
 )
-from .helpers_geo import point_in_incident, prepare_incident_geometry
+from .helpers_geo import (
+    point_in_incident,
+    prepare_snapshot,
+    snapshot_point_count,
+    snapshot_polygons,
+)
 from .models import Coordinate, CoordinatorData, EmergencyIncident
 from .notification import AnnouncedWarnings, select_notification_incident
 from .warning_levels import (
@@ -239,20 +243,21 @@ class _FeatureMetadata(NamedTuple):
 
 
 # Shared default when a card's id has no matching feature; every field is None.
-def _prepare_geometry_batch(incidents: list[EmergencyIncident]) -> None:
-    """Prepare one bounded set of polygon geometries in the executor."""
-    for incident in incidents:
-        prepare_incident_geometry(incident)
+# Snapshotting runs on the event loop. Yield after about this many coordinate
+# pairs so one poll with very large rings never blocks the loop for long.
+_SNAPSHOT_YIELD_POINTS = 20000
+_GEOMETRY_BATCH_SIZE = 8
 
 
-def _geometry_fingerprint(polygons: list[StoredPolygon]) -> bytes:
-    """Snapshot ring coordinates as one value the garbage collector ignores.
+def _prepare_geometry_batch(batch: list[tuple[EmergencyIncident, bytes]]) -> None:
+    """Prepare one bounded set of polygon geometries in the executor.
 
-    A nested list copy adds a tracked container per coordinate pair, enough to
-    force full collections during setup (issue #294). Marshal version 2 writes
-    no object references, so equal rings always give equal bytes.
+    Each incident is prepared from the immutable snapshot taken on the loop, so a
+    ring edited meanwhile can never pair old geometry with a new key.
     """
-    return marshal.dumps(polygons, 2)
+    for incident, snapshot in batch:
+        incident._prepared_polygons = prepare_snapshot(snapshot)
+        incident._prepared_polygon_source = snapshot
 
 
 _EMPTY_FEATURE_METADATA = _FeatureMetadata(
@@ -1494,28 +1499,34 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 incidents, latitude, longitude, instance_type
             )
         incidents = self._create_location_incidents(emergencies, latitude, longitude, features)
-        # One fingerprint per record, so records sharing an ID never share rings.
-        polygon_records = [
-            (incident, _geometry_fingerprint(incident.polygons))
-            for incident in incidents
-            if incident.has_polygon and incident.polygons
-        ]
+        # One snapshot per record, so records sharing an ID never share rings.
+        polygon_records: list[tuple[EmergencyIncident, bytes]] = []
+        pending_points = 0
+        for incident in incidents:
+            if not incident.has_polygon or not incident.polygons:
+                continue
+            snapshot = snapshot_polygons(incident.polygons)
+            polygon_records.append((incident, snapshot))
+            pending_points += snapshot_point_count(snapshot)
+            if pending_points >= _SNAPSHOT_YIELD_POINTS:
+                pending_points = 0
+                await asyncio.sleep(0)
         active_fingerprints = {incident.id: value for incident, value in polygon_records}
         self._prepared_geometry_by_id = {
             incident_id: value
             for incident_id, value in self._prepared_geometry_by_id.items()
             if active_fingerprints.get(incident_id) == value[0]
         }
-        work: list[EmergencyIncident] = []
+        work: list[tuple[EmergencyIncident, bytes]] = []
         for incident, fingerprint in polygon_records:
             cached = self._prepared_geometry_by_id.get(incident.id)
             if cached is not None and cached[0] == fingerprint:
                 incident._prepared_polygons = cached[1]
-                incident._prepared_polygon_source = incident.polygons
+                incident._prepared_polygon_source = fingerprint
             else:
-                work.append(incident)
-        for offset in range(0, len(work), 8):
-            batch = work[offset : offset + 8]
+                work.append((incident, fingerprint))
+        for offset in range(0, len(work), _GEOMETRY_BATCH_SIZE):
+            batch = work[offset : offset + _GEOMETRY_BATCH_SIZE]
             await self.hass.async_add_executor_job(_prepare_geometry_batch, batch)
             await asyncio.sleep(0)
         with self._geometry_generation_lock:
@@ -1533,11 +1544,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             incidents, latitude, longitude, instance_type
         )
         result.geometry_generation = generation
-        for incident, fingerprint in polygon_records:
+        for incident, _snapshot in polygon_records:
+            # The pair the incident ended with, so key and geometry always agree.
+            source = incident._prepared_polygon_source
             prepared = incident._prepared_polygons
-            if prepared is not None:
+            if source is not None and prepared is not None:
                 self._prepared_geometry_by_id[incident.id] = (
-                    fingerprint,
+                    source,
                     cast(list[object], prepared),
                 )
         return result

@@ -1802,10 +1802,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             direction = bearing_to_direction(bearing)
 
         # Parse timestamp
+        # A missing or malformed source time stays unknown: substituting the
+        # poll time would present an undated warning as freshly updated (#282).
+        updated: datetime | None
         try:
             updated = datetime.fromisoformat(emergency["emergencyTimestampPrepared"]["updatedTime"])
-        except (ValueError, KeyError):
-            updated = datetime.now()
+        except (ValueError, KeyError, TypeError):
+            updated = None
 
         # cardBody fields may be missing in some incidents
         card_body = emergency.get("cardBody", {})
@@ -1817,7 +1820,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             feature_alert_type,
             feature_alert_info,
         )
-        freshness, age_seconds = warning_freshness(updated)
+        freshness: str
+        age_seconds: int | None
+        if updated is None:
+            freshness, age_seconds = "unknown", None
+        else:
+            freshness, age_seconds = warning_freshness(updated)
 
         # Affected ABC local radio station: a plain brand name plus a verified
         # user-initiated link, built only from feed data already present on
@@ -2146,7 +2154,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 "status": incident.status,
                 "size": incident.size,
                 "source": incident.source,
-                "updated": incident.updated.isoformat(),
+                "updated": incident.updated.isoformat() if incident.updated else None,
                 "warning_url": incident.warning_url,
             }
 

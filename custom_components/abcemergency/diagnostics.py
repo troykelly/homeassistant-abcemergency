@@ -72,13 +72,14 @@ def _known_types(counts: dict[str, int]) -> dict[str, int]:
     return known
 
 
-def _freshness_counts(data: CoordinatorData) -> dict[str, int]:
+def _freshness_counts(data: CoordinatorData) -> dict[str, int] | None:
     """Count listed warnings by source age at this report; no time or ID leaves here.
 
     The caller states the population in ``source_freshness_population``: every
-    record of the state in state mode, otherwise the warnings that the snapshot
+    record that the feed returned for the configured state in state mode (this
+    does not assert where a record is), otherwise the warnings that the snapshot
     lists as nearby or as containing the monitored point, each counted once by
-    ID. Neither is labelled complete. The caller calls this only for the latest
+    ID. Neither is labelled complete. Duplicate IDs withhold the counts. The caller calls this only for the latest
     successful check; a retained, merged or earlier snapshot is withheld. The counts are small
     and describe only these listed warnings: they do not say how many exist.
 
@@ -88,6 +89,10 @@ def _freshness_counts(data: CoordinatorData) -> dict[str, int]:
     allows, is ``unknown``. A recent time proves neither complete coverage nor
     which of several duplicates won (#282).
     """
+    ids = [incident.id for incident in data.incidents]
+    if len(ids) != len(set(ids)):
+        # Which duplicate is shown depends on feed order (#282): bin nothing
+        return None
     now = datetime.now(UTC)
     counts: dict[str, int] = {}
     listed = {incident.id: incident for incident in [*data.incidents, *data.containing_incidents]}
@@ -266,10 +271,10 @@ async def async_get_config_entry_diagnostics(
         # merged or earlier snapshot, or one with a gap, is withheld.
         if coverage.counts_basis == "latest_check" and basis == "latest_check":
             counts = _freshness_counts(data)
-            if counts:
+            if counts is not None and counts:
                 diagnostics["source_freshness"] = counts
                 diagnostics["source_freshness_population"] = (
-                    "state_records"
+                    "records_returned_for_configured_state"
                     if coordinator.instance_type == INSTANCE_TYPE_STATE
                     else "nearby_or_containing"
                 )

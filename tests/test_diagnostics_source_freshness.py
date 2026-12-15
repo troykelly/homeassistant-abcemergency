@@ -402,7 +402,7 @@ async def test_population_is_named_for_each_instance_type(
     state_data = await _served(hass, hass_client, state)
 
     assert zone_data["source_freshness_population"] == "nearby_or_containing"
-    assert state_data["source_freshness_population"] == "state_records"
+    assert state_data["source_freshness_population"] == "records_returned_for_configured_state"
     assert state_data["source_freshness"] == {"current": 1}
 
 
@@ -426,3 +426,59 @@ async def test_latest_check_ages_while_no_refresh_runs(
 
     assert data["source_freshness"] == {"stale": 1}
     assert data["source_freshness_population"] == "nearby_or_containing"
+
+
+async def _state_served(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    *records: dict[str, object],
+) -> dict[str, object]:
+    fetch.return_value = _response(*records)
+    state = MockConfigEntry(
+        domain=DOMAIN,
+        data={"instance_type": "state", CONF_STATE: "nsw"},
+        unique_id="abc_emergency_state_nsw",
+        version=3,
+    )
+    await _load(hass, state)
+    return await _served(hass, hass_client, state)
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+async def test_state_duplicate_ids_withhold_the_histogram(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    order: tuple[int, int],
+) -> None:
+    """Which duplicate is shown depends on feed order (#282), so nothing is binned."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    pair = [
+        _dated("D-1", _at(-timedelta(minutes=5))),
+        _dated("D-1", _at(-timedelta(hours=9))),
+    ]
+    data = await _state_served(hass, hass_client, fetch, *(pair[i] for i in order))
+
+    assert data["source_freshness"] is None
+    assert data["source_freshness_population"] is None
+
+
+async def test_state_population_label_asserts_no_geography(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+) -> None:
+    """A record that carries no state tag is only 'returned for' the state."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    melbourne = _dated("M-1", _at(-timedelta(minutes=5)))
+    melbourne["geometry"] = {
+        "type": "GeometryCollection",
+        "geometries": [{"type": "Point", "coordinates": [144.96, -37.81]}],
+    }
+    data = await _state_served(hass, hass_client, fetch, melbourne)
+
+    assert data["source_freshness"] == {"current": 1}
+    assert data["source_freshness_population"] == "records_returned_for_configured_state"

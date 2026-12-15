@@ -189,9 +189,6 @@ def _geometry_proven(member: object, depth: int = 0) -> bool:
     return False
 
 
-_KNOWN_ALERT_TYPES = frozenset({"warning", "incident", "watch", "advice"})
-
-
 def _is_number(value: object) -> bool:
     """Return True for a finite real number (a bool is not a coordinate)."""
     return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
@@ -246,59 +243,18 @@ def _card_fields_valid(emergency: Emergency) -> bool:
         return False
 
 
-_REPAIRED_KEY = "_abc298_optional_omitted"
-_CRITICAL_TEXT_FIELDS = ("id", "state", "alertLevel", "alertType")
-_OPTIONAL_TEXT_FIELDS = ("areaDesc", "textSummary", "orgName", "orgWeb")
-
-
-def _critical_fields_valid(properties: dict[str, object]) -> bool:
-    """Return True when the fields that decide tier and state have valid types.
-
-    These fields carry the warning tier, its veto and the state tag, so a wrong
-    type leaves the feature unusable. Unknown text (an unrecognised alertType)
-    is valid and passes through unchanged: the tier logic decides what it means.
-    """
-    for key in _CRITICAL_TEXT_FIELDS:
-        value = properties.get(key)
-        if value is not None and not isinstance(value, str):
-            return False
-    info = properties.get("alertLevelInfoPrepared")
-    return info is None or (
-        isinstance(info, dict)
-        and isinstance(info.get("text"), str)
-        and isinstance(info.get("level", ""), str)
-    )
-
-
-def _unusable_optional_fields(properties: dict[str, object]) -> list[str]:
-    """Return the optional descriptive fields whose value has the wrong type."""
-    bad = [
-        key
-        for key in _OPTIONAL_TEXT_FIELDS
-        if properties.get(key) is not None and not isinstance(properties.get(key), str)
-    ]
-    region = properties.get("affectedAbcRegion")
-    if region is not None and not (
-        isinstance(region, dict) and all(isinstance(value, str) for value in region.values())
-    ):
-        bad.append("affectedAbcRegion")
-    return bad
-
-
 def _sanitize_search_response(
     response: EmergencySearchResponse,
-) -> tuple[list[Emergency], list[Feature], bool, frozenset[str], dict[str, str]]:
-    """Keep the well-formed entries of one search response (issue #298).
+) -> tuple[list[Emergency], list[Feature], bool]:
+    """Drop entries that are not objects, and unusable containers (issue #298).
 
-    One malformed entry (null, wrong type, unusable id or properties) must
-    never hide a valid sibling. Anything dropped or repaired marks the
-    snapshot incomplete, so a missing entry is never read as an all-clear.
-    A repaired feature is marked so it never overrides a clean duplicate.
-    The response itself is never mutated.
+    A null, string or list entry must never hide a valid sibling. Anything
+    dropped marks the snapshot incomplete, so a missing entry is never read as
+    an all-clear. Feature objects pass through untouched: their field values,
+    ordering and duplicate handling stay exactly as before. The response itself
+    is never mutated.
     """
     incomplete = False
-    defective_ids: set[str] = set()
-    defective_states: dict[str, str] = {}
     raw_emergencies: object = response.get("emergencies")
     raw_features: object = response.get("features")
     emergencies: list[Emergency] = []
@@ -313,53 +269,13 @@ def _sanitize_search_response(
         incomplete = True
     if not isinstance(raw_features, list):
         # Missing or unusable: tier and state evidence is unproven.
-        return emergencies, features, True, frozenset(), defective_states
+        return emergencies, features, True
     for raw in raw_features:
-        if not isinstance(raw, dict):
-            incomplete = True
-            continue
-        feature_id = raw.get("id")
-        properties = raw.get("properties", {})
-        if not isinstance(properties, dict) or (
-            feature_id is not None and not isinstance(feature_id, str)
-        ):
-            incomplete = True
-            continue
-        if _critical_fields_valid(properties):
-            unusable = _unusable_optional_fields(properties)
-            if unusable:
-                # Only the unusable optional value is omitted (never invented). The
-                # tier, veto and state evidence stays, and the feature is marked so
-                # it can never replace a clean feature for the same id.
-                incomplete = True
-                raw = {
-                    **raw,
-                    "properties": {
-                        **{k: v for k, v in properties.items() if k not in unusable},
-                        _REPAIRED_KEY: True,
-                    },
-                }
-                properties = cast(dict[str, object], raw["properties"])
+        if isinstance(raw, dict):
+            features.append(cast(Feature, raw))
         else:
-            # A critical defect excludes the feature whole, so it can neither
-            # override a clean feature nor publish a value the source did not issue.
             incomplete = True
-            state = properties.get("state")
-            for candidate in (feature_id, properties.get("id")):
-                if isinstance(candidate, str) and candidate:
-                    defective_ids.add(candidate)
-                    if isinstance(state, str) and state:
-                        # The state is still evidence of where the card belongs, so
-                        # an unrelated optional field must not erase it. It joins
-                        # no tier, source or area field.
-                        defective_states.setdefault(candidate, state.lower())
-            continue
-        features.append(cast(Feature, raw))
-        alert_type = properties.get("alertType")
-        if isinstance(alert_type, str) and alert_type.casefold() not in _KNOWN_ALERT_TYPES:
-            # Kept exactly as issued (it vetoes a tier); only flagged as unproven.
-            incomplete = True
-    return emergencies, features, incomplete, frozenset(defective_ids), defective_states
+    return emergencies, features, incomplete
 
 
 async def _async_fetch_state(
@@ -434,7 +350,6 @@ class _FeatureMetadata(NamedTuple):
     source_name: str | None
     source_url: str | None
     affected_abc_region: AffectedAbcRegion | None
-    repaired: bool = False
 
 
 # Shared default when a card's id has no matching feature; every field is None.
@@ -638,7 +553,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_feed_incomplete: bool = False
         self._last_coverage_gap: bool = False
         self._entry_defect: bool = False
-        self._defective_feature_ids: set[str] = set()
         self._unproven_tier_ids: set[str] = set()
         self._unproven_geometry_ids: set[str] = set()
         self._announced_warnings = AnnouncedWarnings()
@@ -763,9 +677,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         for feature in features:
             properties = feature.get("properties", {})
             feature_id = feature.get("id") or properties.get("id")
-            repaired = bool(properties.get(_REPAIRED_KEY))
-            existing = metadata.get(feature_id) if feature_id else None
-            if feature_id and not (repaired and existing is not None):
+            if feature_id:
                 metadata[feature_id] = _FeatureMetadata(
                     alert_level=properties.get("alertLevel"),
                     alert_type=properties.get("alertType"),
@@ -775,7 +687,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     source_name=properties.get("orgName"),
                     source_url=properties.get("orgWeb"),
                     affected_abc_region=properties.get("affectedAbcRegion"),
-                    repaired=repaired,
                 )
         return metadata
 
@@ -784,7 +695,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         emergencies: list[Emergency],
         features: list[Feature],
         target_state: str,
-        defective_states: dict[str, str] | None = None,
     ) -> list[Emergency]:
         """Filter emergencies to only include those from the target state.
 
@@ -802,7 +712,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             List of emergencies that belong to the target state.
         """
         # Build mapping from feature ID to state
-        feature_state_map: dict[str, str] = dict(defective_states or {})
+        feature_state_map: dict[str, str] = {}
         for feature in features:
             feature_id = feature.get("id", "")
             properties = feature.get("properties", {})
@@ -1080,7 +990,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         self._unproven_tier_ids = set()
         self._unproven_geometry_ids = set()
-        self._defective_feature_ids = set()
         self._entry_defect = False
         self._last_coverage_gap = False
         if self._instance_type == INSTANCE_TYPE_STATE:
@@ -1448,15 +1357,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_feed_incomplete = False
         self._last_coverage_gap = False
         self._logged_failure_signature = ()
-        emergencies, features, malformed, defective, defective_states = _sanitize_search_response(
-            response
-        )
-        self._defective_feature_ids |= defective
+        emergencies, features, malformed = _sanitize_search_response(response)
         if malformed:
             self._note_entry_defect()
-        filtered_emergencies = self._filter_emergencies_by_state(
-            emergencies, features, self._state, defective_states
-        )
+        filtered_emergencies = self._filter_emergencies_by_state(emergencies, features, self._state)
         data = self._process_state_emergencies(filtered_emergencies, features)
         data = replace(data, feed_incomplete=data.feed_incomplete or self._last_feed_incomplete)
         if not data.feed_incomplete:
@@ -1530,16 +1434,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 self._last_coverage_gap = True
                 continue
             # Filter to incidents tagged with this state (Issue #117)
-            emergencies, features, malformed, defective, defective_states = (
-                _sanitize_search_response(response)
-            )
-            self._defective_feature_ids |= defective
+            emergencies, features, malformed = _sanitize_search_response(response)
             if malformed:
                 self._note_entry_defect()
             features_all.extend(features)
-            for emergency in self._filter_emergencies_by_state(
-                emergencies, features, state, defective_states
-            ):
+            for emergency in self._filter_emergencies_by_state(emergencies, features, state):
                 emergency_id = emergency.get("id", "")
                 if emergency_id and emergency_id in seen_ids:
                     continue
@@ -1892,10 +1791,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._entry_defect = True
 
     def _note_unproven_tier(self, incident: EmergencyIncident, matched: _FeatureMetadata) -> None:
-        """Remember incidents whose tier evidence sat in a defective feature."""
-        if (
-            incident.id in self._defective_feature_ids or matched is _EMPTY_FEATURE_METADATA
-        ) and incident.official_warning_tier is None:
+        """Remember incidents with no tier evidence from any feature."""
+        if matched is _EMPTY_FEATURE_METADATA and incident.official_warning_tier is None:
             self._unproven_tier_ids.add(incident.id)
 
     def _process_location_emergencies_from_incidents(

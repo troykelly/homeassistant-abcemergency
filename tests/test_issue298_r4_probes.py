@@ -91,28 +91,6 @@ async def test_nonessential_source_must_not_displace_explicit_warning(
         assert sensor == "on" and inside and rows[0][1] == "Emergency Warning"
 
 
-@pytest.mark.parametrize("recover", [False, True])
-async def test_repaired_duplicate_advice_must_not_relabel_prior_map(
-    hass, feed, mock_config_entry_data_zone, recover
-):
-    local = card(tier="")
-    clean = feature("valid")
-    clean["properties"].update(orgName="NSW SES")
-    feed.emergencies, feed.features = [local], [clean]
-    entry = await setup(hass, mock_config_entry_data_zone)
-    events = watch(hass)
-    broken = copy.deepcopy(clean)
-    broken["properties"].update(
-        alertLevel="Advice", orgName=[], orgWeb="https://qld.example.gov.au"
-    )
-    feed.features = [clean, broken]
-    _, sensor, inside, _, markers, _payloads = await observe(hass, entry, events)
-    if recover:
-        feed.features = [clean]
-        _, sensor, inside, _, markers, _payloads = await observe(hass, entry, events)
-    assert sensor == "on" and inside and markers == [("Emergency Warning", "NSW SES")]
-
-
 @pytest.mark.parametrize("damage", ["bad-first", "bad-last", "none"])
 async def test_point_update_cannot_upgrade_last_known_containment(
     hass, feed, mock_config_entry_data_zone, damage

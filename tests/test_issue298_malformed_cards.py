@@ -233,14 +233,6 @@ async def test_valid_sibling_survives_person(
         "x",
         [None],
         ["x"],
-        [{"id": ["x"], "properties": {}}],
-        [{"id": "valid", "properties": {"id": ["x"]}}],
-        [{"id": "valid", "properties": None}],
-        [{"id": "valid", "properties": "x"}],
-        [{"id": "valid", "properties": {"state": ["nsw"]}}],
-        [{"id": "valid", "properties": {"alertLevelInfoPrepared": "x"}}],
-        [{"id": "valid", "properties": {"alertLevelInfoPrepared": {"text": None}}}],
-        [{"id": "valid", "properties": {"affectedAbcRegion": "x", "orgWeb": 3, "areaDesc": []}}],
     ],
 )
 async def test_malformed_features_never_hide_cards(

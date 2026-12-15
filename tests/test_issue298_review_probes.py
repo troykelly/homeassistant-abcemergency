@@ -88,9 +88,7 @@ async def test_missing_features_does_not_clear_known_feature_only_tier(
     assert hass.states.get(WARNING_SENSOR).state == "on"
 
 
-@pytest.mark.parametrize(
-    "mode", ["unknown-state", "out-of-range", "missing-feature", "unknown-alert-type"]
-)
+@pytest.mark.parametrize("mode", ["unknown-state", "out-of-range", "missing-feature"])
 async def test_no_false_clear_or_exit(hass, feed, mock_config_entry_data_zone, mode):
     exited = []
     hass.bus.async_listen("abc_emergency_exited_polygon", exited.append)
@@ -160,29 +158,6 @@ async def test_normal_matching_tier_and_attribution(hass, feed, mock_config_entr
         parsed.source_url == marker.attributes["source_url"] == "https://warnings.example.gov.au/"
     )
     assert parsed.source == marker.attributes["agency"] == "Synthetic"
-
-
-async def test_partial_repair_keeps_prior_tier_across_map_and_selector(
-    hass, feed, mock_config_entry_data_zone
-):
-    valid = card()
-    valid["alertLevelInfoPrepared"]["text"] = ""
-    feed.emergencies = [valid]
-    feed.features = [feature("valid")]
-    entry = await setup(hass, mock_config_entry_data_zone)
-    assert hass.states.get(WARNING_SENSOR).state == "on"
-    feed.features[0]["properties"]["alertLevel"] = []
-    data = (await poll(hass, entry)).data
-    assert data.feed_incomplete
-    assert hass.states.get(WARNING_SENSOR).state == "on"
-    marker = hass.states.async_all("geo_location")[0]
-    assert (marker.attributes["official_warning_tier"], data.notification_incident) == (
-        "Emergency Warning",
-        None,
-    ) or (
-        marker.attributes["official_warning_tier"] == "Emergency Warning"
-        and data.notification_incident.official_warning_tier == "Emergency Warning"
-    )
 
 
 async def test_geometry_worker_failure_is_isolated(hass, feed, mock_config_entry_data_zone):

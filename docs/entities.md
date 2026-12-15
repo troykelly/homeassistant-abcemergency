@@ -863,7 +863,7 @@ When enabled, the integration creates geo-location entities for mapping incident
 | `event_icon` | string | Icon identifier for the event type |
 | `status` | string | Current incident status |
 | `direction` | string | Compass direction from monitored location |
-| `updated` | string | ISO 8601 timestamp of last update |
+| `updated` | string \| null | ISO 8601 timestamp of the source's last update, or null when the age is unknown (see `warning_freshness`: `unknown`). Guard templates with `as_timestamp(state_attr(entity, 'updated'), default=none)` |
 | `size` | string | Affected area size (for fires, when available) |
 | `abc_radio_station` | string | Affected ABC local radio station brand name (e.g., `ABC Radio Sydney`), present only when the source carries this regional metadata |
 | `abc_radio_url` | string | Public ABC local radio live-audio page for that station (e.g., `https://www.abc.net.au/sydney/live`), present only when a safe link could be built |

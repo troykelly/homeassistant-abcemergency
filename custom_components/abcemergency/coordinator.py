@@ -96,6 +96,7 @@ from .warning_levels import (
     abc_local_radio_url,
     highest_hazard_severity,
     official_warning_url,
+    parse_source_updated,
     resolve_warning_levels,
     warning_freshness,
 )
@@ -1804,11 +1805,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Parse timestamp
         # A missing or malformed source time stays unknown: substituting the
         # poll time would present an undated warning as freshly updated (#282).
-        updated: datetime | None
-        try:
-            updated = datetime.fromisoformat(emergency["emergencyTimestampPrepared"]["updatedTime"])
-        except (ValueError, KeyError, TypeError):
-            updated = None
+        timestamp_block = emergency.get("emergencyTimestampPrepared")
+        raw_updated = (
+            timestamp_block.get("updatedTime") if isinstance(timestamp_block, dict) else None
+        )
+        updated = parse_source_updated(raw_updated)
 
         # cardBody fields may be missing in some incidents
         card_body = emergency.get("cardBody", {})

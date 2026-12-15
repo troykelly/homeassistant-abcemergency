@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from .const import AlertLevelInfo, FeatureAlertTypeLiteral
 
@@ -88,6 +88,38 @@ def resolve_warning_levels(
         alert_text=official_tier,
         official_warning_tier=official_tier,
     )
+
+
+# A source clock slightly ahead of ours is normal; beyond this the time cannot
+# be trusted to prove the warning is current.
+_MAX_FUTURE_SKEW = timedelta(minutes=5)
+
+
+def parse_source_updated(raw: object, now: datetime | None = None) -> datetime | None:
+    """Return a trustworthy zoned source update time, else ``None`` (unknown).
+
+    Never raises and never invents a time: non-strings, unparseable text,
+    date-only or zone-less values (their age would depend on the host time
+    zone), values whose UTC conversion is out of range and times beyond the
+    allowed clock skew in the future are all unknown. A warning with an unknown
+    time is still published with its tier (issue #282).
+    """
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    try:
+        in_utc = parsed.astimezone(UTC)
+    except (OverflowError, ValueError):
+        return None
+    current = now or datetime.now(UTC)
+    if in_utc - current > _MAX_FUTURE_SKEW:
+        return None
+    return parsed
 
 
 def warning_freshness(updated: datetime, now: datetime | None = None) -> tuple[str, int]:

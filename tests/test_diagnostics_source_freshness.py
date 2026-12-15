@@ -404,3 +404,106 @@ async def test_state_label_asserts_no_geography(
 
     assert data["source_freshness"] == {"current": 1}
     assert data["source_freshness_population"] == POPULATION
+
+
+def _feature(feature_id: object, state: object, **extra: object) -> dict[str, object]:
+    return {
+        "type": "Feature",
+        "id": feature_id,
+        "properties": {"id": feature_id, "state": state, **extra},
+        "geometry": {"type": "Point", "coordinates": [151.21, -33.87]},
+    }
+
+
+async def _state_with_features(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    features: list[object],
+) -> dict[str, object]:
+    response = _response(
+        _dated("F-1", _at(-timedelta(minutes=5))), _dated("F-2", _at(-timedelta(hours=9)))
+    )
+    response["features"] = features
+    fetch.return_value = response
+    entry = _state_entry()
+    await _load(hass, entry)
+    data = await _served(hass, hass_client, entry)
+    return data
+
+
+async def test_clean_features_are_binned(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator, fetch: AsyncMock, signed_in: None
+) -> None:
+    """One feature for each ID, all in the requested state, is within the grammar."""
+    data = await _state_with_features(
+        hass, hass_client, fetch, [_feature("F-1", "nsw"), _feature("F-2", "nsw")]
+    )
+
+    assert data["source_freshness"] == {"current": 1, "stale": 1}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_conflicting_feature_states_withhold_in_both_orders(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    signed_in: None,
+    reverse: bool,
+) -> None:
+    """The state filter keeps the last feature, so the order of rows decides the list."""
+    features = [_feature("F-1", "nsw"), _feature("F-1", "vic"), _feature("F-2", "nsw")]
+    data = await _state_with_features(
+        hass, hass_client, fetch, features[::-1] if reverse else features
+    )
+
+    assert data["source_freshness"] is None
+    assert data["source_freshness_population"] is None
+
+
+async def test_repeated_feature_with_the_same_state_withholds(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator, fetch: AsyncMock, signed_in: None
+) -> None:
+    """Two rows for one ID may differ in agency or tier (#282), so nothing is binned."""
+    data = await _state_with_features(
+        hass,
+        hass_client,
+        fetch,
+        [
+            _feature("F-1", "nsw", alertLevel="extreme"),
+            _feature("F-1", "nsw"),
+            _feature("F-2", "nsw"),
+        ],
+    )
+
+    assert data["source_freshness"] is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "not a dict",
+        _feature("F-3\u200b", "nsw"),
+        _feature(None, "nsw"),
+        _feature("F-3", ["nsw"]),
+        {"type": "Feature", "id": "F-3", "properties": "x"},
+        {"type": "Feature", "id": "F-3"},
+    ],
+)
+async def test_malformed_feature_withholds(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    signed_in: None,
+    bad: object,
+) -> None:
+    """A feature that cannot be read cannot be trusted to place the records.
+
+    Some of these make the existing state filter raise, so the entry has no snapshot
+    at all. That is how main behaves and it is not changed here (#298).
+    """
+    data = await _state_with_features(
+        hass, hass_client, fetch, [_feature("F-1", "nsw"), _feature("F-2", "nsw"), bad]
+    )
+
+    assert data["source_freshness"] is None

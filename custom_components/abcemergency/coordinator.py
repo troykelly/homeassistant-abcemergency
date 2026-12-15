@@ -172,11 +172,12 @@ def _copy_response(response: EmergencySearchResponse) -> EmergencySearchResponse
 _SAFE_SOURCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._~-]{0,127}")
 
 
-def _has_ambiguous_ids(emergencies: list[Emergency]) -> bool:
-    """Return whether the raw list repeats an ID or holds one outside the safe grammar.
+def _has_ambiguous_ids(emergencies: list[Emergency], features: list[Feature]) -> bool:
+    """Return whether the raw lists repeat an ID or hold one outside the safe grammar.
 
-    Run on the list before any state filter, so a copy that the filter drops is
-    still seen. Any Unicode, format, invisible, control or non-text ID is treated
+    Run on both lists before any state filter, so a copy that the filter drops is
+    still seen. The filter keeps the last state row of a feature ID, so a repeated or
+    unreadable feature row makes the filtered list depend on row order. Any Unicode, format, invisible, control or non-text ID is treated
     as one that cannot be attributed to one warning (#282, #298).
     """
     seen: set[str] = set()
@@ -187,6 +188,20 @@ def _has_ambiguous_ids(emergencies: list[Emergency]) -> bool:
         if emergency_id in seen:
             return True
         seen.add(emergency_id)
+    seen_features: set[str] = set()
+    for feature in features:
+        properties = feature.get("properties") if isinstance(feature, dict) else None
+        feature_id = feature.get("id") if isinstance(feature, dict) else None
+        state = properties.get("state") if isinstance(properties, dict) else None
+        if (
+            not isinstance(feature_id, str)
+            or _SAFE_SOURCE_ID.fullmatch(feature_id) is None
+            or not isinstance(state, str)
+            or _SAFE_SOURCE_ID.fullmatch(state) is None
+            or feature_id in seen_features
+        ):
+            return True
+        seen_features.add(feature_id)
     return False
 
 
@@ -1216,7 +1231,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         data = replace(
             data,
             feed_incomplete=data.feed_incomplete or self._last_feed_incomplete,
-            ambiguous_ids=_has_ambiguous_ids(response["emergencies"]),
+            ambiguous_ids=_has_ambiguous_ids(response["emergencies"], response.get("features", [])),
         )
         if not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)

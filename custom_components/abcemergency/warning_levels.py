@@ -92,7 +92,7 @@ def resolve_warning_levels(
 
 # A source clock slightly ahead of ours is normal; beyond this the time cannot
 # be trusted to prove the warning is current.
-_MAX_FUTURE_SKEW = timedelta(minutes=5)
+MAX_FUTURE_SKEW = timedelta(minutes=5)
 
 # The ABC feed writes RFC 3339 / ISO 8601 date-times with a zone, for example
 # 2025-12-06T05:53:02.97994+00:00. Only that grammar is accepted, ASCII digits
@@ -138,7 +138,7 @@ def parse_source_updated(raw: object, now: datetime | None = None) -> datetime |
     current = now or datetime.now(UTC)
     if current.tzinfo is None:
         current = current.replace(tzinfo=UTC)
-    if in_utc - current > _MAX_FUTURE_SKEW:
+    if in_utc - current > MAX_FUTURE_SKEW:
         return None
     return parsed
 

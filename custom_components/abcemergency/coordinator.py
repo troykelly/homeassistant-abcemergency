@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -59,6 +60,7 @@ from .const import (
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
     MARKER_MANAGER_CONTEXT,
+    STATES,
     AffectedAbcRegion,
     AlertLevel,
     AlertLevelInfo,
@@ -102,6 +104,8 @@ from .warning_levels import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from aiohttp import ClientSession
     from homeassistant.config_entries import ConfigEntry
 
@@ -162,6 +166,60 @@ def _copy_response(response: EmergencySearchResponse) -> EmergencySearchResponse
     except TypeError:
         # orjson rejects some text the response parser accepts, such as lone surrogates
         return deepcopy(response)
+
+
+# The documented source IDs are ``AUREMER-`` and 32 hex digits. This grammar is wider
+# than that but ASCII only: letters, digits and ``-._~``, 1 to 128 characters. It is
+# a safety limit for diagnostics, not a claim about what the source may send. An ID
+# outside it only withholds a count; the warning itself is handled as before.
+_SAFE_SOURCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._~-]{0,127}")
+
+
+def _has_ambiguous_ids(response: Mapping[str, object]) -> bool:
+    """Return whether the raw lists repeat an ID or hold one outside the safe grammar.
+
+    Run on both raw lists before any state filter, so a copy that the filter drops is
+    still seen. The filter keeps the last state row of a feature ID, so a repeated or
+    unreadable feature row makes the filtered list depend on row order. A feature
+    state must be one of the known state codes, and a nested ID must equal the row ID.
+    Known rows of another state are filtered on purpose, so a count that passes this
+    check still describes only the records that the filter kept. Any Unicode, format, invisible, control or non-text ID is treated
+    as one that cannot be attributed to one warning (#282, #298).
+    """
+    # A present container must be a list. A missing ``features`` key, or an empty
+    # list, is the plain baseline; any other present value (``{}``, ``""``, ``None``)
+    # hides rows from the loops below and so is treated as unreadable.
+    emergencies = response.get("emergencies")
+    features = response.get("features", [])
+    if not isinstance(emergencies, list) or not isinstance(features, list):
+        return True
+    seen: set[str] = set()
+    for emergency in emergencies:
+        emergency_id = emergency.get("id") if isinstance(emergency, dict) else None
+        if not isinstance(emergency_id, str) or _SAFE_SOURCE_ID.fullmatch(emergency_id) is None:
+            return True
+        if emergency_id in seen:
+            return True
+        seen.add(emergency_id)
+    seen_features: set[str] = set()
+    for feature in features:
+        properties = feature.get("properties") if isinstance(feature, dict) else None
+        feature_id = feature.get("id") if isinstance(feature, dict) else None
+        state = properties.get("state") if isinstance(properties, dict) else None
+        if (
+            not isinstance(properties, dict)
+            or not isinstance(feature_id, str)
+            or _SAFE_SOURCE_ID.fullmatch(feature_id) is None
+            # The same fold that the state filter applies; an unknown code is unplaced
+            or not isinstance(state, str)
+            or state.lower() not in STATES
+            # A nested ID, when present, must be the same literal as the row ID
+            or ("id" in properties and properties["id"] != feature_id)
+            or feature_id in seen_features
+        ):
+            return True
+        seen_features.add(feature_id)
+    return False
 
 
 async def _async_fetch_state(
@@ -1187,7 +1245,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             response["emergencies"], response.get("features", []), self._state
         )
         data = self._process_state_emergencies(filtered_emergencies, response.get("features", []))
-        data = replace(data, feed_incomplete=data.feed_incomplete or self._last_feed_incomplete)
+        data = replace(
+            data,
+            feed_incomplete=data.feed_incomplete or self._last_feed_incomplete,
+            ambiguous_ids=_has_ambiguous_ids(response),
+        )
         if not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)
         self._single_mode_error_key = None

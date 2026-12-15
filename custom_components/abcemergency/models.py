@@ -205,6 +205,10 @@ class CoordinatorData:
     last_successful_feed_check: datetime | None = None
     alert_unclassified: bool = False
     feed_incomplete: bool = False
+    # State mode only: the raw feed list held a repeated or unidentifiable ID before
+    # filtering. Which copy is kept depends on feed order (#282, #298). Set with the
+    # snapshot by the one function that builds it; diagnostics read it.
+    ambiguous_ids: bool = False
     geometry_generation: int | None = None
     _sensor_projection: object | None = field(default=None, init=False, repr=False, compare=False)
     _binary_projection: object | None = field(default=None, init=False, repr=False, compare=False)

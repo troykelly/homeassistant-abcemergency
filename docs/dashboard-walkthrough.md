@@ -159,8 +159,10 @@ that issued no explicit tier.
 
 The native [Alert card](https://www.home-assistant.io/dashboards/alert/) only
 reacts to a binary sensor, so pair it with the existing
-`binary_sensor.abc_emergency_<name>_emergency_warning` (containment, red tier)
+`binary_sensor.abc_emergency_<name>_emergency_warning` (red tier, nearby or covering)
 for a pulsing strip that shows while that warning is active:
+
+> **Withdrawn: do not install or copy this.** This sensor is also `on` for a nearby warning that does not cover you, and a hidden strip does not confirm safety. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
       - type: alert

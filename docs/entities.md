@@ -813,7 +813,7 @@ Same event data structure as `abc_emergency_entered_polygon`.
 
 ### abc_emergency_containment_severity_changed
 
-Fired when an emergency's **alert level changes** while you're inside its polygon. This is critical for detecting when an incident escalates (e.g., Advice → Emergency Warning) or de-escalates while you remain inside the affected zone.
+Fired when an emergency's **alert level changes** while you're inside its polygon. This is critical for detecting when an incident escalates (e.g., Advice → Emergency Warning) or its level otherwise changes while you remain inside the affected zone.
 
 **Event Data:**
 
@@ -831,7 +831,7 @@ Fired when an emergency's **alert level changes** while you're inside its polygo
 | `previous_alert_text` | string | Previous warning text |
 | `new_alert_level` | string | New alert level (same as `alert_level`) |
 | `new_alert_text` | string | New warning text (same as `alert_text`) |
-| `escalated` | bool | `true` if severity increased, `false` if decreased |
+| `escalated` | bool | `true` only when the confirmed warning level rose. `false` does not mean the danger fell: a covering incident that rises from minor to an extreme hazard with no official tier reports `false` with an empty level |
 | `monitored_latitude` | float or none | Zone latitude. Always none for a person entry |
 | `monitored_longitude` | float or none | Zone longitude. Always none for a person entry |
 | `latitude` | float or none | Incident centroid latitude. None for a person entry |

@@ -1160,3 +1160,62 @@ async def test_integration_alone_shows_a_warning_and_notifies_nobody(load: Any) 
     assert person.entity("emergency_warning", "binary_sensor").state == "on"
     assert calls == [[], []]
     assert created == []
+
+
+def test_in_page_html_links_resolve() -> None:
+    broken = [
+        f"{path.name}: #{anchor}"
+        for path in _markdown()
+        for anchor in re.findall(r'href="#([^"]*)"', path.read_text(encoding="utf-8"))
+        if anchor not in _anchors(path)
+    ]
+
+    assert broken == []
+
+
+@pytest.mark.parametrize(
+    ("document", "heading", "marker"),
+    [
+        ("docs/advanced.md", "### Warning Level Gauge", "type: gauge"),
+        ("docs/dashboard-maps.md", "### Show Map Only When Alerts Exist", "active_alert"),
+        ("docs/dashboard-maps.md", "### Show Different Maps", "emergency_warning"),
+        ("docs/dashboard-walkthrough.md", "### Optional: escalation strip", "type: alert"),
+    ],
+)
+def test_cards_that_can_look_safe_are_marked(document: str, heading: str, marker: str) -> None:
+    lines = (ROOT / document).read_text(encoding="utf-8").splitlines()
+    first = next(n for n, line in enumerate(lines) if line.startswith(heading))
+    start = next(n for n, body in _blocks(lines) if n > first and marker in body)
+
+    assert _above(lines, start).startswith((WITHDRAWN, CAUTION))
+
+
+def test_index_makes_no_life_safety_claim() -> None:
+    for name in ("README.md", "docs/README.md"):
+        assert not re.search(r"life-safety|evacuation checklist|Critical:", _page(name)), name
+
+
+@pytest.mark.parametrize(
+    "document", ["docs/entities.md", "docs/automations.md", "docs/containment-safety.md"]
+)
+def test_severity_event_docs_do_not_read_false_as_a_decrease(document: str) -> None:
+    text = _page(document)
+
+    assert "`false` if decreased" not in text
+    assert "`false` does not mean the danger fell" in text
+
+
+async def test_a_rise_from_minor_to_untiered_extreme_is_not_an_escalation(load: Any) -> None:
+    person = await load(SYDNEY)
+    changes: list[Event] = []
+    person.hass.bus.async_listen(
+        "abc_emergency_containment_severity_changed",
+        callback(lambda event: changes.append(event)),
+    )
+    for level in ("minor", "minor", "extreme"):
+        incident = _covering_warning(SYDNEY)
+        incident["alertLevelInfoPrepared"] = {"text": "", "level": level, "style": level}
+        person.feed.warnings = [incident]
+        await person.refresh()
+
+    assert [(e.data["new_alert_level"], e.data["escalated"]) for e in changes] == [("", False)]

@@ -34,7 +34,7 @@ The blueprints below are withdrawn. A copy that you already imported keeps runni
 - **Family Safety**: Withdrawn: do not import. It can say nothing about a warning that was already present when it started.
 - **Entered Zone Alert**: Withdrawn: do not import. Its title can name a warning level that the incident does not have.
 - **Exited Zone Alert**: Withdrawn: do not import. It can announce that a point is no longer contained when the warning was only withdrawn or the location is old.
-- **Severity Escalation**: Withdrawn: do not import. It reports level changes only, so it says nothing about a warning that stays at one level.
+- **Severity Escalation**: Withdrawn: do not import. It reports level changes only, and it can report a rise in hazard without an official tier as a reduction.
 - **Inside Emergency Warning**: Withdrawn: do not import. It can repeat unchecked text from the feed as protective advice, and label a link that it built itself as official.
 - **Family Member Inside Zone**: Withdrawn: do not import. Its message can name a less serious incident than the one that applies.
 - **Periodic Zone Reminder**: Withdrawn: do not import. It tells you to continue to monitor, including during an Emergency Warning.
@@ -1414,7 +1414,7 @@ The `abc_emergency_containment_severity_changed` event includes all standard fie
 | `previous_alert_text` | string | Previous display text (`"Emergency Warning"`, `"Watch and Act"`, `"Advice"`, `""`) |
 | `new_alert_level` | string | New alert level |
 | `new_alert_text` | string | New display text |
-| `escalated` | boolean | `true` if severity increased, `false` if decreased |
+| `escalated` | boolean | `true` only when the confirmed warning level rose. `false` does not mean the danger fell: a covering incident that rises from minor to an extreme hazard with no official tier reports `false` with an empty level |
 
 ---
 

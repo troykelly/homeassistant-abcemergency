@@ -78,7 +78,7 @@ Zone and Person modes can detect when you're not just *near* an emergency, but a
 | **Proximity** | Within X km of incident | "Bushfire 15km away" |
 | **Containment** | Inside polygon boundary | "You are INSIDE the bushfire warning zone" |
 
-**This is a life-safety feature.** Being inside an emergency zone is fundamentally different from being nearby.
+Being inside an emergency zone is fundamentally different from being nearby.
 
 See the **[Containment Safety Guide](containment-safety.md)** for containment sensors and events. Its blueprints and acting examples are withdrawn.
 

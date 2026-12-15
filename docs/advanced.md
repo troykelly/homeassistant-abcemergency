@@ -206,6 +206,8 @@ card:
 
 Using a gauge to show proximity:
 
+> **Withdrawn: do not install or copy this.** It shows green from 50 km whatever the warning level, and distance does not say whether a warning area covers you. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+
 ```yaml
 type: gauge
 entity: sensor.abc_emergency_home_nearest_incident

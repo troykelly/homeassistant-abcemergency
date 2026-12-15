@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <a href="#-quick-start">Quick Start</a> &bull;
+  <a href="#quick-start">Quick Start</a> &bull;
   <a href="docs/getting-started.md">Installation Guide</a> &bull;
   <a href="docs/automations.md">Automations</a> &bull;
   <a href="#companion-projects">Map Card</a> &bull;

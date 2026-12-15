@@ -197,8 +197,8 @@ def test_alert_level_docs_use_machine_values_not_display_text() -> None:
         in automations
     )
     assert (
-        "| `alert_level` | string | Warning level (`extreme`, `severe`, `moderate`, `minor`) |"
-        in entities
+        "| `alert_level` | string | Compatibility value: `extreme`, `severe`, `moderate`, `minor` or empty."
+        " Not a measure of danger |" in entities
     )
     assert 'alert_level: "Emergency"' not in entities
     assert 'alert_level: "extreme"' in entities

@@ -25,7 +25,7 @@ Welcome to the ABC Emergency for Home Assistant documentation.
 | [Automations](automations.md) | Entities and events; blueprints and acting examples are withdrawn |
 | [Containment Guide](containment-safety.md) | Containment sensors and events; its blueprints and acting examples are withdrawn |
 | [Activity Timeline](activity-timeline.md) | Warning entry, level changes and exit in Home Assistant Activity |
-| [Notifications](notifications.md) | Notification setup; acting examples are withdrawn |
+| [Notifications](notifications.md) | Withdrawn: no tested way to send a warning |
 | [Scripts](scripts.md) | Scripts; several are withdrawn |
 | [Dashboard Maps](dashboard-maps.md) | Map card configuration |
 

@@ -351,7 +351,7 @@ entity_ids:
 | Attribute | Type | Description |
 |-----------|------|-------------|
 | `headline` | string | Brief description of the incident |
-| `alert_level` | string | Warning level (`extreme`, `severe`, `moderate`, `minor`) |
+| `alert_level` | string | Compatibility value: `extreme`, `severe`, `moderate`, `minor` or empty. Not a measure of danger |
 | `event_type` | string | Type of incident (Bushfire, Flood, Storm, etc.) |
 | `direction` | string | Compass direction to the incident (N, NE, E, etc.) |
 | `notification_incident` | object or null | The one incident to describe in a notification (see below). `null` when nothing qualifies or the location is unknown |
@@ -813,9 +813,14 @@ Same event data structure as `abc_emergency_entered_polygon`.
 
 ### abc_emergency_containment_severity_changed
 
-Fired when an emergency's **alert level changes** while you're inside its polygon. This is critical for detecting when an incident escalates (e.g., Advice → Emergency Warning) or its level otherwise changes while you remain inside the affected zone.
+Fired when the `alert_level` compatibility value of an incident covering you changes between two checks.
+It does not show which way the danger moved.
 
 **Event Data:**
+
+> **Note:** `alert_level` is a compatibility value, not a measure of danger. `extreme`, `severe` and
+> `moderate` are set from an official warning level. `minor` means only that the hazard is minor and no
+> level is confirmed, and an empty value can be an extreme hazard with no confirmed level.
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -831,7 +836,7 @@ Fired when an emergency's **alert level changes** while you're inside its polygo
 | `previous_alert_text` | string | Previous warning text |
 | `new_alert_level` | string | New alert level (same as `alert_level`) |
 | `new_alert_text` | string | New warning text (same as `alert_text`) |
-| `escalated` | bool | `true` only when the confirmed warning level rose. `false` does not mean the danger fell: a covering incident that rises from minor to an extreme hazard with no official tier reports `false` with an empty level |
+| `escalated` | bool | Compares the `alert_level` compatibility value only. It is not proof that danger or a confirmed warning level rose or fell: a change from untiered extreme to minor reports `true`, and the reverse reports `false` ([#296](https://github.com/troykelly/homeassistant-abcemergency/issues/296)) |
 | `monitored_latitude` | float or none | Zone latitude. Always none for a person entry |
 | `monitored_longitude` | float or none | Zone longitude. Always none for a person entry |
 | `latitude` | float or none | Incident centroid latitude. None for a person entry |

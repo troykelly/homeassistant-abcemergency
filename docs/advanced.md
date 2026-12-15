@@ -499,13 +499,8 @@ class EmergencyMonitor(hass.Hass):
         )
 ```
 
-Configure in `apps/apps.yaml`:
-
-```yaml
-emergency_monitor:
-  module: emergency_monitor
-  class: EmergencyMonitor
-```
+The activation step has been removed. The app is withdrawn and is not a tested way to be warned.
+A copy that you already run keeps running unchanged.
 
 ---
 

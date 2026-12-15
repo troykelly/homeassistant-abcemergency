@@ -196,7 +196,7 @@ follow your state or territory emergency service and its official warnings, and 
 | [**Activity Timeline**](docs/activity-timeline.md) | Warning entry, level changes and exit in Home Assistant Activity |
 | [Dashboard Walkthrough](docs/dashboard-walkthrough.md) | Warning-state dashboard view; its examples are withdrawn |
 | [Events](docs/automations.md#event-based-automations) | Per-incident events; the acting examples are withdrawn |
-| [Notifications](docs/notifications.md) | Notification setup; acting examples are withdrawn |
+| [Notifications](docs/notifications.md) | Withdrawn: no tested way to send a warning |
 | [Scripts](docs/scripts.md) | Scripts and checklists; several are withdrawn |
 | [Troubleshooting](docs/troubleshooting.md) | Common issues and solutions |
 | [FAQ](docs/faq.md) | Frequently asked questions |

@@ -654,12 +654,6 @@ def test_every_notice_links_the_known_gaps_and_keeps_emergency_guidance() -> Non
                 assert "call 000" in line, path.name
 
 
-def test_notifications_guide_says_which_incident_its_messages_describe() -> None:
-    before = _page("docs/notifications.md").split("## Overview", 1)[0]
-
-    assert "describe the nearest incident" in before
-
-
 # Text that names whichever incident is nearest. `notification_incident` is the
 # incident the integration selected for the warning, so it is not matched.
 NEAREST_TEXT = re.compile(
@@ -886,13 +880,6 @@ def test_notices_do_not_misdescribe_the_selected_warning() -> None:
         for start, body in _blocks(lines):
             if "notification_incident" in body and not NEAREST_TEXT.search(body):
                 assert "those of the nearest incident" not in _above(lines, start), path.name
-
-
-def test_emergency_call_guidance_stays_without_dead_buttons() -> None:
-    text = _page("docs/notifications.md")
-
-    assert "call 000" in text
-    assert "a button does not call anyone" in text
 
 
 async def test_family_message_can_name_a_minor_fire_inside_an_emergency(load: Any) -> None:
@@ -1195,27 +1182,73 @@ def test_index_makes_no_life_safety_claim() -> None:
         assert not re.search(r"life-safety|evacuation checklist|Critical:", _page(name)), name
 
 
+SETS_UP_DELIVERY = re.compile(
+    r"register the app|enable notifications|notification permission|Critical Alerts\"?$"
+    r"|Enable in iOS|Recreate channel|apps/apps\.yaml|notify\.mobile_app|Importable",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def test_no_page_sets_up_or_tests_delivery() -> None:
+    found = [
+        f"{path.name}: {match.group()}"
+        for path in _markdown()
+        if path.name not in ("CHANGELOG.md", "CLAUDE.md")
+        for match in SETS_UP_DELIVERY.finditer(_prose(str(path.relative_to(ROOT))))
+    ]
+
+    assert found == []
+
+
+def test_notifications_page_is_withdrawn_and_holds_nothing_to_copy() -> None:
+    text = _page("docs/notifications.md")
+
+    assert "```" not in text
+    assert "withdrawn" in text.lower()
+    for needed in (OFFICIAL_ROUTE, "https://www.abc.net.au/emergency", "call 000"):
+        assert needed in " ".join(line.lstrip("> ") for line in text.splitlines())
+
+
+def test_appdaemon_app_is_not_offered() -> None:
+    text = _page("docs/advanced.md")
+
+    assert "module: emergency_monitor" not in text
+    assert "The activation step has been removed" in text
+
+
+def test_troubleshooting_does_not_present_a_run_as_detection() -> None:
+    section = _page("docs/troubleshooting.md").split("## Automation Issues", 1)[1]
+
+    assert "does not show that a warning would be detected" in " ".join(section.split())
+
+
 @pytest.mark.parametrize(
     "document", ["docs/entities.md", "docs/automations.md", "docs/containment-safety.md"]
 )
-def test_severity_event_docs_do_not_read_false_as_a_decrease(document: str) -> None:
+def test_escalated_is_not_presented_as_proof_of_danger_or_tier(document: str) -> None:
     text = _page(document)
 
-    assert "`false` if decreased" not in text
-    assert "`false` does not mean the danger fell" in text
+    assert "`true` only when the confirmed" not in text
+    assert "not proof that danger or a confirmed warning level rose or fell" in text
+    assert "issues/296" in text
 
 
-async def test_a_rise_from_minor_to_untiered_extreme_is_not_an_escalation(load: Any) -> None:
+@pytest.mark.parametrize(
+    ("before", "after", "escalated"), [("extreme", "minor", True), ("minor", "extreme", False)]
+)
+async def test_untiered_hazard_change_reports_the_opposite_direction(
+    load: Any, before: str, after: str, escalated: bool
+) -> None:
     person = await load(SYDNEY)
     changes: list[Event] = []
     person.hass.bus.async_listen(
         "abc_emergency_containment_severity_changed",
         callback(lambda event: changes.append(event)),
     )
-    for level in ("minor", "minor", "extreme"):
+    for level in (before, before, after):
         incident = _covering_warning(SYDNEY)
         incident["alertLevelInfoPrepared"] = {"text": "", "level": level, "style": level}
         person.feed.warnings = [incident]
         await person.refresh()
 
-    assert [(e.data["new_alert_level"], e.data["escalated"]) for e in changes] == [("", False)]
+    assert [event.data["escalated"] for event in changes] == [escalated]

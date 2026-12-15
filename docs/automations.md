@@ -16,7 +16,7 @@ This page describes entities and events. Examples that act on a warning are with
 
 ---
 
-## Importable Blueprints
+## Withdrawn Blueprints
 
 **This documentation has no tested way to send you a warning.** The integration shows warning
 data in Home Assistant and does not notify anyone by itself. Its blueprints and alert examples
@@ -1408,20 +1408,24 @@ the [containment event data](containment-safety.md#event-data-fields).
 
 The `abc_emergency_containment_severity_changed` event includes all standard fields plus:
 
+> **Note:** `alert_level` is a compatibility value, not a measure of danger. `extreme`, `severe` and
+> `moderate` are set from an official warning level. `minor` means only that the hazard is minor and no
+> level is confirmed, and an empty value can be an extreme hazard with no confirmed level.
+
 | Field | Type | Description |
 |-------|------|-------------|
 | `previous_alert_level` | string | Previous alert level (`"extreme"`, `"severe"`, `"moderate"`, `"minor"`) |
 | `previous_alert_text` | string | Previous display text (`"Emergency Warning"`, `"Watch and Act"`, `"Advice"`, `""`) |
 | `new_alert_level` | string | New alert level |
 | `new_alert_text` | string | New display text |
-| `escalated` | boolean | `true` only when the confirmed warning level rose. `false` does not mean the danger fell: a covering incident that rises from minor to an extreme hazard with no official tier reports `false` with an empty level |
+| `escalated` | boolean | Compares the `alert_level` compatibility value only. It is not proof that danger or a confirmed warning level rose or fell: a change from untiered extreme to minor reports `true`, and the reverse reports `false` ([#296](https://github.com/troykelly/homeassistant-abcemergency/issues/296)) |
 
 ---
 
 ## Next Steps
 
 - [Containment Safety Guide](containment-safety.md) - Containment sensors and events; its blueprints and acting examples are withdrawn
-- [Notifications Guide](notifications.md) - Detailed notification setup
+- [Notifications Guide](notifications.md) - Withdrawn notification guide
 - [Scripts Guide](scripts.md) - Emergency scripts and sequences
 - [Entities Reference](entities.md) - Complete entity documentation
 - [Troubleshooting](troubleshooting.md) - Common issues and solutions
@@ -1431,7 +1435,7 @@ The `abc_emergency_containment_severity_changed` event includes all standard fie
 The visual automation editor offers these choices for one ABC Emergency entry:
 
 - **Warning area started covering this location** (`warning_entered`): an incident polygon starts covering the monitored location.
-- **Warning escalated while covering this location** (`warning_escalated`): a covering warning moves to a higher alert level.
+- **Warning escalated while covering this location** (`warning_escalated`): the event reports `escalated: true`. That is not proof of more danger or a higher confirmed level ([#296](https://github.com/troykelly/homeassistant-abcemergency/issues/296)).
 - **Currently covered by a warning** (`currently_covered`): true while the latest snapshot shows a covering warning. It never fetches the feed. It raises an explicit error when the data is unavailable.
 
 Each option takes a config entry and an optional hazard (`event_type`).

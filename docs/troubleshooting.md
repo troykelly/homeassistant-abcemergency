@@ -216,6 +216,9 @@ The ABC Emergency API doesn't appear to have strict rate limits, but:
 
 **Symptom:** Automations using ABC Emergency entities don't run.
 
+These steps only examine an automation that you already have. A run, a trace or a received message
+does not show that a warning would be detected. Follow official warnings.
+
 [![Open Automations](https://my.home-assistant.io/badges/automations.svg)](https://my.home-assistant.io/redirect/automations/)
 
 **Solutions:**

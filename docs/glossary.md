@@ -22,7 +22,7 @@ A special entity type with latitude/longitude coordinates that can be displayed 
 Rules that trigger actions based on conditions. For example, "when the emergency_warning binary sensor turns on, record the time."
 
 ### Blueprint
-A reusable automation template that can be imported and configured. The ABC Emergency blueprints are currently [withdrawn](automations.md#importable-blueprints).
+A reusable automation template that can be imported and configured. The ABC Emergency blueprints are currently [withdrawn](automations.md#withdrawn-blueprints).
 
 ### Zone
 A named geographic area in Home Assistant, defined by coordinates and a radius. Commonly used for home, work, or school locations.

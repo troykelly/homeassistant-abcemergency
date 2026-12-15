@@ -73,36 +73,21 @@ def _known_types(counts: dict[str, int]) -> dict[str, int]:
 
 
 def _freshness_counts(data: CoordinatorData) -> dict[str, int] | None:
-    """Count listed warnings by source age at this report; no time or ID leaves here.
+    """Count the warnings listed for a state by source age at this report.
 
-    The caller states the population in ``source_freshness_population``: every
-    record that the feed returned for the configured state in state mode (this
-    does not assert where a record is), otherwise the warnings that the snapshot
-    lists as nearby or as containing the monitored point, each counted once by
-    ID. Neither is labelled complete. Duplicate IDs, listed or dropped when feeds merged, withhold the counts. The caller calls this only for the latest
-    successful check; a retained, merged or earlier snapshot is withheld. The counts are small
-    and describe only these listed warnings: they do not say how many exist.
-
-    The label that was set at poll time is not used: it goes stale during an
-    outage. Age is read again from each validated source time, against one UTC
-    time for the whole report. A missing time, or one later than this report
-    allows, is ``unknown``. A recent time proves neither complete coverage nor
-    which of several duplicates won (#282).
+    Only state entries use this: the feed is public and not tied to a place. A
+    zone or person count of nearby warnings would show which public warnings are
+    near the monitored point, so it is never exported. No time or ID leaves here.
+    Age is read from each validated source time against one UTC time for the
+    report. A missing time, or one later than the allowed skew, is ``unknown``.
+    The counts say nothing about how many warnings exist, and a recent time proves
+    neither complete coverage nor which of several duplicates won (#282).
     """
-    ids = [incident.id for incident in data.incidents]
-    # A blank or non-text ID cannot be attributed to one warning (#298)
-    if any(
-        not isinstance(i, str) or not i.strip()
-        for i in ids + [incident.id for incident in data.containing_incidents]
-    ):
-        return None
-    if len(ids) != len(set(ids)):
-        # Which duplicate is shown depends on feed order (#282): bin nothing
+    if data.ambiguous_ids:
         return None
     now = datetime.now(UTC)
     counts: dict[str, int] = {}
-    listed = {incident.id: incident for incident in [*data.incidents, *data.containing_incidents]}
-    for incident in listed.values():
+    for incident in data.incidents:
         updated = incident.updated
         if updated is None or updated.tzinfo is None or updated - now > MAX_FUTURE_SKEW:
             key = "unknown"
@@ -275,15 +260,15 @@ async def async_get_config_entry_diagnostics(
         diagnostics["incidents_by_type"] = _known_types(data.incidents_by_type)
         # Only the latest successful check has tracked provenance. A retained,
         # merged or earlier snapshot, or one with a gap, is withheld.
-        if coverage.counts_basis == "latest_check" and basis == "latest_check":
-            counts = None if data.duplicate_ids_dropped else _freshness_counts(data)
+        if (
+            coverage.counts_basis == "latest_check"
+            and basis == "latest_check"
+            and coordinator.instance_type == INSTANCE_TYPE_STATE
+        ):
+            counts = _freshness_counts(data)
             if counts:
                 diagnostics["source_freshness"] = counts
-                diagnostics["source_freshness_population"] = (
-                    "listed_records_after_state_filter"
-                    if coordinator.instance_type == INSTANCE_TYPE_STATE
-                    else "nearby_or_containing"
-                )
+                diagnostics["source_freshness_population"] = "listed_records_after_state_filter"
         # A zero or "not inside" proves nothing
         for key in _NEGATIVE_UNPROVEN_KEYS:
             diagnostics[key] = diagnostics[key] or None

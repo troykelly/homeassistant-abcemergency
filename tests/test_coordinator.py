@@ -7998,10 +7998,8 @@ class TestIssue247BoundedStateFetch:
         mock_client.async_get_emergencies_by_state = AsyncMock(return_value=advice_response)
         original_fetch = coordinator._fetch_states_filtered
 
-        async def partial_fetch(
-            states: list[str], provenance: dict[str, bool] | None = None
-        ) -> tuple[list[Emergency], list[Feature], bool]:
-            emergencies, features, _ = await original_fetch(states, provenance)
+        async def partial_fetch(states: list[str]) -> tuple[list[Emergency], list[Feature], bool]:
+            emergencies, features, _ = await original_fetch(states)
             coordinator._last_feed_incomplete = True
             return emergencies, features, False
 
@@ -8016,10 +8014,8 @@ class TestIssue247BoundedStateFetch:
         assert emergency_sensor.extra_state_attributes["count"] == 1
         assert containment_events == []
 
-        async def complete_fetch(
-            states: list[str], provenance: dict[str, bool] | None = None
-        ) -> tuple[list[Emergency], list[Feature], bool]:
-            emergencies, features, _ = await original_fetch(states, provenance)
+        async def complete_fetch(states: list[str]) -> tuple[list[Emergency], list[Feature], bool]:
+            emergencies, features, _ = await original_fetch(states)
             coordinator._last_feed_incomplete = False
             return emergencies, features, True
 

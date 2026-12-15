@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import unicodedata
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -162,6 +163,26 @@ def _copy_response(response: EmergencySearchResponse) -> EmergencySearchResponse
     except TypeError:
         # orjson rejects some text the response parser accepts, such as lone surrogates
         return deepcopy(response)
+
+
+def _has_ambiguous_ids(emergencies: list[Emergency]) -> bool:
+    """Return whether the raw list repeats an ID or holds one that names nothing.
+
+    Run on the list before any state filter, so a copy that the filter drops is
+    still seen. An ID needs a letter or digit; blank, invisible or non-text IDs
+    cannot be attributed to one warning (#282, #298).
+    """
+    seen: set[str] = set()
+    for emergency in emergencies:
+        emergency_id = emergency.get("id") if isinstance(emergency, dict) else None
+        if not isinstance(emergency_id, str) or not any(
+            unicodedata.category(char)[0] in "LN" for char in emergency_id
+        ):
+            return True
+        if emergency_id in seen:
+            return True
+        seen.add(emergency_id)
+    return False
 
 
 async def _async_fetch_state(
@@ -1187,7 +1208,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             response["emergencies"], response.get("features", []), self._state
         )
         data = self._process_state_emergencies(filtered_emergencies, response.get("features", []))
-        data = replace(data, feed_incomplete=data.feed_incomplete or self._last_feed_incomplete)
+        data = replace(
+            data,
+            feed_incomplete=data.feed_incomplete or self._last_feed_incomplete,
+            ambiguous_ids=_has_ambiguous_ids(response["emergencies"]),
+        )
         if not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)
         self._single_mode_error_key = None
@@ -1205,14 +1230,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             _LOGGER.error("ABC Emergency API request failed: HTTP %s", status)
 
     async def _fetch_states_filtered(
-        self, states: list[str], provenance: dict[str, bool] | None = None
+        self, states: list[str]
     ) -> tuple[list[Emergency], list[Feature], bool]:
         """Fetch states concurrently with a shared cap and finite time budget.
-
-        A caller that wants merge provenance passes its own ``provenance`` dict; this
-        call writes ``dropped_duplicate_ids`` into it. The value is never kept on the
-        coordinator or in a context, so it travels with the snapshot that the caller
-        builds, and concurrent polls cannot share it (#253, #282).
 
         Results merge in request order, not completion order. A failed state is
         logged and skipped while other states still succeed, so
@@ -1225,8 +1245,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_feed_incomplete = False
         filtered_all: list[Emergency] = []
         features_all: list[Feature] = []
-        provenance = provenance if provenance is not None else {}
-        provenance["dropped_duplicate_ids"] = False
         seen_ids: set[str] = set()
         failures: list[tuple[str, Exception]] = []
 
@@ -1267,7 +1285,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             for emergency in self._filter_emergencies_by_state(emergencies, features, state):
                 emergency_id = emergency.get("id", "")
                 if emergency_id and emergency_id in seen_ids:
-                    provenance["dropped_duplicate_ids"] = True
                     continue
                 seen_ids.add(emergency_id)
                 filtered_all.append(emergency)
@@ -1332,10 +1349,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             raise UpdateFailed("Could not determine state from coordinates")
 
         _LOGGER.debug("Fetching emergency data for configured zone")
-        provenance: dict[str, bool] = {"dropped_duplicate_ids": False}
-        filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(
-            states, provenance
-        )
+        filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
         data = await self._async_process_location_emergencies(
             filtered_emergencies,
@@ -1344,11 +1358,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             INSTANCE_TYPE_ZONE,
             features,
         )
-        data = replace(
-            data,
-            feed_incomplete=data.feed_incomplete or not feed_complete,
-            duplicate_ids_dropped=provenance["dropped_duplicate_ids"],
-        )
+        data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
         if feed_complete and not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)
         return data
@@ -1405,10 +1415,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
 
         _LOGGER.debug("Fetching emergency data for configured person")
-        provenance: dict[str, bool] = {"dropped_duplicate_ids": False}
-        filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(
-            states, provenance
-        )
+        filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
         data = await self._async_process_location_emergencies(
             filtered_emergencies,
@@ -1417,11 +1424,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             INSTANCE_TYPE_PERSON,
             features,
         )
-        data = replace(
-            data,
-            feed_incomplete=data.feed_incomplete or not feed_complete,
-            duplicate_ids_dropped=provenance["dropped_duplicate_ids"],
-        )
+        data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
         if not feed_complete:
             data = replace(
                 data,

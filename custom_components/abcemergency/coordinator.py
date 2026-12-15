@@ -60,6 +60,7 @@ from .const import (
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
     MARKER_MANAGER_CONTEXT,
+    STATES,
     AffectedAbcRegion,
     AlertLevel,
     AlertLevelInfo,
@@ -177,7 +178,10 @@ def _has_ambiguous_ids(emergencies: list[Emergency], features: list[Feature]) ->
 
     Run on both lists before any state filter, so a copy that the filter drops is
     still seen. The filter keeps the last state row of a feature ID, so a repeated or
-    unreadable feature row makes the filtered list depend on row order. Any Unicode, format, invisible, control or non-text ID is treated
+    unreadable feature row makes the filtered list depend on row order. A feature
+    state must be one of the known state codes, and a nested ID must equal the row ID.
+    Known rows of another state are filtered on purpose, so a count that passes this
+    check still describes only the records that the filter kept. Any Unicode, format, invisible, control or non-text ID is treated
     as one that cannot be attributed to one warning (#282, #298).
     """
     seen: set[str] = set()
@@ -194,10 +198,14 @@ def _has_ambiguous_ids(emergencies: list[Emergency], features: list[Feature]) ->
         feature_id = feature.get("id") if isinstance(feature, dict) else None
         state = properties.get("state") if isinstance(properties, dict) else None
         if (
-            not isinstance(feature_id, str)
+            not isinstance(properties, dict)
+            or not isinstance(feature_id, str)
             or _SAFE_SOURCE_ID.fullmatch(feature_id) is None
+            # The same fold that the state filter applies; an unknown code is unplaced
             or not isinstance(state, str)
-            or _SAFE_SOURCE_ID.fullmatch(state) is None
+            or state.lower() not in STATES
+            # A nested ID, when present, must be the same literal as the row ID
+            or ("id" in properties and properties["id"] != feature_id)
             or feature_id in seen_features
         ):
             return True

@@ -507,3 +507,68 @@ async def test_malformed_feature_withholds(
     )
 
     assert data["source_freshness"] is None
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "variant", ["unknown_state", "wrong_nested_id", "duplicate_nested_id", "padded_state"]
+)
+async def test_feature_authority_fails_closed(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    signed_in: None,
+    variant: str,
+    reverse: bool,
+) -> None:
+    """An unknown state code or a nested ID that disagrees cannot place a record."""
+    current = _dated("AUREMER-" + "a" * 32, _at(-timedelta(minutes=5)))
+    stale = _dated("AUREMER-" + "b" * 32, _at(-timedelta(hours=8)))
+    rows = [_feature(current["id"], "NSW"), _feature(stale["id"], "vic")]
+    if variant == "unknown_state":
+        rows[1] = _feature(stale["id"], "zz")
+    if variant == "padded_state":
+        rows[1] = _feature(stale["id"], " vic ")
+    if variant == "wrong_nested_id":
+        rows[1] = {
+            **_feature(stale["id"], "nsw"),
+            "properties": {"id": "AUREMER-" + "c" * 32, "state": "nsw"},
+        }
+    if variant == "duplicate_nested_id":
+        rows.append(
+            {
+                "type": "Feature",
+                "id": "AUREMER-" + "c" * 32,
+                "properties": {"id": stale["id"], "state": "nsw"},
+            }
+        )
+    cards = [current, stale]
+    if reverse:
+        rows.reverse()
+        cards.reverse()
+    response = _response(*cards)
+    response["features"] = rows
+    fetch.return_value = response
+    entry = _state_entry()
+    await _load(hass, entry)
+    data = await _served(hass, hass_client, entry)
+
+    assert data["source_freshness"] is None
+    assert data["source_freshness_population"] is None
+
+
+async def test_known_states_in_any_case_are_binned_for_the_kept_records(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator, fetch: AsyncMock, signed_in: None
+) -> None:
+    """Valid NSW and VIC rows are filtered on purpose; the count covers the kept record."""
+    current = _dated("AUREMER-" + "a" * 32, _at(-timedelta(minutes=5)))
+    stale = _dated("AUREMER-" + "b" * 32, _at(-timedelta(hours=8)))
+    response = _response(current, stale)
+    response["features"] = [_feature(current["id"], "NSW"), _feature(stale["id"], "vic")]
+    fetch.return_value = response
+    entry = _state_entry()
+    await _load(hass, entry)
+    data = await _served(hass, hass_client, entry)
+
+    assert data["source_freshness"] == {"current": 1}
+    assert data["source_freshness_population"] == POPULATION

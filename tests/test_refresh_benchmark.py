@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from homeassistant.config_entries import ConfigEntry
 
 from scripts.refresh_benchmark import (
     BenchmarkResult,
@@ -74,7 +75,11 @@ def test_state_writes_and_recorder_rows_are_observed(report: BenchmarkResult) ->
     initial = case["counts"]["initial"]
     unchanged = case["counts"]["unchanged"]
 
-    assert initial["state_writes"] == initial["state_changes"] == case["entities"]
+    assert initial["state_writes"] == initial["state_changes"] + initial["reported_writes"]
+    assert initial["state_changes"] == case["entities"]
+    assert unchanged["state_writes"] == unchanged["state_changes"] + unchanged["reported_writes"]
+    changed = case["counts"]["changed"]
+    assert changed["state_writes"] == changed["state_changes"] + changed["reported_writes"]
     # An unchanged feed still rewrites entities; only some really change.
     # except the two zone Activity anchors, whose constant state is written once.
     assert unchanged["state_writes"] == 2 * (case["entities"] - 2)
@@ -137,6 +142,30 @@ def test_event_digest_keeps_the_firing_order_of_each_entry() -> None:
     assert _event_digest([first, other, second]) == _event_digest([other, first, second])
 
 
+def test_observer_counts_state_reported_events_separately() -> None:
+    from homeassistant.core import Event
+
+    from scripts.refresh_benchmark import _Observer
+
+    observer = _Observer()
+    observer.state_reported(Event("state_reported", {"entity_id": "sensor.abc_emergency_sample"}))
+
+    assert observer.counts["state_writes"] == 1
+    assert observer.reported_writes == 1
+
+
+def test_observer_ignores_reported_events_for_non_benchmark_entities() -> None:
+    from homeassistant.core import Event
+
+    from scripts.refresh_benchmark import _Observer
+
+    observer = _Observer()
+    observer.state_reported(Event("state_reported", {"entity_id": "sensor.other"}))
+
+    assert observer.counts["state_writes"] == 0
+    assert observer.reported_writes == 0
+
+
 def test_counts_and_outputs_repeat_between_runs(report: BenchmarkResult) -> None:
     again = _report("--sizes", "10", "--repeats", "2")
     for key in ("counts", "outputs", "entries", "entities"):
@@ -173,3 +202,13 @@ def test_percentile_sorts_values() -> None:
 def test_report_survives_missing_git() -> None:
     with patch("scripts.refresh_benchmark.subprocess.run", side_effect=FileNotFoundError):
         assert _git("rev-parse", "HEAD") == "unavailable"
+
+
+def test_entry_uses_only_supported_config_entry_fields() -> None:
+    """The benchmark must construct entries on minimum Core as well as current Core."""
+    from scripts.refresh_benchmark import _entry
+
+    entry = _entry("State NSW")
+
+    assert isinstance(entry, ConfigEntry)
+    assert entry.entry_id == "bench_state nsw"

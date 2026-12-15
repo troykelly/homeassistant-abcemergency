@@ -17,6 +17,7 @@ import asyncio
 import functools
 import hashlib
 import importlib.metadata
+import inspect
 import json
 import logging
 import os
@@ -122,6 +123,7 @@ class PhaseCounts(TypedDict):
     incident_projections: int
     store_saves: int
     state_writes: int
+    reported_writes: int
     state_changes: int
     state_value_changes: int
     published_attribute_bytes: int
@@ -315,6 +317,7 @@ class _Observer:
     peak_in_flight: int = 0
     polls_started: int = 0
     feeds: dict[str, bytes] = field(default_factory=dict)
+    reported_writes: int = 0
 
     def now(self) -> datetime:
         return CLOCK_START + CLOCK_STEP * self.polls_started
@@ -336,7 +339,10 @@ class _Observer:
     @ha_callback
     def state_reported(self, event: Event[EventStateReportedData]) -> None:
         """Count a write that left state and attributes unchanged."""
+        if not _is_benchmark_entity(event.data["entity_id"]):
+            return
         self.counts["state_writes"] += 1
+        self.reported_writes += 1
 
     @ha_callback
     def integration_event(self, event: Event[dict[str, object]]) -> None:
@@ -391,19 +397,21 @@ def _entry(name: str) -> ConfigEntry:
         )
     else:
         data |= {CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "nsw"}
-    return ConfigEntry(
-        data=data,
-        discovery_keys=MappingProxyType({}),
-        domain=DOMAIN,
-        entry_id=f"bench_{name.lower()}",
-        minor_version=1,
-        options={},
-        source=SOURCE_USER,
-        subentries_data=(),
-        title=title,
-        unique_id=f"bench_{name.lower()}",
-        version=3,
-    )
+    kwargs: dict[str, object] = {
+        "data": data,
+        "discovery_keys": MappingProxyType({}),
+        "domain": DOMAIN,
+        "entry_id": f"bench_{name.lower()}",
+        "minor_version": 1,
+        "options": {},
+        "source": SOURCE_USER,
+        "title": title,
+        "unique_id": f"bench_{name.lower()}",
+        "version": 3,
+    }
+    if "subentries_data" in inspect.signature(ConfigEntry).parameters:
+        kwargs["subentries_data"] = ()
+    return ConfigEntry(**kwargs)  # type: ignore[arg-type]
 
 
 _ENTRY_NAMES = ("State NSW", *_ZONES)
@@ -553,6 +561,7 @@ def _phase_counts(polls: int, peak: int, counts: Counter[str], events: Counter[s
         "incident_projections": counts["incident_projections"],
         "store_saves": counts["store_saves"],
         "state_writes": counts["state_writes"],
+        "reported_writes": counts["reported_writes"],
         "state_changes": counts["state_changes"],
         "state_value_changes": counts["state_value_changes"],
         "published_attribute_bytes": counts["published_attribute_bytes"],
@@ -588,6 +597,7 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
     for phase in ("initial", *["unchanged"] * repeats, "changed"):
         observer.feeds = _feeds(size, escalated=phase == "changed")
         observer.counts.clear()
+        observer.reported_writes = 0
         observer.events.clear()
         observer.update_started = None
         observer.publish_ms = 0.0
@@ -630,6 +640,7 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
         counts = observer.counts + Counter(
             {key: value - recorded[key] for key, value in stored.items()}
         )
+        counts["reported_writes"] = observer.reported_writes
         recorded = stored
         events = Counter(event_type for event_type, _ in observer.events)
         phase_polls[phase] += 1

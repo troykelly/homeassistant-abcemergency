@@ -6259,7 +6259,7 @@ async def test_zone_update_yields_to_event_loop_before_geometry_processing(
     hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
     assert coordinator._prepared_geometry_by_id["polygon"]
     cached_polygons, cached_prepared = coordinator._prepared_geometry_by_id["polygon"]
-    assert cached_polygons == result.incidents[0].polygons
+    assert cached_polygons == coordinator_module._geometry_fingerprint(result.incidents[0].polygons)
     assert len(cached_prepared) == 1
     assert coordinator._prepared_geometry_by_id
     with (

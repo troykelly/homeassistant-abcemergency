@@ -2,6 +2,11 @@
 
 Welcome to the ABC Emergency for Home Assistant documentation.
 
+> **This documentation has no tested way to send you a warning.** The integration shows warning
+> data in Home Assistant and does not notify anyone by itself. Instead,
+> follow your state or territory emergency service and its official warnings, and check
+> [ABC Emergency](https://www.abc.net.au/emergency). In a life-threatening emergency, call 000.
+
 <p align="center">
   <a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=troykelly&repository=homeassistant-abcemergency&category=integration"><img src="https://my.home-assistant.io/badges/marketplace_repository.svg" alt="Open in Home Assistant Marketplace"></a>
 </p>

@@ -332,6 +332,8 @@ needle: true
 
 ## AppDaemon Integration
 
+> **Withdrawn: do not install or copy this.** The app below is not a tested way to be warned. Follow your state or territory emergency service and its official warnings, check [ABC Emergency](https://www.abc.net.au/emergency). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+
 ### Emergency Monitor App
 
 The app file was `apps/emergency_monitor.py`:

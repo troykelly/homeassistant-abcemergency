@@ -1252,3 +1252,22 @@ async def test_untiered_hazard_change_reports_the_opposite_direction(
         await person.refresh()
 
     assert [event.data["escalated"] for event in changes] == [escalated]
+
+
+def test_no_notice_points_to_a_withdrawn_example_as_an_alternative() -> None:
+    for path in _markdown():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            assert "Tiered Notifications example describes" not in line, path.name
+
+
+def test_documentation_index_gives_the_official_route() -> None:
+    text = " ".join(line.lstrip("> ") for line in _page("docs/README.md").splitlines())
+
+    for needed in (RISK, OFFICIAL_ROUTE, "https://www.abc.net.au/emergency", "call 000"):
+        assert needed in text
+
+
+def test_appdaemon_section_is_marked_before_any_of_its_steps() -> None:
+    section = _page("docs/advanced.md").split("## AppDaemon Integration", 1)[1]
+
+    assert section.strip().startswith(WITHDRAWN)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import threading
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -59,6 +60,7 @@ from .const import (
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
     MARKER_MANAGER_CONTEXT,
+    STATES,
     AffectedAbcRegion,
     AlertLevel,
     AlertLevelInfo,
@@ -68,11 +70,9 @@ from .const import (
     Feature,
     FeatureAlertTypeLiteral,
     Geometry,
-    GeometryCollectionGeometry,
     PolygonGeometry,
     StoredPolygon,
     TopLevelMultiPolygonGeometry,
-    TopLevelPointGeometry,
     TopLevelPolygonGeometry,
 )
 from .entity_ids import MarkerEntityIds
@@ -164,6 +164,66 @@ def _copy_response(response: EmergencySearchResponse) -> EmergencySearchResponse
         return deepcopy(response)
 
 
+_REPAIRED_KEY = "_abc298_repaired"
+_KNOWN_ALERT_TYPES = frozenset({"warning", "incident", "watch", "advice"})
+
+
+def _first[T](preferred: T | None, fallback: T | None) -> T | None:
+    """Return the preferred value unless it is absent."""
+    return preferred if preferred is not None else fallback
+
+
+def _is_number(value: object) -> bool:
+    """Return True for a finite real number (a bool is not a coordinate)."""
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _valid_position(position: object) -> bool:
+    """Return True for an in-range [longitude, latitude] position."""
+    return (
+        isinstance(position, list | tuple)
+        and len(position) >= 2
+        and _is_number(position[0])
+        and _is_number(position[1])
+        and -180 <= position[0] <= 180
+        and -90 <= position[1] <= 90
+    )
+
+
+def _valid_polygon(coordinates: object) -> bool:
+    """Return True when every ring of a polygon is a list of valid positions."""
+    return (
+        isinstance(coordinates, list)
+        and bool(coordinates)
+        and all(
+            isinstance(ring, list) and len(ring) >= 3 and all(_valid_position(p) for p in ring)
+            for ring in coordinates
+        )
+    )
+
+
+def _card_fields_valid(emergency: Emergency) -> bool:
+    """Return True when the fields a warning cannot be published without are usable."""
+    try:
+        card_body = emergency.get("cardBody", {})
+        alert_info = emergency["alertLevelInfoPrepared"]
+        label = emergency["eventLabelPrepared"]
+        return (
+            isinstance(emergency["id"], str)
+            and bool(emergency["id"])
+            and isinstance(emergency["headline"], str)
+            and isinstance(card_body, dict)
+            and isinstance(card_body.get("source", "Unknown"), str)
+            and isinstance(alert_info, dict)
+            and isinstance(alert_info["level"], str)
+            and isinstance(alert_info["text"], str)
+            and isinstance(label, dict)
+            and isinstance(label["labelText"], str)
+        )
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def _sanitize_search_response(
     response: EmergencySearchResponse,
 ) -> tuple[list[Emergency], list[Feature], bool]:
@@ -172,66 +232,76 @@ def _sanitize_search_response(
     One malformed entry (null, wrong type, unusable id or properties) must
     never hide a valid sibling. Anything dropped or repaired marks the
     snapshot incomplete, so a missing entry is never read as an all-clear.
+    A repaired feature is marked so it never overrides a clean duplicate.
     The response itself is never mutated.
     """
     incomplete = False
     raw_emergencies: object = response.get("emergencies")
-    raw_features: object = response.get("features", [])
+    raw_features: object = response.get("features")
     emergencies: list[Emergency] = []
     features: list[Feature] = []
     if isinstance(raw_emergencies, list):
         for item in raw_emergencies:
-            if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]:
+            if isinstance(item, dict) and _card_fields_valid(cast(Emergency, item)):
                 emergencies.append(cast(Emergency, item))
             else:
                 incomplete = True
     else:
         incomplete = True
-    if isinstance(raw_features, list):
-        for raw in raw_features:
-            if not isinstance(raw, dict):
-                incomplete = True
-                continue
-            feature_id = raw.get("id")
-            properties = raw.get("properties", {})
-            if not isinstance(properties, dict) or (
-                feature_id is not None and not isinstance(feature_id, str)
-            ):
-                incomplete = True
-                continue
-            # An explicit null means the source omitted the field.
-            clean = {key: value for key, value in properties.items() if value is not None}
-            if not isinstance(clean.get("id", ""), str):
-                clean.pop("id")
-                incomplete = True
-            for key in ("state", "alertLevel", "alertType", "areaDesc", "textSummary"):
-                if key in clean and not isinstance(clean[key], str):
-                    clean.pop(key)
-                    incomplete = True
-            for key in ("orgName", "orgWeb"):
-                if key in clean and not isinstance(clean[key], str):
-                    clean.pop(key)
-                    incomplete = True
-            info = clean.get("alertLevelInfoPrepared")
-            if info is not None and not (
-                isinstance(info, dict)
-                and isinstance(info.get("text"), str)
-                and isinstance(info.get("level", ""), str)
-            ):
-                clean.pop("alertLevelInfoPrepared")
-                incomplete = True
-            region = clean.get("affectedAbcRegion")
-            if region is not None and not (
-                isinstance(region, dict)
-                and all(isinstance(value, str) for value in region.values())
-            ):
-                clean.pop("affectedAbcRegion")
-                incomplete = True
-            features.append(cast(Feature, {**raw, "properties": clean}))
-    elif raw_features is not None:
-        incomplete = True
-    else:
-        incomplete = True
+    if not isinstance(raw_features, list):
+        # Missing or unusable: tier and state evidence is unproven.
+        return emergencies, features, True
+    for raw in raw_features:
+        if not isinstance(raw, dict):
+            incomplete = True
+            continue
+        feature_id = raw.get("id")
+        properties = raw.get("properties", {})
+        if not isinstance(properties, dict) or (
+            feature_id is not None and not isinstance(feature_id, str)
+        ):
+            incomplete = True
+            continue
+        # An explicit null means the source omitted the field.
+        clean = {key: value for key, value in properties.items() if value is not None}
+        repaired = False
+        if not isinstance(clean.get("id", ""), str):
+            clean.pop("id")
+            repaired = True
+        for key in (
+            "state",
+            "alertLevel",
+            "alertType",
+            "areaDesc",
+            "textSummary",
+            "orgName",
+            "orgWeb",
+        ):
+            if key in clean and not isinstance(clean[key], str):
+                clean.pop(key)
+                repaired = True
+        alert_type = clean.get("alertType")
+        if isinstance(alert_type, str) and alert_type.casefold() not in _KNOWN_ALERT_TYPES:
+            clean.pop("alertType")
+            repaired = True
+        info = clean.get("alertLevelInfoPrepared")
+        if info is not None and not (
+            isinstance(info, dict)
+            and isinstance(info.get("text"), str)
+            and isinstance(info.get("level", ""), str)
+        ):
+            clean.pop("alertLevelInfoPrepared")
+            repaired = True
+        region = clean.get("affectedAbcRegion")
+        if region is not None and not (
+            isinstance(region, dict) and all(isinstance(value, str) for value in region.values())
+        ):
+            clean.pop("affectedAbcRegion")
+            repaired = True
+        if repaired:
+            clean[_REPAIRED_KEY] = True
+            incomplete = True
+        features.append(cast(Feature, {**raw, "properties": clean}))
     return emergencies, features, incomplete
 
 
@@ -307,13 +377,18 @@ class _FeatureMetadata(NamedTuple):
     source_name: str | None
     source_url: str | None
     affected_abc_region: AffectedAbcRegion | None
+    repaired: bool = False
 
 
 # Shared default when a card's id has no matching feature; every field is None.
 def _prepare_geometry_batch(incidents: list[EmergencyIncident]) -> None:
     """Prepare one bounded set of polygon geometries in the executor."""
     for incident in incidents:
-        prepare_incident_geometry(incident)
+        try:
+            prepare_incident_geometry(incident)
+        except Exception:
+            _LOGGER.debug("Skipping geometry preparation for one incident")
+            continue
         incident._prepared_polygon_source = [
             {
                 "outer_ring": [list(point) for point in polygon["outer_ring"]],
@@ -504,6 +579,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
+        self._unproven_tier_ids: set[str] = set()
         self._announced_warnings = AnnouncedWarnings()
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
         self._geometry_work_generation = 0
@@ -628,7 +704,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             feature_id = feature.get("id") or properties.get("id")
             if feature_id:
                 nested = properties.get("alertLevelInfoPrepared")
-                metadata[feature_id] = _FeatureMetadata(
+                candidate = _FeatureMetadata(
                     alert_level=properties.get("alertLevel"),
                     alert_type=properties.get("alertType"),
                     alert_info=nested,
@@ -637,7 +713,27 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     source_name=properties.get("orgName"),
                     source_url=properties.get("orgWeb"),
                     affected_abc_region=properties.get("affectedAbcRegion"),
+                    repaired=bool(properties.get(_REPAIRED_KEY)),
                 )
+                existing = metadata.get(feature_id)
+                if existing is not None and properties.get(_REPAIRED_KEY):
+                    # A defective duplicate may only fill gaps, never overwrite.
+                    candidate = _FeatureMetadata(
+                        alert_level=_first(existing.alert_level, candidate.alert_level),
+                        alert_type=_first(existing.alert_type, candidate.alert_type),
+                        alert_info=_first(existing.alert_info, candidate.alert_info),
+                        area_description=_first(
+                            existing.area_description, candidate.area_description
+                        ),
+                        summary=_first(existing.summary, candidate.summary),
+                        source_name=_first(existing.source_name, candidate.source_name),
+                        source_url=_first(existing.source_url, candidate.source_url),
+                        affected_abc_region=_first(
+                            existing.affected_abc_region, candidate.affected_abc_region
+                        ),
+                        repaired=True,
+                    )
+                metadata[feature_id] = candidate
         return metadata
 
     def _filter_emergencies_by_state(
@@ -687,7 +783,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         for emergency in emergencies:
             emergency_id = emergency["id"]
             emergency_state = feature_state_map.get(emergency_id, "")
-            if not emergency_state:
+            if not emergency_state or emergency_state not in STATES:
                 # A card with no matching feature cannot be safely excluded.
                 self._last_feed_incomplete = True
                 filtered.append(emergency)
@@ -937,6 +1033,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Raises:
             UpdateFailed: If fetching or processing data fails.
         """
+        self._unproven_tier_ids = set()
         if self._instance_type == INSTANCE_TYPE_STATE:
             data = await self._update_state_mode()
         elif self._instance_type == INSTANCE_TYPE_ZONE:
@@ -961,7 +1058,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             or self._person_location_matches(self.data, data)
         )
         if data.feed_incomplete and preserve_snapshot:
-            data = self._preserve_incomplete_snapshot(self.data, data)
+            data = self._preserve_incomplete_snapshot(
+                self.data, data, frozenset(self._unproven_tier_ids)
+            )
             data = self._preserve_previous_aggregates(self.data, data)
         if data.feed_incomplete:
             self._last_feed_incomplete = True
@@ -1018,7 +1117,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     @staticmethod
     def _preserve_incomplete_snapshot(
-        previous: CoordinatorData, current: CoordinatorData
+        previous: CoordinatorData,
+        current: CoordinatorData,
+        unproven_ids: frozenset[str] = frozenset(),
     ) -> CoordinatorData:
         """Retain prior alerts and containment when coverage is incomplete."""
         observed_nearby_by_id = {incident.id: incident for incident in current.incidents}
@@ -1058,7 +1159,30 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 retained if incident.id == previous_incident.id else incident
                 for incident in containing
             ]
+        # A defective feature may omit tier evidence an incident had: keep the
+        # previously proven higher tier rather than showing a downgrade (#298).
+        previous_by_id = {
+            incident.id: incident
+            for incident in [*previous.incidents, *previous.containing_incidents]
+        }
+        downgraded = False
+        for incident_id, current_incident in list(current_by_id.items()):
+            earlier = previous_by_id.get(incident_id)
+            if (
+                earlier is not None
+                and incident_id in unproven_ids
+                and ALERT_LEVEL_PRIORITY.get(earlier.alert_level, 0)
+                > ALERT_LEVEL_PRIORITY.get(current_incident.alert_level, 0)
+            ):
+                current_by_id[incident_id] = earlier
+                downgraded = True
+                containing = [earlier if i.id == incident_id else i for i in containing]
         incidents = list(current_by_id.values())
+        if downgraded:
+            current = replace(
+                current,
+                notification_incident=select_notification_incident(containing, incidents),
+            )
         retained_containing_levels = [incident.alert_level for incident in containing]
         if current.feed_incomplete:
             current = replace(
@@ -1317,7 +1441,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if err is not None:
                 failures.append((state, err))
                 continue
-            assert response is not None
+            if not isinstance(response, dict):
+                # An unusable whole response proves nothing about this state.
+                self._last_feed_incomplete = True
+                continue
             # Filter to incidents tagged with this state (Issue #117)
             emergencies, features, malformed = _sanitize_search_response(response)
             if malformed:
@@ -1510,6 +1637,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
             if incident:
                 incidents.append(incident)
+                self._note_unproven_tier(incident, matched)
             else:
                 self._last_feed_incomplete = True
 
@@ -1654,9 +1782,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
             if incident is not None:
                 incidents.append(incident)
+                self._note_unproven_tier(incident, matched)
             else:
                 self._last_feed_incomplete = True
         return incidents
+
+    def _note_unproven_tier(self, incident: EmergencyIncident, matched: _FeatureMetadata) -> None:
+        """Remember incidents whose tier evidence sat in a defective feature."""
+        if matched.repaired and incident.official_warning_tier is None:
+            self._unproven_tier_ids.add(incident.id)
 
     def _process_location_emergencies_from_incidents(
         self,
@@ -1868,25 +2002,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Returns:
             Processed EmergencyIncident or None if coordinates can't be extracted.
         """
-        # Cards without a stable id (checked by the type guard below and by the
-        # response sanitiser) are never merged under one entity (issue #146).
-        # Wrong-typed text fields are malformed cards, not values to publish.
+        # The response sanitiser proves the id and text fields (issues #146, #298).
         card_body = emergency.get("cardBody", {})
         alert_info = emergency["alertLevelInfoPrepared"]
         label = emergency["eventLabelPrepared"]
-        if not (
-            isinstance(emergency["id"], str)
-            and isinstance(emergency["headline"], str)
-            and isinstance(card_body, dict)
-            and isinstance(alert_info, dict)
-            and isinstance(alert_info["level"], str)
-            and isinstance(alert_info["text"], str)
-            and isinstance(label, dict)
-            and isinstance(label["labelText"], str)
-            and isinstance(label["icon"], str)
-            and isinstance(card_body.get("source", "Unknown"), str)
-        ):
-            raise TypeError("malformed card")
+        # The icon is cosmetic: an unusable one never hides a warning.
+        icon = label.get("icon")
+        if not isinstance(icon, str):
+            icon = ""
+            self._last_feed_incomplete = True
 
         # Extract coordinates and geometry from raw geometry
         location, geometry_type, polygons = self._extract_location_and_geometry(
@@ -1961,7 +2085,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             warning_freshness=freshness,
             warning_age_seconds=age_seconds,
             event_type=emergency["eventLabelPrepared"]["labelText"],
-            event_icon=emergency["eventLabelPrepared"]["icon"],
+            event_icon=icon,
             status=card_body.get("status"),
             size=card_body.get("size"),
             source=card_body.get("source", "Unknown"),
@@ -1999,70 +2123,65 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Returns:
             Tuple of (location, geometry_type, polygons).
         """
-        geom_type = geometry["type"]
+        geom_type = geometry.get("type") if isinstance(geometry, dict) else None
         location: Coordinate | None = None
         polygons: list[StoredPolygon] | None = None
+        # Unproven geometry is dropped member by member, never guessed, and the
+        # snapshot is marked incomplete so absence is not read as all-clear.
+        valid_polygons: list[PolygonGeometry] = []
+        multi_members: list[list[list[list[list[float]]]]] = []
 
+        members: list[object]
         if geom_type == "GeometryCollection":
-            collection = cast(GeometryCollectionGeometry, geometry)
-            geometries = collection["geometries"]
+            raw_members = geometry.get("geometries")
+            members = raw_members if isinstance(raw_members, list) else []
+            if not isinstance(raw_members, list):
+                self._last_feed_incomplete = True
+        elif geom_type in ("Point", "Polygon", "MultiPolygon"):
+            members = [geometry]
+        else:
+            members = []
+            self._last_feed_incomplete = True
 
-            # First pass: find Point for location
-            for geom in geometries:
-                if geom["type"] == "Point":
-                    coords = geom["coordinates"]
-                    if len(coords) >= 2:
+        for member in members:
+            kind = member.get("type") if isinstance(member, dict) else None
+            coords = member.get("coordinates") if isinstance(member, dict) else None
+            if kind == "Point":
+                if _valid_position(coords):
+                    assert isinstance(coords, list | tuple)
+                    if location is None:
                         location = Coordinate(latitude=coords[1], longitude=coords[0])
-                    break
+                else:
+                    self._last_feed_incomplete = True
+            elif kind == "Polygon" and _valid_polygon(coords):
+                valid_polygons.append(cast(PolygonGeometry, member))
+            elif kind == "MultiPolygon" and isinstance(coords, list):
+                good = [part for part in coords if _valid_polygon(part)]
+                if len(good) != len(coords) or not good:
+                    self._last_feed_incomplete = True
+                if good:
+                    multi_members.append(good)
+            else:
+                self._last_feed_incomplete = True
 
-            # Collect every supported Polygon and MultiPolygon member in order.
-            # Preserve holes and flatten MultiPolygon members into stored polygons.
-            polygon_geometries = [geom for geom in geometries if geom["type"] == "Polygon"]
-            multipolygon_geometries = [
-                geom for geom in geometries if geom["type"] == "MultiPolygon"
-            ]
-            polygon_members_present = bool(polygon_geometries or multipolygon_geometries)
-            if polygon_members_present:
-                polygons = [
-                    self._extract_stored_polygon(polygon["coordinates"])
-                    for polygon in polygon_geometries
-                ]
-                for multipolygon in multipolygon_geometries:
-                    polygons.extend(
-                        self._extract_stored_polygon(coordinates)
-                        for coordinates in multipolygon["coordinates"]
+        stored: list[StoredPolygon] = [
+            self._extract_stored_polygon(polygon["coordinates"]) for polygon in valid_polygons
+        ]
+        for good in multi_members:
+            stored.extend(self._extract_stored_polygon(part) for part in good)
+        if stored:
+            polygons = stored
+        if location is None:
+            if valid_polygons:
+                location = self._calculate_polygon_centroid_from_polygon(valid_polygons[0])
+            elif multi_members:
+                location = self._calculate_multipolygon_centroid(
+                    cast(
+                        TopLevelMultiPolygonGeometry,
+                        {"type": "MultiPolygon", "coordinates": multi_members[0]},
                     )
-
-            # Use the first polygonal member only when no point is present.
-            if location is None:
-                if polygon_geometries:
-                    location = self._calculate_polygon_centroid_from_polygon(polygon_geometries[0])
-                elif multipolygon_geometries:
-                    first_multipolygon = cast(
-                        TopLevelMultiPolygonGeometry, multipolygon_geometries[0]
-                    )
-                    location = self._calculate_multipolygon_centroid(first_multipolygon)
-
-        elif geom_type == "Point":
-            point = cast(TopLevelPointGeometry, geometry)
-            coords = point["coordinates"]
-            if len(coords) >= 2:
-                location = Coordinate(latitude=coords[1], longitude=coords[0])
-            # No polygon for Point geometry
-
-        elif geom_type == "Polygon":
-            poly = cast(TopLevelPolygonGeometry, geometry)
-            polygons = [self._extract_stored_polygon(poly["coordinates"])]
-            location = self._calculate_polygon_centroid(poly)
-
-        elif geom_type == "MultiPolygon":
-            multi = cast(TopLevelMultiPolygonGeometry, geometry)
-            polygons = [
-                self._extract_stored_polygon(poly_coords) for poly_coords in multi["coordinates"]
-            ]
-            location = self._calculate_multipolygon_centroid(multi)
-
-        return (location, geom_type, polygons)
+                )
+        return (location, cast(str | None, geom_type), polygons)
 
     def _extract_stored_polygon(self, coordinates: list[list[list[float]]]) -> StoredPolygon:
         """Convert GeoJSON polygon coordinates to StoredPolygon.

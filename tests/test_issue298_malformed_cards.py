@@ -101,8 +101,6 @@ MALFORMED: dict[str, Callable[[], object]] = {
     "level-level-missing": mutated(lambda value: value["alertLevelInfoPrepared"].pop("level")),
     "icon-label-null": mutated(put("eventLabelPrepared", None)),
     "icon-label-missing": mutated(drop("eventLabelPrepared")),
-    "icon-null": mutated(nested("eventLabelPrepared", "icon", None)),
-    "icon-list": mutated(nested("eventLabelPrepared", "icon", [])),
     "label-text-missing": mutated(lambda value: value["eventLabelPrepared"].pop("labelText")),
     "card-body-null": mutated(put("cardBody", None)),
     "card-body-string": mutated(put("cardBody", "x")),
@@ -114,6 +112,8 @@ MALFORMED: dict[str, Callable[[], object]] = {
 
 # Optional fields: the card is kept with the field unknown (#282), never dropped.
 KEPT: dict[str, Callable[[], object]] = {
+    "icon-list": mutated(nested("eventLabelPrepared", "icon", [])),
+    "icon-null": mutated(nested("eventLabelPrepared", "icon", None)),
     "time-null": mutated(put("emergencyTimestampPrepared", None)),
     "time-string": mutated(put("emergencyTimestampPrepared", "x")),
     "time-number": mutated(nested("emergencyTimestampPrepared", "updatedTime", 1)),
@@ -214,7 +214,7 @@ async def test_valid_sibling_survives_state(hass, feed, mock_config_entry_data_s
     assert coordinator.data.feed_incomplete
 
 
-@pytest.mark.parametrize("kind", ["null", "id-list", "geometry-null", "icon-null", "truncated"])
+@pytest.mark.parametrize("kind", ["null", "id-list", "geometry-null", "truncated"])
 async def test_valid_sibling_survives_person(
     hass, feed, mock_config_entry_data_person, kind
 ) -> None:

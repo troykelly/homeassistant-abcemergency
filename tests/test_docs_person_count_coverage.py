@@ -368,6 +368,8 @@ def test_every_example_with_an_absence_path_has_a_notice() -> None:
     [
         ("docs/automations.md", "## All-Clear Notification"),
         ("docs/automations.md", "## Smart Light Alerts"),
+        ("docs/automations.md", "## Basic Alert Notification"),
+        ("docs/containment-safety.md", "### Exited Emergency Zone"),
         ("docs/dashboard-walkthrough.md", "## Part A"),
         ("docs/dashboard-walkthrough.md", "## Part B"),
         ("docs/scripts.md", "## Emergency Briefing Script"),
@@ -379,7 +381,6 @@ def test_every_example_with_an_absence_path_has_a_notice() -> None:
         ("docs/advanced.md", "### Emergency Status Card"),
         ("docs/advanced.md", "### Filter by Alert Level"),
         ("docs/advanced.md", "## Template Sensors"),
-        ("docs/scripts.md", "## Shelter in Place Mode"),
         ("docs/scripts.md", "## Script Dashboard Card"),
         ("docs/troubleshooting.md", "### Template Errors in Notifications"),
         ("examples/README.md", "## Usage"),
@@ -411,7 +412,6 @@ def test_prose_tables_have_a_notice() -> None:
     for document, anchor in (
         ("docs/entities.md", "| Scenario | emergency_warning |"),
         ("docs/entities.md", "| Machine state | Displayed English label |"),
-        ("docs/dashboard-walkthrough.md", "- State `none` → Tile name"),
     ):
         lines = (ROOT / document).read_text(encoding="utf-8").splitlines()
         at = next(i for i, line in enumerate(lines) if line.strip().startswith(anchor))
@@ -513,21 +513,48 @@ async def test_all_clear_automation_fires_while_the_person_is_in_a_warning(load:
     assert len(ran) == 1
 
 
-async def test_dashboard_example_says_nothing_nearby_without_coverage(load: Any) -> None:
-    person = await load(SYDNEY)
-    await person.move(AUCKLAND)
+def _nearest_card(person: _Person) -> str:
+    """The dashboard's Nearest Incident card, bound to the loaded entity."""
     dashboard = yaml.safe_load(
         (ROOT / "examples/dashboard_emergency_map.yaml").read_text(encoding="utf-8")
     )
-    cards = [card for view in dashboard["views"] for card in view["cards"]]
-    pending, content = list(cards), ""
+    pending = [card for view in dashboard["views"] for card in view["cards"]]
     while pending:
         card = pending.pop()
         pending.extend(card.get("cards", []))
-        if "No nearby incidents detected" in card.get("content", ""):
-            content = card["content"]
+        if card.get("title") == "Nearest Incident":
+            content: str = card["content"]
+            placeholder = "sensor.abc_emergency_your_zone_nearest_incident"
+            assert placeholder in content
+            return content.replace(placeholder, person.entity("nearest_incident").entity_id)
+    raise AssertionError("no Nearest Incident card")
 
-    assert "No nearby incidents detected" in Template(content, person.hass).async_render()
+
+async def test_dashboard_card_says_nothing_nearby_beside_an_emergency(load: Any) -> None:
+    """At 0 km the documented card reports nothing although a warning covers the point."""
+    person = await load(SYDNEY)
+    warning = _covering_warning(SYDNEY)
+    point = {"type": "Point", "coordinates": [SYDNEY[1], SYDNEY[0]]}
+    warning["geometry"] = {"type": "GeometryCollection", "geometries": [point, warning["geometry"]]}
+    person.feed.warnings = [warning]
+    await person.refresh()
+    assert float(person.entity("nearest_incident").state) == 0
+    assert person.entity("emergency_warning", "binary_sensor").state == "on"
+
+    rendered = Template(_nearest_card(person), person.hass).async_render()
+
+    assert "No nearby incidents detected" in rendered
+
+
+async def test_dashboard_card_says_nothing_nearby_without_coverage(load: Any) -> None:
+    person = await load(SYDNEY)
+    person.feed.warnings = [_covering_warning(SYDNEY)]
+    await person.refresh()
+    await person.move(AUCKLAND)
+
+    rendered = Template(_nearest_card(person), person.hass).async_render()
+
+    assert "No nearby incidents detected" in rendered
 
 
 def test_no_page_still_recommends_a_withdrawn_example() -> None:
@@ -540,3 +567,136 @@ def test_no_page_still_recommends_a_withdrawn_example() -> None:
         at = next(i for i, line in enumerate(lines) if "(dashboard-walkthrough.md)" in line)
 
         assert "withdrawn" in " ".join(lines[max(at - 2, 0) : at + 4])
+
+
+ISSUES = "https://github.com/troykelly/homeassistant-abcemergency/issues/"
+UNSAFE_BLUEPRINTS = ("light_alert", "basic_alert", "tts_announcement")
+
+
+def _page(name: str) -> str:
+    return (ROOT / name).read_text(encoding="utf-8")
+
+
+def _prose(name: str) -> str:
+    """A page without its fenced blocks: what it tells the reader to do."""
+    return re.sub(r"^ *```.*?^ *```", "", _page(name), flags=re.MULTILINE | re.DOTALL)
+
+
+@pytest.mark.parametrize("blueprint", UNSAFE_BLUEPRINTS)
+def test_no_page_offers_an_unsafe_blueprint_import(blueprint: str) -> None:
+    offered = [
+        path.name
+        for path in _markdown()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if "blueprint_import" in line and f"abc_emergency_{blueprint}" in line
+    ]
+
+    assert offered == []
+
+
+def test_examples_readme_gives_no_install_steps_for_withdrawn_files() -> None:
+    prose = _prose("examples/README.md")
+
+    for instruction in (
+        "any card file",
+        "Add to your",
+        "Restart Home Assistant",
+        "You must update",
+    ):
+        assert instruction not in prose
+    assert "1. Copy `dashboard_emergency_map.yaml`" not in prose
+    for name in ("dashboard_emergency_map", "alert_status_card", "incident_summary_card"):
+        path = next(ROOT.glob(f"examples/**/{name}.yaml"))
+        assert path.read_text(encoding="utf-8").startswith("# Withdrawn: do not install")
+
+
+def test_walkthrough_gives_no_build_steps() -> None:
+    prose = _prose("docs/dashboard-walkthrough.md")
+
+    for instruction in ("Add card", "Copy this into", "Tile name", "\nBuild a "):
+        assert instruction not in prose
+
+
+def test_scripts_guide_gives_no_setup_for_withdrawn_scripts() -> None:
+    prose = _prose("docs/scripts.md")
+
+    for instruction in ("Then say", "Create a routine", "Create a dashboard card", "**Usage:**"):
+        assert instruction not in prose
+
+
+def test_warning_triggered_examples_that_name_the_nearest_incident_say_so() -> None:
+    """The nearest incident need not be the one whose warning fired."""
+    level = re.compile(
+        r"binary_sensor\.abc_emergency_\w*(emergency_warning|watch_and_act|advice|active_alert)"
+    )
+    missing: list[str] = []
+    for path in _markdown():
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for start, body in _blocks(lines):
+            if level.search(body) and "nearest_incident" in body:
+                above = _above(lines, start)
+                if not (above.startswith(WITHDRAWN) or "nearest incident" in above):
+                    missing.append(f"{path.relative_to(ROOT)}:{start + 1}")
+
+    assert missing == []
+
+
+def test_left_the_area_messages_say_they_can_be_wrong() -> None:
+    missing: list[str] = []
+    for path in _markdown():
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for start, body in _blocks(lines):
+            above = _above(lines, start)
+            if "You have left" in body and not (
+                above.startswith(WITHDRAWN) or "can be wrong" in above
+            ):
+                missing.append(f"{path.relative_to(ROOT)}:{start + 1}")
+
+    assert missing == []
+    relief = _page("docs/containment-safety.md").split("### Exited Emergency Zone", 1)[1]
+    assert WITHDRAWN in relief.split("```", 1)[0]
+
+
+def test_every_notice_links_the_known_gaps_and_keeps_emergency_guidance() -> None:
+    for path in _markdown():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip().startswith(NOTICES):
+                assert f"{ISSUES}282" in line, path.name
+                assert f"{ISSUES}293" in line, path.name
+                assert "call 000" in line, path.name
+
+
+async def test_first_automation_can_name_a_different_incident(load: Any) -> None:
+    """An Emergency Warning covers the person; a minor incident is nearer."""
+    person = await load(SYDNEY)
+    lat, lon = SYDNEY
+    warning = _covering_warning(SYDNEY)
+    warning["geometry"]["coordinates"] = [
+        [
+            [lon + x, lat + y]
+            for x, y in [(-0.05, -0.01), (0.05, -0.01), (0.05, 0.2), (-0.05, 0.2), (-0.05, -0.01)]
+        ]
+    ]
+    minor = _warning((lat + 0.002, lon))
+    minor.update(
+        id="SYN-2",
+        headline="Synthetic Minor Fire",
+        alertLevelInfoPrepared={"text": "", "level": "minor", "style": "minor"},
+    )
+    person.feed.warnings = [warning, minor]
+    await person.refresh()
+    assert person.entity("emergency_warning", "binary_sensor").state == "on"
+    block = _example("README.md", "### 3. Create Your First Automation", "EMERGENCY WARNING")
+    message = yaml.safe_load(block)["automation"][0]["action"][0]["data"]["message"]
+    nearest = person.entity("nearest_incident").entity_id
+    message = message.replace("sensor.abc_emergency_home_nearest_incident", nearest)
+
+    rendered = Template(message, person.hass).async_render()
+
+    assert "Synthetic Minor Fire" in rendered
+
+
+def test_notifications_guide_says_which_incident_its_messages_describe() -> None:
+    before = _page("docs/notifications.md").split("## Overview", 1)[0]
+
+    assert "describe the nearest incident" in before

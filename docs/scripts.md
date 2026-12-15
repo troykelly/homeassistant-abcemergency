@@ -8,9 +8,9 @@ Scripts are reusable sequences of actions that can be triggered by automations, 
 
 ## Emergency Briefing Script
 
-Get a spoken summary of current emergency conditions.
+This script spoke a summary of emergency conditions.
 
-> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 script:
@@ -136,6 +136,8 @@ script:
 
 Activate a checklist and notification sequence when evacuation might be needed.
 
+> **Note:** The headline and distance in this message are those of the nearest incident, which can be a different incident from the one that raised the warning.
+
 ```yaml
 script:
   evacuation_checklist:
@@ -213,9 +215,9 @@ script:
 
 ## Family Location Check
 
-Check and announce the status of all family members.
+This script announced the status of family members.
 
-> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 script:
@@ -251,9 +253,9 @@ script:
 
 ## Emergency Mode Activation
 
-Activate a house-wide "emergency mode" with multiple actions.
+This script switched a house into and out of an "emergency mode".
 
-> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 script:
@@ -433,9 +435,9 @@ script:
 
 ## Emergency Info Summary
 
-Generate a comprehensive emergency summary for sharing.
+This script generated an emergency summary.
 
-> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 script:
@@ -478,7 +480,7 @@ script:
             Generated: {{ now().strftime('%Y-%m-%d %H:%M:%S') }}
 ```
 
-**Usage:**
+This call ran the script:
 
 ```yaml
 service: script.emergency_summary
@@ -545,7 +547,7 @@ script:
 
 For situations where evacuation is not possible or advised.
 
-> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Caution:** Do not rely on this example to show that you are safe. This script does not tell you when it is safe to leave shelter. Do not wait for this integration to show an all-clear; follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 script:
@@ -628,7 +630,9 @@ automation:
 
 ### Google Assistant / Alexa
 
-Create a routine that calls your script:
+This configuration exposed the withdrawn briefing script to a voice assistant.
+
+> **Withdrawn: do not install or copy this.** It runs the withdrawn Emergency Briefing script. It stays here so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 # In configuration.yaml, expose the script:
@@ -639,9 +643,9 @@ homeassistant:
       google_assistant_name: Emergency Briefing
 ```
 
-Then say: "Hey Google, activate Emergency Briefing"
-
 ### With Assist
+
+> **Withdrawn: do not install or copy this.** It runs the withdrawn Emergency Briefing script. It stays here so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 intent_script:
@@ -656,9 +660,9 @@ intent_script:
 
 ## Script Dashboard Card
 
-Create a dashboard card with emergency scripts:
+This card ran the withdrawn scripts:
 
-> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 type: vertical-stack

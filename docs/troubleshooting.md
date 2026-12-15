@@ -248,15 +248,15 @@ The ABC Emergency API doesn't appear to have strict rate limits, but:
 
 2. **Handle Missing Attributes**
    - Attributes may not exist when no incidents are present
-   - Use default filters: `{{ state_attr('sensor...', 'headline') | default('No incident') }}`
+   - Give a default that says the value is missing: `{{ state_attr('sensor...', 'headline') | default('Not reported') }}`
 
 3. **Check Entity State**
    - If sensor is `unknown`, attributes won't exist
    - Add conditions to check sensor availability
 
-**Example with error handling:**
+**An earlier example, kept for recognition:**
 
-> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 message: >
@@ -313,7 +313,7 @@ message: >
 
 To see detailed logs for troubleshooting:
 
-> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 # In configuration.yaml

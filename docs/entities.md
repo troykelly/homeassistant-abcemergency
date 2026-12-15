@@ -73,7 +73,7 @@ A count of `0`, a `warning_state` of `none` and a binary sensor that is `off` re
 
 `location_available` and `feed_complete` do not rule out these cases.
 
-Do not build an all-clear notification, or switch a warning light off, from these values. Act on a warning when one is shown, even if other data is missing. To decide whether it is safe, follow your state or territory emergency service and its official warnings.
+Do not build an all-clear notification, or switch a warning light off, from these values. Act on a warning when one is shown, even if other data is missing. To decide whether it is safe, follow your state or territory emergency service and its official warnings. Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ### All Instance Types
 
@@ -159,7 +159,7 @@ incidents:
 
 **Possible states:**
 
-> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 | Machine state | Displayed English label | Meaning |
 |--------------|-------------------------|---------|
@@ -613,7 +613,7 @@ The warning-level sensors form a hierarchy: an Emergency Warning also activates 
 emergency_warning: ON → watch_and_act: ON → advice: ON
 ```
 
-> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 | Scenario | emergency_warning | watch_and_act | advice | active_alert |
 |----------|-------------------|---------------|--------|--------------|
@@ -1063,7 +1063,7 @@ action:
 
 ### Iterating Over All Nearby Incidents
 
-> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 # Create a summary of all nearby incidents
@@ -1085,7 +1085,7 @@ action:
 
 ### Binary Sensor State Flow
 
-> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```
 ┌──────────────────────────────────────────────────────────────┐

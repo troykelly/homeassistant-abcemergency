@@ -1,16 +1,14 @@
 # Dashboard Walkthrough: Warning State
 
-Build a no-custom-card dashboard view for the `warning_state` sensor (issue #148). It
-shows one tile that distinguishes **inside**, **nearby**, **none** and **unknown**,
-and for **inside** further distinguishes the highest applicable Australian Warning
-System tier (Emergency Warning, Watch and Act, or Advice) with its own text and
-colour — using only cards built into Home Assistant: Tile, Conditional, and the
-Alert card (for an optional escalation strip). No HACS frontend card is required.
+This page described a dashboard view for the `warning_state` sensor (issue #148), with
+one tile each for **inside** (by official Australian Warning System tier), **nearby**,
+**none** and **unknown**. The view is withdrawn: its green "No active warning" tile can
+show when data is missing, the location is old or records conflict.
 
 `warning_state` is a text sensor, not a binary sensor, so a single Alert card
 cannot color all four states on its own (the Alert card only reacts to a
-binary sensor's on/off, an alarm panel, a cover, or a lock). This walkthrough
-instead uses one **Conditional card** per state, each wrapping a **Tile
+binary sensor's on/off, an alarm panel, a cover, or a lock). The view
+instead used one **Conditional card** per state, each wrapping a **Tile
 card** with its own colour, icon and text. A Conditional card accepts
 exactly one child card, so for the `inside` state that one child is a
 **Vertical stack** holding four further Conditional cards — one per
@@ -20,110 +18,22 @@ Exactly one tile is shown at a time.
 
 ---
 
-## Prerequisites
-
-- Home Assistant 2026.11 or later, for the newest Tile/Conditional visual editors.
-  The underlying cards work on any 2024.12+ release that this integration supports;
-  older frontends need the YAML editor for the `conditional` wrapper instead of the
-  visual card picker.
-- One ABC Emergency zone or person instance already configured, so
-  `sensor.abc_emergency_<name>_warning_state` exists.
-- Read [entities.md](entities.md#warning_state) for the full `inside_official_warning_tier`
-  and `nearby_official_warning_tier` attribute meanings used by the conditions below.
-
----
-
 ## Part A — Visual editor walkthrough (no YAML)
 
-> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
-1. Go to **Settings → Devices & Services → ABC Emergency**, open the device for
-   your zone or person instance.
-2. Select **Add to dashboard** on that device page. Home Assistant creates (or
-   reuses) a view and adds a default card for the device's entities.
-3. Edit that view. Select **Add card → Conditional**.
-4. In the Conditional card editor, add one condition:
-   - **Entity:** `sensor.abc_emergency_<name>_warning_state`
-   - **State:** `inside`
-5. A Conditional card can hold only **one** child card, so that child must be
-   a container for the four tier cards you are about to add. Inside that
-   conditional card's single card slot, select **Add card → Vertical
-   stack**. Every card from here through step 8 goes inside this inner
-   stack, as its own sibling entry — never as a second direct child of the
-   outer `inside` conditional.
-6. Inside that inner vertical stack, select **Add card → Conditional**, to
-   pick the first tier. Add one condition:
-   - **Entity:** `sensor.abc_emergency_<name>_warning_state`
-   - **Attribute:** `inside_official_warning_tier`
-   - **State:** `Emergency Warning`
-
-   Inside *this* conditional's own single card slot, select **Add card →
-   Tile** and configure it:
-   - **Entity:** `sensor.abc_emergency_<name>_warning_state`
-   - **Name:** `Emergency Warning — act immediately`
-   - **Icon color:** red
-   - Leave **Hide state** off, so the tier text is always printed, not just
-     a colour.
-7. Back in the inner vertical stack from step 5, add two more sibling
-   Conditional cards the same way as step 6, each with its own single Tile
-   child:
-   - Attribute `inside_official_warning_tier` = `Watch and Act` → Tile name
-     "Watch and Act — take action now", icon colour orange.
-   - Attribute `inside_official_warning_tier` = `Advice` → Tile name "Advice
-     — stay informed", icon colour yellow.
-8. Add one more sibling Conditional card to the same inner vertical stack,
-   as the fallback for an inside reading whose source issued no official
-   tier (a hazard, not an inferred warning). Give it one condition so it
-   shows *only* when none of the three tier conditions above matched,
-   instead of always showing alongside them:
-   - **Entity:** `sensor.abc_emergency_<name>_warning_state`
-   - **Attribute:** `inside_official_warning_tier`
-   - **State:** `unknown`. The frontend reports a null attribute as the
-     text "unknown", not as YAML null, so this is the value that actually
-     matches an untiered inside reading; see Part B.
-
-   Inside this conditional's single card slot, add a Tile:
-   - **Name:** `Inside warning zone`
-   - **Icon color:** red
-
-   After this step, the inner vertical stack holds exactly four Conditional
-   cards (one per tier, one for the null fallback), and the outer `inside`
-   conditional holds exactly that one vertical stack as its single child.
-9. Save the conditional card. Repeat steps 3–8 for the other three top-level
-   states:
-   - State `nearby` → Tile name "Nearby warning", icon colour orange. If you
-     want the same tier distinction for nearby incidents, nest tier
-     conditions on the `nearby_official_warning_tier` attribute the same
-     way as steps 5–8.
-
-   > **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
-
-   - State `none` → Tile name "No active warning", icon colour green.
-   - State `unknown` → Tile name "Location unavailable", icon colour grey.
-     Never label this tile "safe" or "clear" — it means the integration could
-     not determine a warning state, not that no warning exists.
-10. Reorder the four top-level conditional cards as a **Vertical stack**
-    (select all four, **Add card → Vertical stack**, or drag them into one)
-    so the view holds a single compact slot instead of four spread-out
-    cards.
-11. With two ABC Emergency entries configured, confirm every conditional and
-    tile card in this view names only the one `warning_state` entity you
-    selected. The view shows only that one instance's tile; the second
-    entry's entities are not referenced anywhere in this view, so only the
-    chosen entry is shown.
-
-This view never requires HACS or a custom card resource; every card type above
-(Tile, Conditional, Vertical stack) ships with Home Assistant core.
+The visual editor steps are removed. So that you can recognise the view: a
+Conditional card holds only **one** child card, so the `inside` state used one inner
+Vertical stack for its tier cards, never as a second direct child of the `inside`
+conditional.
 
 ---
 
 ## Part B — Editable YAML example
 
-Copy this into a dashboard view (via the three-dot menu → **Edit in YAML**, or
-as a file-mode dashboard) and replace `treehouse` and the device title with
-your own instance:
+The YAML below is kept so that you can recognise a dashboard built from it.
 
-> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 title: ABC Emergency Warning
@@ -250,7 +160,7 @@ that issued no explicit tier.
 The native [Alert card](https://www.home-assistant.io/dashboards/alert/) only
 reacts to a binary sensor, so pair it with the existing
 `binary_sensor.abc_emergency_<name>_emergency_warning` (containment, red tier)
-for a pulsing strip above the tile stack:
+for a pulsing strip that shows while that warning is active:
 
 ```yaml
       - type: alert

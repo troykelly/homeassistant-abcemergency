@@ -4,6 +4,8 @@ Comprehensive guide to setting up emergency notifications with ABC Emergency for
 
 ---
 
+> **Note:** The messages on this page describe the nearest incident. It can be a different incident from the one that raised a warning, so its headline and distance can understate the warning. Act on the warning, and follow your state or territory emergency service. In a life-threatening emergency, call 000.
+
 ## Overview
 
 Emergency notifications are the primary way most users will interact with this integration. This guide covers:

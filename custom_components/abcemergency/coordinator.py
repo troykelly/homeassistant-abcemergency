@@ -164,6 +164,77 @@ def _copy_response(response: EmergencySearchResponse) -> EmergencySearchResponse
         return deepcopy(response)
 
 
+def _sanitize_search_response(
+    response: EmergencySearchResponse,
+) -> tuple[list[Emergency], list[Feature], bool]:
+    """Keep the well-formed entries of one search response (issue #298).
+
+    One malformed entry (null, wrong type, unusable id or properties) must
+    never hide a valid sibling. Anything dropped or repaired marks the
+    snapshot incomplete, so a missing entry is never read as an all-clear.
+    The response itself is never mutated.
+    """
+    incomplete = False
+    raw_emergencies: object = response.get("emergencies")
+    raw_features: object = response.get("features", [])
+    emergencies: list[Emergency] = []
+    features: list[Feature] = []
+    if isinstance(raw_emergencies, list):
+        for item in raw_emergencies:
+            if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]:
+                emergencies.append(cast(Emergency, item))
+            else:
+                incomplete = True
+    else:
+        incomplete = True
+    if isinstance(raw_features, list):
+        for raw in raw_features:
+            if not isinstance(raw, dict):
+                incomplete = True
+                continue
+            feature_id = raw.get("id")
+            properties = raw.get("properties", {})
+            if not isinstance(properties, dict) or (
+                feature_id is not None and not isinstance(feature_id, str)
+            ):
+                incomplete = True
+                continue
+            # An explicit null means the source omitted the field.
+            clean = {key: value for key, value in properties.items() if value is not None}
+            if not isinstance(clean.get("id", ""), str):
+                clean.pop("id")
+                incomplete = True
+            for key in ("state", "alertLevel", "alertType", "areaDesc", "textSummary"):
+                if key in clean and not isinstance(clean[key], str):
+                    clean.pop(key)
+                    incomplete = True
+            for key in ("orgName", "orgWeb"):
+                if key in clean and not isinstance(clean[key], str):
+                    clean.pop(key)
+                    incomplete = True
+            info = clean.get("alertLevelInfoPrepared")
+            if info is not None and not (
+                isinstance(info, dict)
+                and isinstance(info.get("text"), str)
+                and isinstance(info.get("level", ""), str)
+            ):
+                clean.pop("alertLevelInfoPrepared")
+                incomplete = True
+            region = clean.get("affectedAbcRegion")
+            if region is not None and not (
+                isinstance(region, dict)
+                and all(isinstance(value, str) for value in region.values())
+            ):
+                clean.pop("affectedAbcRegion")
+                incomplete = True
+            features.append(cast(Feature, {**raw, "properties": clean}))
+    elif raw_features is not None:
+        incomplete = True
+    else:
+        incomplete = True
+    return emergencies, features, incomplete
+
+
 async def _async_fetch_state(
     hass: HomeAssistant, client: ABCEmergencyClient, state: str
 ) -> EmergencySearchResponse:
@@ -599,10 +670,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if feature_id and state:
                 feature_state_map[feature_id] = state.lower()
 
-        # An unidentified card cannot be assigned to a state or safely ignored.
-        if any(not emergency.get("id") for emergency in emergencies):
-            self._last_feed_incomplete = True
-
         # If no feature-to-state mapping is available, return all emergencies
         # This handles edge cases where the API response doesn't include features
         if not feature_state_map:
@@ -618,10 +685,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         excluded_count = 0
 
         for emergency in emergencies:
-            emergency_id = emergency.get("id", "")
-            if not emergency_id:
-                self._last_feed_incomplete = True
-                continue
+            emergency_id = emergency["id"]
             emergency_state = feature_state_map.get(emergency_id, "")
             if not emergency_state:
                 # A card with no matching feature cannot be safely excluded.
@@ -1183,10 +1247,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         self._last_feed_incomplete = False
         self._logged_failure_signature = ()
-        filtered_emergencies = self._filter_emergencies_by_state(
-            response["emergencies"], response.get("features", []), self._state
-        )
-        data = self._process_state_emergencies(filtered_emergencies, response.get("features", []))
+        emergencies, features, malformed = _sanitize_search_response(response)
+        if malformed:
+            self._last_feed_incomplete = True
+        filtered_emergencies = self._filter_emergencies_by_state(emergencies, features, self._state)
+        data = self._process_state_emergencies(filtered_emergencies, features)
         data = replace(data, feed_incomplete=data.feed_incomplete or self._last_feed_incomplete)
         if not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)
@@ -1254,9 +1319,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 continue
             assert response is not None
             # Filter to incidents tagged with this state (Issue #117)
-            features = response.get("features", [])
+            emergencies, features, malformed = _sanitize_search_response(response)
+            if malformed:
+                self._last_feed_incomplete = True
             features_all.extend(features)
-            emergencies = response["emergencies"]
             for emergency in self._filter_emergencies_by_state(emergencies, features, state):
                 emergency_id = emergency.get("id", "")
                 if emergency_id and emergency_id in seen_ids:
@@ -1746,6 +1812,40 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         feature_source_url: str | None = None,
         feature_affected_abc_region: AffectedAbcRegion | None = None,
     ) -> EmergencyIncident | None:
+        """Create an incident; a malformed card yields None, never an error (#298)."""
+        try:
+            return self._build_incident(
+                emergency,
+                latitude=latitude,
+                longitude=longitude,
+                feature_alert_level=feature_alert_level,
+                feature_alert_type=feature_alert_type,
+                feature_alert_info=feature_alert_info,
+                feature_area_description=feature_area_description,
+                feature_summary=feature_summary,
+                feature_source_name=feature_source_name,
+                feature_source_url=feature_source_url,
+                feature_affected_abc_region=feature_affected_abc_region,
+            )
+        except (KeyError, TypeError, AttributeError, IndexError, ValueError, ArithmeticError):
+            _LOGGER.warning("Skipping malformed emergency card")
+            return None
+
+    def _build_incident(
+        self,
+        emergency: Emergency,
+        *,
+        latitude: float | None,
+        longitude: float | None,
+        feature_alert_level: str | None = None,
+        feature_alert_type: FeatureAlertTypeLiteral | None = None,
+        feature_alert_info: AlertLevelInfo | None = None,
+        feature_area_description: str | None = None,
+        feature_summary: str | None = None,
+        feature_source_name: str | None = None,
+        feature_source_url: str | None = None,
+        feature_affected_abc_region: AffectedAbcRegion | None = None,
+    ) -> EmergencyIncident | None:
         """Create an EmergencyIncident from raw API data.
 
         Args:
@@ -1768,11 +1868,25 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Returns:
             Processed EmergencyIncident or None if coordinates can't be extracted.
         """
-        # Cards without a stable id cannot be tracked or de-duplicated (issue #146).
-        # Skip them rather than merge unidentified warnings under one entity.
-        if not emergency.get("id"):
-            _LOGGER.warning("Skipping emergency card without an id")
-            return None
+        # Cards without a stable id (checked by the type guard below and by the
+        # response sanitiser) are never merged under one entity (issue #146).
+        # Wrong-typed text fields are malformed cards, not values to publish.
+        card_body = emergency.get("cardBody", {})
+        alert_info = emergency["alertLevelInfoPrepared"]
+        label = emergency["eventLabelPrepared"]
+        if not (
+            isinstance(emergency["id"], str)
+            and isinstance(emergency["headline"], str)
+            and isinstance(card_body, dict)
+            and isinstance(alert_info, dict)
+            and isinstance(alert_info["level"], str)
+            and isinstance(alert_info["text"], str)
+            and isinstance(label, dict)
+            and isinstance(label["labelText"], str)
+            and isinstance(label["icon"], str)
+            and isinstance(card_body.get("source", "Unknown"), str)
+        ):
+            raise TypeError("malformed card")
 
         # Extract coordinates and geometry from raw geometry
         location, geometry_type, polygons = self._extract_location_and_geometry(
@@ -1812,8 +1926,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         updated = parse_source_updated(raw_updated)
 
         # cardBody fields may be missing in some incidents
-        card_body = emergency.get("cardBody", {})
-        alert_info = emergency["alertLevelInfoPrepared"]
         warning_levels = resolve_warning_levels(
             alert_info["level"],
             alert_info["text"],

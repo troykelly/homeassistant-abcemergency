@@ -6772,9 +6772,10 @@ class TestLastSuccessfulFeedCheck:
             return_value={"emergencies": [{"id": "bad"}], "features": []}
         )
         freezer.move_to("2026-12-04T01:05:00+00:00")
-        with pytest.raises(KeyError):
-            await coordinator._async_update_data()
+        data = await coordinator._async_update_data()
 
+        # Malformed cards are skipped (#298); the snapshot is incomplete.
+        assert data.feed_incomplete
         assert coordinator._last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
 
     async def test_person_without_location_does_not_request_or_advance(

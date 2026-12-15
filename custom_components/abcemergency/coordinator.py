@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -162,6 +163,12 @@ def _copy_response(response: EmergencySearchResponse) -> EmergencySearchResponse
     except TypeError:
         # orjson rejects some text the response parser accepts, such as lone surrogates
         return deepcopy(response)
+
+
+# Per-task slot where a location poll receives the provenance of its own merge.
+_MERGE_PROVENANCE: ContextVar[dict[str, bool] | None] = ContextVar(
+    "abcemergency_merge_provenance", default=None
+)
 
 
 async def _async_fetch_state(
@@ -458,9 +465,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_successful_feed_check: datetime | None = None
         # Last snapshot that listed warnings, for diagnostics only (#253)
         self.seen_snapshot: CoordinatorData | None = None
-        # True when the latest merge of state feeds dropped a repeated ID. Which copy
-        # was kept depends on feed order (#282); diagnostics read it, nothing else.
-        self.dropped_duplicate_ids: bool = False
 
         # Containment tracking for enter/exit events
         # Maps incident ID to its previous containment state (was_containing, alert_level)
@@ -1185,7 +1189,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             raise UpdateFailed("API error: ABC Emergency API request failed") from err
 
         self._last_feed_incomplete = False
-        self.dropped_duplicate_ids = False
         self._logged_failure_signature = ()
         filtered_emergencies = self._filter_emergencies_by_state(
             response["emergencies"], response.get("features", []), self._state
@@ -1213,6 +1216,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     ) -> tuple[list[Emergency], list[Feature], bool]:
         """Fetch states concurrently with a shared cap and finite time budget.
 
+        A caller that wants merge provenance sets ``_MERGE_PROVENANCE`` to its own
+        dict first; this call writes ``dropped_duplicate_ids`` into it. The value is
+        never kept on the coordinator, so it travels with the snapshot that the
+        caller builds, and concurrent polls cannot share it (#253, #282).
+
         Results merge in request order, not completion order. A failed state is
         logged and skipped while other states still succeed, so
         successful incidents are kept (issue #122 review). UpdateFailed is raised
@@ -1222,9 +1230,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             UpdateFailed: If every requested state fetch fails.
         """
         self._last_feed_incomplete = False
-        self.dropped_duplicate_ids = False
         filtered_all: list[Emergency] = []
         features_all: list[Feature] = []
+        provenance = _MERGE_PROVENANCE.get() or {}
+        provenance["dropped_duplicate_ids"] = False
         seen_ids: set[str] = set()
         failures: list[tuple[str, Exception]] = []
 
@@ -1265,7 +1274,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             for emergency in self._filter_emergencies_by_state(emergencies, features, state):
                 emergency_id = emergency.get("id", "")
                 if emergency_id and emergency_id in seen_ids:
-                    self.dropped_duplicate_ids = True
+                    provenance["dropped_duplicate_ids"] = True
                     continue
                 seen_ids.add(emergency_id)
                 filtered_all.append(emergency)
@@ -1330,6 +1339,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             raise UpdateFailed("Could not determine state from coordinates")
 
         _LOGGER.debug("Fetching emergency data for configured zone")
+        provenance: dict[str, bool] = {"dropped_duplicate_ids": False}
+        _MERGE_PROVENANCE.set(provenance)
         filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
         data = await self._async_process_location_emergencies(
@@ -1339,7 +1350,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             INSTANCE_TYPE_ZONE,
             features,
         )
-        data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
+        data = replace(
+            data,
+            feed_incomplete=data.feed_incomplete or not feed_complete,
+            duplicate_ids_dropped=provenance["dropped_duplicate_ids"],
+        )
         if feed_complete and not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)
         return data
@@ -1396,6 +1411,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
 
         _LOGGER.debug("Fetching emergency data for configured person")
+        provenance: dict[str, bool] = {"dropped_duplicate_ids": False}
+        _MERGE_PROVENANCE.set(provenance)
         filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
 
         data = await self._async_process_location_emergencies(
@@ -1405,7 +1422,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             INSTANCE_TYPE_PERSON,
             features,
         )
-        data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
+        data = replace(
+            data,
+            feed_incomplete=data.feed_incomplete or not feed_complete,
+            duplicate_ids_dropped=provenance["dropped_duplicate_ids"],
+        )
         if not feed_complete:
             data = replace(
                 data,

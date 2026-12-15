@@ -270,7 +270,7 @@ async def async_get_config_entry_diagnostics(
         # Only the latest successful check has tracked provenance. A retained,
         # merged or earlier snapshot, or one with a gap, is withheld.
         if coverage.counts_basis == "latest_check" and basis == "latest_check":
-            counts = None if coordinator.dropped_duplicate_ids else _freshness_counts(data)
+            counts = None if data.duplicate_ids_dropped else _freshness_counts(data)
             if counts:
                 diagnostics["source_freshness"] = counts
                 diagnostics["source_freshness_population"] = (

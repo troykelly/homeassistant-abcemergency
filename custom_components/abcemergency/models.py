@@ -205,6 +205,9 @@ class CoordinatorData:
     last_successful_feed_check: datetime | None = None
     alert_unclassified: bool = False
     feed_incomplete: bool = False
+    # True when merging state feeds dropped a repeated ID; which copy was kept
+    # depends on feed order (#282). Set with the snapshot, read by diagnostics.
+    duplicate_ids_dropped: bool = False
     geometry_generation: int | None = None
     _sensor_projection: object | None = field(default=None, init=False, repr=False, compare=False)
     _binary_projection: object | None = field(default=None, init=False, repr=False, compare=False)

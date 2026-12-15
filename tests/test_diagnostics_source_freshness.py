@@ -492,14 +492,19 @@ async def test_state_population_label_asserts_no_geography(
 
 
 def _border_response(state: str, *records: dict[str, object]) -> dict[str, object]:
-    """A response whose features tag each record with ``state``."""
+    """A response whose features tag each record with ``state``, near the border zone."""
+    for record in records:
+        record["geometry"] = {
+            "type": "GeometryCollection",
+            "geometries": [{"type": "Point", "coordinates": [146.92, -36.08]}],
+        }
     response = _response(*records)
     response["features"] = [
         {
             "type": "Feature",
             "id": record["id"],
             "properties": {"state": state, "id": record["id"]},
-            "geometry": {"type": "Point", "coordinates": [151.21, -33.87]},
+            "geometry": {"type": "Point", "coordinates": [146.92, -36.08]},
         }
         for record in records
     ]
@@ -586,3 +591,124 @@ async def test_one_record_nearby_and_containing_counts_once(
 
     assert data["inside_polygon"] is True
     assert data["source_freshness"] == {"current": 1}
+
+
+def _border_zone() -> MockConfigEntry:
+    return MockConfigEntry(
+        domain=DOMAIN,
+        version=3,
+        data={
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE,
+            CONF_ZONE_NAME: "Quokka Lane",
+            CONF_LATITUDE: -36.08,
+            CONF_LONGITUDE: 146.92,
+        },
+        unique_id="border-inflight-253",
+    )
+
+
+async def test_published_snapshot_keeps_its_own_duplicate_provenance(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+) -> None:
+    """A poll in flight does not change what the published snapshot says."""
+    import asyncio
+
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    fresh, old = _at(-timedelta(minutes=5)), _at(-timedelta(hours=9))
+    times = {"nsw": fresh, "vic": old}
+
+    async def duplicate(state: str) -> dict[str, object]:
+        return _border_response(state, _dated("B-1", times[state]))
+
+    fetch.side_effect = duplicate
+    entry = _border_zone()
+    await _load(hass, entry)
+    assert (await _served(hass, hass_client, entry))["source_freshness"] is None
+
+    gate = asyncio.Event()
+
+    async def single(state: str) -> dict[str, object]:
+        await gate.wait()
+        return _border_response(state, _dated(f"S-{state}", fresh))
+
+    fetch.side_effect = single
+    refresh = hass.async_create_task(hass.data[DOMAIN][entry.entry_id].async_refresh())
+    await asyncio.sleep(0)
+    data = await _served(hass, hass_client, entry)  # new poll in flight, nothing published
+
+    assert data["source_freshness"] is None
+    gate.set()
+    await refresh
+
+
+async def test_cancelled_poll_does_not_leave_a_false_histogram(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+) -> None:
+    """A poll cancelled mid-flight leaves the duplicate snapshot withheld."""
+    import asyncio
+
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    fresh, old = _at(-timedelta(minutes=5)), _at(-timedelta(hours=9))
+    times = {"nsw": fresh, "vic": old}
+
+    async def duplicate(state: str) -> dict[str, object]:
+        return _border_response(state, _dated("B-1", times[state]))
+
+    fetch.side_effect = duplicate
+    entry = _border_zone()
+    await _load(hass, entry)
+
+    async def hang(state: str) -> dict[str, object]:
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    fetch.side_effect = hang
+    refresh = hass.async_create_task(hass.data[DOMAIN][entry.entry_id].async_refresh())
+    await asyncio.sleep(0)
+    refresh.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await refresh
+
+    assert (await _served(hass, hass_client, entry))["source_freshness"] is None
+
+
+async def test_unpublished_duplicate_poll_does_not_hide_a_good_histogram(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+) -> None:
+    """A duplicate seen only by a poll that is still running is not in the report."""
+    import asyncio
+
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    fresh = _at(-timedelta(minutes=5))
+
+    async def clean(state: str) -> dict[str, object]:
+        return _border_response(state, _dated(f"S-{state}", fresh))
+
+    fetch.side_effect = clean
+    entry = _border_zone()
+    await _load(hass, entry)
+    assert (await _served(hass, hass_client, entry))["source_freshness"] == {"current": 2}
+
+    gate = asyncio.Event()
+
+    async def duplicate(state: str) -> dict[str, object]:
+        await gate.wait()
+        return _border_response(state, _dated("B-1", fresh))
+
+    fetch.side_effect = duplicate
+    refresh = hass.async_create_task(hass.data[DOMAIN][entry.entry_id].async_refresh())
+    await asyncio.sleep(0)
+    data = await _served(hass, hass_client, entry)
+
+    assert data["source_freshness"] == {"current": 2}
+    gate.set()
+    await refresh

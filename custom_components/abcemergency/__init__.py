@@ -148,6 +148,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Restore incident history before the first refresh so that incidents
     # already announced before a restart are not announced again.
     await coordinator.async_load_seen_incidents()
+    # Events of the first check wait until the entities show it
+    coordinator.async_hold_announcements()
     # A failed first check leaves no coordinator, so keep its code for diagnostics
     try:
         await coordinator.async_config_entry_first_refresh()
@@ -165,6 +167,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     if instance_type == INSTANCE_TYPE_PERSON:
         entry.async_on_unload(coordinator.async_watch_person())
+    await coordinator.async_release_announcements()
 
     # A refresh still running after unload must not write history or fire events
     entry.async_on_unload(coordinator.async_retire_history)

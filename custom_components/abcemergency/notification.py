@@ -7,6 +7,7 @@ reads one coherent record instead of re-deriving tiers from separate sensors.
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import NamedTuple
 
 from .models import CoordinatorData, EmergencyIncident, NotificationIncident
 
@@ -64,6 +65,13 @@ def select_notification_incident(
     )
 
 
+class NoticeMemory(NamedTuple):
+    """What has been announced, and the last number given."""
+
+    known: dict[str, tuple[str, bool]]
+    last: int
+
+
 class AnnouncedWarnings:
     """Number each feed record the first time it is selected (issue #286).
 
@@ -83,18 +91,15 @@ class AnnouncedWarnings:
         # (source ID, number) while an announced warning stays selected
         self._selected: tuple[str, int] | None = None
 
-    @property
-    def count(self) -> int:
-        """Return the last number given."""
-        return self._count
+    def snapshot(self) -> NoticeMemory:
+        """Return the memory as it is now."""
+        return NoticeMemory(dict(self._known), self._count)
 
-    def withdraw(self, since: int, published: int | None) -> bool:
-        """Forget a number given after ``since`` that no entity has read."""
-        if self._selected is None or self._selected[1] <= since or self._selected[1] == published:
-            return False
-        del self._known[self._selected[0]]
+    def restore(self, memory: NoticeMemory) -> None:
+        """Go back after a snapshot that no entity showed."""
+        self._known = dict(memory.known)
+        self._count = memory.last
         self._selected = None
-        return True
 
     def interrupt(self) -> None:
         """Forget the selection after a refresh that published unavailable.

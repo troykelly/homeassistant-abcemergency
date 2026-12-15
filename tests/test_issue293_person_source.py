@@ -33,6 +33,7 @@ from custom_components.abcemergency.const import (
 )
 from custom_components.abcemergency.coordinator import ABCEmergencyCoordinator
 from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
+from custom_components.abcemergency.models import CoordinatorData
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -140,6 +141,18 @@ class _Loaded:
     def place(self, point: tuple[float, float] | None, state: str = "not_home") -> None:
         attributes = {} if point is None else {"latitude": point[0], "longitude": point[1]}
         self.hass.states.async_set(PERSON, state, attributes)
+
+    def on_first_write(self, action: Any) -> None:
+        """Run an action between the first entity write and the events."""
+        watched = self.entity_id("incidents_total")
+
+        @callback
+        def act(event: Event) -> None:
+            if event.data["entity_id"] == watched:
+                unsubscribe()
+                action()
+
+        unsubscribe = self.listen("state_changed", act)
 
     def lose(self) -> None:
         """Lose the fix but keep the old coordinates, as a stale tracker does."""
@@ -657,13 +670,14 @@ async def test_number_given_to_a_lost_position_is_given_again(load: Any) -> None
     person: _Loaded = await load(SYDNEY)
     person.feed.warnings = [_warning()]
     coordinator = person.coordinator
-    save = coordinator._store.async_save
+    process = coordinator._async_process_location_emergencies
 
-    async def lose_then_save(data: Any) -> None:
+    async def lose_after(*args: Any, **kwargs: Any) -> Any:
+        result = await process(*args, **kwargs)
         person.lose()
-        await save(data)
+        return result
 
-    with patch.object(coordinator._store, "async_save", lose_then_save):
+    with patch.object(coordinator, "_async_process_location_emergencies", lose_after):
         await person.refresh()
     await person.refresh()
 
@@ -678,17 +692,10 @@ async def test_move_back_during_save_is_checked_again(load: Any) -> None:
     person: _Loaded = await load(EDGE_OUT)
     person.feed.warnings = [_warning()]
     await person.refresh()
-    coordinator = person.coordinator
-    save = coordinator._store.async_save
-
-    async def move_back_then_save(data: Any) -> None:
-        person.place(EDGE_OUT)
-        await save(data)
-
     person.place(EDGE_IN)
     person.feed.warnings = [_warning(), _warning("SYN-2")]
-    with patch.object(coordinator._store, "async_save", move_back_then_save):
-        await person.refresh()
+    person.on_first_write(lambda: person.place(EDGE_OUT))
+    await person.refresh()
     assert person.binary("inside_polygon") != "on"
 
     await person.later()
@@ -774,15 +781,9 @@ async def test_held_entry_and_severity_wait_for_the_position(load: Any) -> None:
     lower = _warning()
     lower["alertLevelInfoPrepared"] = {"text": "Advice", "level": "moderate", "style": "m"}
     person.feed.warnings = [lower]
-    save = person.coordinator._store.async_save
-
-    async def lose_then_save(data: Any) -> None:
-        person.lose()
-        await save(data)
-
     person.feed.warnings = [lower, _warning("SYN-2")]
-    with patch.object(person.coordinator._store, "async_save", lose_then_save):
-        await person.refresh()
+    person.on_first_write(person.lose)
+    await person.refresh()
     assert seen == []
 
     await person.move(SYDNEY)
@@ -914,14 +915,8 @@ async def test_exit_is_judged_where_the_person_is_at_that_moment(
     person.events.clear()
     person.place(EDGE_OUT)
     person.feed.warnings = [_warning("SYN-1"), _warning("SYN-2"), _warning("SYN-3")]
-    save = person.coordinator._store.async_save
-
-    async def move_then_save(data: Any) -> None:
-        person.place(new_position)
-        await save(data)
-
-    with patch.object(person.coordinator._store, "async_save", move_then_save):
-        await person.refresh()
+    person.on_first_write(lambda: person.place(new_position))
+    await person.refresh()
 
     assert [name for name in person.events if name == "exited_polygon"] == expected * 2
 
@@ -930,17 +925,20 @@ async def test_cancelled_check_sends_the_entry_once_later(load: Any) -> None:
     """A cancel during the history save loses no entry and repeats none."""
     person: _Loaded = await load(SYDNEY)
     person.feed.warnings = [_warning()]
-    saving = asyncio.Event()
+    save = person.coordinator._store.async_save
+    saving, release = asyncio.Event(), asyncio.Event()
 
-    async def hang(data: Any) -> None:
+    async def slow(data: Any) -> None:
         saving.set()
-        await asyncio.Event().wait()
+        await release.wait()
+        await save(data)
 
-    with patch.object(person.coordinator._store, "async_save", hang):
+    with patch.object(person.coordinator._store, "async_save", slow):
         check = asyncio.create_task(person.coordinator.async_refresh())
         async with asyncio.timeout(5):
             await saving.wait()
         check.cancel()
+        release.set()
         with pytest.raises(asyncio.CancelledError):
             await check
 
@@ -1015,15 +1013,15 @@ async def test_owed_entry_held_again_after_a_restart_is_still_sent(load: Any) ->
     assert "entered_polygon" not in person.events
     person.events.clear()
     person.place(SYDNEY)
-    original = ABCEmergencyCoordinator._save_seen_incidents
+    original = ABCEmergencyCoordinator._handle_new_incident_detection
 
-    async def lose_then_save(coordinator: ABCEmergencyCoordinator) -> None:
-        if not coordinator._first_refresh and coordinator._first_containment_check:
+    async def lose_then_detect(coordinator: ABCEmergencyCoordinator, data: CoordinatorData) -> None:
+        if coordinator._first_containment_check:
             person.lose()
-        await original(coordinator)
+        await original(coordinator, data)
 
     with (
-        patch.object(ABCEmergencyCoordinator, "_save_seen_incidents", lose_then_save),
+        patch.object(ABCEmergencyCoordinator, "_handle_new_incident_detection", lose_then_detect),
         patch.object(ABCEmergencyCoordinator, "_async_request_check"),
     ):
         assert await person.hass.config_entries.async_reload(person.entry.entry_id)

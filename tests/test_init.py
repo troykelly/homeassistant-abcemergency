@@ -99,6 +99,7 @@ class TestAsyncSetupEntry:
             mock_coordinator = mock_coordinator_class.return_value
             mock_coordinator.async_load_seen_incidents = AsyncMock()
             mock_coordinator.async_config_entry_first_refresh = AsyncMock()
+            mock_coordinator.async_release_announcements = AsyncMock()
 
             result = await async_setup_entry(hass, entry)
 
@@ -143,6 +144,7 @@ class TestAsyncSetupEntry:
             mock_coordinator = mock_coordinator_class.return_value
             mock_coordinator.async_load_seen_incidents = AsyncMock()
             mock_coordinator.async_config_entry_first_refresh = AsyncMock()
+            mock_coordinator.async_release_announcements = AsyncMock()
 
             result = await async_setup_entry(hass, entry)
 
@@ -178,6 +180,7 @@ class TestAsyncSetupEntry:
             mock_coordinator = mock_coordinator_class.return_value
             mock_coordinator.async_load_seen_incidents = AsyncMock()
             mock_coordinator.async_config_entry_first_refresh = AsyncMock()
+            mock_coordinator.async_release_announcements = AsyncMock()
 
             result = await async_setup_entry(hass, entry)
 
@@ -211,6 +214,7 @@ class TestAsyncSetupEntry:
             mock_coordinator = mock_coordinator_class.return_value
             mock_coordinator.async_load_seen_incidents = AsyncMock()
             mock_coordinator.async_config_entry_first_refresh = AsyncMock()
+            mock_coordinator.async_release_announcements = AsyncMock()
 
             # Spy on entry.add_update_listener
             original_add = entry.add_update_listener
@@ -731,6 +735,7 @@ class TestIntegrationSetup:
         mock_coordinator = MagicMock()
         mock_coordinator.async_load_seen_incidents = AsyncMock()
         mock_coordinator.async_config_entry_first_refresh = AsyncMock()
+        mock_coordinator.async_release_announcements = AsyncMock()
         mock_coordinator.data = None
 
         with (

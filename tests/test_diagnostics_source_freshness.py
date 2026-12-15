@@ -156,13 +156,13 @@ async def test_outage_ages_a_warning_past_three_hours(
     assert data["source_freshness"] == {"stale": 1}
 
 
-async def test_seen_snapshot_ages_too(
+async def test_retained_warnings_are_not_binned(
     hass: HomeAssistant,
     hass_client: ClientSessionGenerator,
     fetch: AsyncMock,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """Warnings kept from an earlier check age with the clock."""
+    """Warnings retained across a gap have no stated population, so no histogram."""
     assert await async_setup_component(hass, "diagnostics", {})
     await hass_client()  # sign in at real time, before the clock is moved
     freezer.move_to(datetime.now(UTC))  # token times stay valid
@@ -175,7 +175,7 @@ async def test_seen_snapshot_ages_too(
     data = await _served(hass, hass_client, entry)
 
     assert data["counts_basis"] == "unconfirmed"
-    assert data["source_freshness"] == {"stale": 1}
+    assert data["source_freshness"] is None
 
 
 async def test_clock_rollback_and_future_time_are_unknown(
@@ -243,3 +243,65 @@ async def test_two_person_entries_share_data_only(
         data = json.dumps(json.loads(await response.text())["data"])
         assert foreign.entry_id not in data
         assert '"source_freshness": {"current": 1}' in data
+
+
+def _far_centroid_polygon(emergency_id: str, when: str) -> dict[str, object]:
+    """A warning that contains the zone but whose centroid is far outside its radius."""
+    record = _dated(emergency_id, when)
+    record["geometry"] = {
+        "crs": {"type": "name", "properties": {"name": "EPSG:4326"}},
+        "type": "GeometryCollection",
+        "geometries": [
+            {
+                "type": "Polygon",
+                "coordinates": [
+                    [[150.9, -33.0], [150.9, -34.5], [155.9, -34.5], [150.9, -33.0]],
+                ],
+            }
+        ],
+    }
+    return record
+
+
+async def test_containing_only_warning_is_counted_once(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A containing polygon with a far centroid is in the population, once."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    freezer.move_to(datetime.now(UTC))
+    fetch.return_value = _response(
+        _far_centroid_polygon("P-1", _at(-timedelta(minutes=5))),
+        _dated("A-2", _at(-timedelta(hours=4))),
+    )
+    entry = _zone_entry()
+    await _load(hass, entry)
+    data = await _served(hass, hass_client, entry)
+
+    assert data["inside_polygon"] is True
+    assert data["containing_count"] == 1
+    assert data["source_freshness"] == {"current": 1, "stale": 1}
+
+
+async def test_partial_refresh_withholds_the_histogram(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A retained union of warnings has no stated population, so it is not binned."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    freezer.move_to(datetime.now(UTC))
+    fetch.return_value = _response(_dated("A-1", _at(-timedelta(minutes=5))))
+    entry = _zone_entry()
+    await _load(hass, entry)
+    fetch.return_value = _response(_dated("A-2", _at(-timedelta(hours=5))), MALFORMED)
+    await _refresh(hass, entry)
+    data = await _served(hass, hass_client, entry)
+
+    assert data["coverage_status"] == "incomplete"
+    assert data["source_freshness"] is None

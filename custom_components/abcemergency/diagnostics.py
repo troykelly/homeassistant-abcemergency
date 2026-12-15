@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from .coordinator import ABCEmergencyCoordinator
-    from .models import EmergencyIncident
+    from .models import CoordinatorData
 
 # Public Core hook: Core redacts these placeholders in its copy of each repair
 # that it adds to the file. The stored repair does not change. Core 2026.12.2 and
@@ -71,8 +71,13 @@ def _known_types(counts: dict[str, int]) -> dict[str, int]:
     return known
 
 
-def _freshness_counts(incidents: list[EmergencyIncident]) -> dict[str, int]:
-    """Count seen warnings by source age at this report; no time or ID leaves here.
+def _freshness_counts(data: CoordinatorData) -> dict[str, int]:
+    """Count listed warnings by source age at this report; no time or ID leaves here.
+
+    The population is the warnings that the snapshot lists as nearby or as
+    containing the monitored point, each counted once by ID. It is not
+    ``total_count``, which is every record of the state. The counts are small
+    and describe only these listed warnings: they do not say how many exist.
 
     The label that was set at poll time is not used: it goes stale during an
     outage. Age is read again from each validated source time, against one UTC
@@ -82,7 +87,8 @@ def _freshness_counts(incidents: list[EmergencyIncident]) -> dict[str, int]:
     """
     now = datetime.now(UTC)
     counts: dict[str, int] = {}
-    for incident in incidents:
+    listed = {incident.id: incident for incident in [*data.incidents, *data.containing_incidents]}
+    for incident in listed.values():
         updated = incident.updated
         if updated is None or updated.tzinfo is None or updated - now > MAX_FUTURE_SKEW:
             key = "unknown"
@@ -252,7 +258,9 @@ async def async_get_config_entry_diagnostics(
         diagnostics["containing_count"] = len(data.containing_incidents)
         diagnostics["inside_polygon"] = data.inside_polygon
         diagnostics["incidents_by_type"] = _known_types(data.incidents_by_type)
-        diagnostics["source_freshness"] = _freshness_counts(data.incidents)
+        # Retained and merged warnings have no stated population: withhold
+        if basis != "unconfirmed":
+            diagnostics["source_freshness"] = _freshness_counts(data)
         # A zero or "not inside" proves nothing
         for key in _NEGATIVE_UNPROVEN_KEYS:
             diagnostics[key] = diagnostics[key] or None

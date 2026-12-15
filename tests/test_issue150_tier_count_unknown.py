@@ -299,3 +299,34 @@ async def test_conflicting_feeds_never_give_a_zero(
         assert tuple(states(key).state for key in _TIER_KEYS) == counts
         for key in _TIER_KEYS:
             assert states(key).attributes["count_may_be_incomplete"] is conflict
+
+
+async def _all_clear_condition(hass: HomeAssistant, entity_id: str) -> bool:
+    """Evaluate the numeric all-clear condition a user would write."""
+    from homeassistant.exceptions import ConditionError
+    from homeassistant.helpers import condition
+
+    check = await condition.async_from_config(
+        hass, {"condition": "numeric_state", "entity_id": [entity_id], "below": 1}
+    )
+    try:
+        return bool(check(hass))
+    except ConditionError:
+        return False  # an unknown state fails the condition, as in an automation
+
+
+async def test_numeric_all_clear_only_holds_for_a_proven_zero(
+    poll: Poll, hass: HomeAssistant
+) -> None:
+    """An unknown count never satisfies below: 1; a proven zero does."""
+    registry = er.async_get(hass)
+    entity_id = next(
+        e.entity_id
+        for e in registry.entities.values()
+        if e.unique_id.endswith("_emergency_warnings")
+    )
+    await poll(_response("moderate", unreadable=1))
+    assert hass.states.get(entity_id).state == "unknown"  # type: ignore[union-attr]
+    assert await _all_clear_condition(hass, entity_id) is False
+    await poll(_response())
+    assert await _all_clear_condition(hass, entity_id) is True

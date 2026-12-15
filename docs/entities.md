@@ -51,7 +51,7 @@ A binary sensor is a Home Assistant entity that can only be in one of two states
 
 For ABC Emergency, binary sensors indicate whether a condition is true:
 - `on` = Alert is active
-- `off` = No alert
+- `off` = The last check found no matching incident. This does not confirm safety; see [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
 
 Binary sensors are ideal for automation triggers because the state change from `off` to `on` is easy to detect.
 
@@ -158,6 +158,8 @@ incidents:
 **Description:** The highest *confirmed explicit warning level* in the monitored area. The frontend translates the machine values for display; templates and automations must compare the machine values, not the displayed labels. The unique ID and established `none`/`minor`/`moderate`/`severe`/`extreme` values remain unchanged.
 
 **Possible states:**
+> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
+
 | Machine state | Displayed English label | Meaning |
 |--------------|-------------------------|---------|
 | `extreme` | Emergency Warning | Explicit Australian Warning System (AWS) Emergency Warning (red) |
@@ -413,7 +415,7 @@ notification_incident:
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
-| `location_available` | bool | Whether the monitored point currently has a usable location |
+| `location_available` | bool | Whether the check had coordinates for the monitored point; it can be an old position |
 | `inside_count` | int | Number of incidents whose polygon contains the monitored point |
 | `inside_official_warning_tier` | string or null | Highest explicit AWS tier among containing incidents, or `null` |
 | `nearby_count` | int or null | Number of incidents within the configured radius, or `null` when location is unavailable |
@@ -609,6 +611,8 @@ The warning-level sensors form a hierarchy: an Emergency Warning also activates 
 ```
 emergency_warning: ON → watch_and_act: ON → advice: ON
 ```
+
+> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
 
 | Scenario | emergency_warning | watch_and_act | advice | active_alert |
 |----------|-------------------|---------------|--------|--------------|
@@ -1077,6 +1081,8 @@ action:
 ## Entity State Diagrams
 
 ### Binary Sensor State Flow
+
+> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
 
 ```
 ┌──────────────────────────────────────────────────────────────┐

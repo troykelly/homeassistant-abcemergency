@@ -93,6 +93,8 @@ Exactly one tile is shown at a time.
      want the same tier distinction for nearby incidents, nest tier
      conditions on the `nearby_official_warning_tier` attribute the same
      way as steps 5–8.
+   > **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
    - State `none` → Tile name "No active warning", icon colour green.
    - State `unknown` → Tile name "Location unavailable", icon colour grey.
      Never label this tile "safe" or "clear" — it means the integration could
@@ -117,6 +119,8 @@ This view never requires HACS or a custom card resource; every card type above
 Copy this into a dashboard view (via the three-dot menu → **Edit in YAML**, or
 as a file-mode dashboard) and replace `treehouse` and the device title with
 your own instance:
+
+> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 title: ABC Emergency Warning

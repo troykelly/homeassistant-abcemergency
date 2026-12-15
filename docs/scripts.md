@@ -10,6 +10,8 @@ Scripts are reusable sequences of actions that can be triggered by automations, 
 
 Get a spoken summary of current emergency conditions.
 
+> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 ```yaml
 script:
   emergency_briefing:
@@ -213,6 +215,8 @@ script:
 
 Check and announce the status of all family members.
 
+> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 ```yaml
 script:
   family_location_check:
@@ -248,6 +252,8 @@ script:
 ## Emergency Mode Activation
 
 Activate a house-wide "emergency mode" with multiple actions.
+
+> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 script:
@@ -429,6 +435,8 @@ script:
 
 Generate a comprehensive emergency summary for sharing.
 
+> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 ```yaml
 script:
   emergency_summary:
@@ -536,6 +544,8 @@ script:
 ## Shelter in Place Mode
 
 For situations where evacuation is not possible or advised.
+
+> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 script:
@@ -647,6 +657,8 @@ intent_script:
 ## Script Dashboard Card
 
 Create a dashboard card with emergency scripts:
+
+> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 type: vertical-stack

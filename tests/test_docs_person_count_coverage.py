@@ -7,6 +7,7 @@ the wording; if one of these gaps is closed, revise the guide with it.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -16,6 +17,7 @@ import pytest
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.template import Template
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency.const import (
@@ -307,3 +309,93 @@ async def test_listener_can_read_an_older_clear_value(load: Any) -> None:
     await person.refresh()
 
     assert seen == [("1", "none", "off")]
+
+
+ROOT = Path(__file__).parents[1]
+CAUTION = "> **Caution:** These readings do not confirm safety"
+CLAIMS_CLEAR = re.compile(
+    r"""all[ -]clear|['"]Clear['"](?!,)|\bNo active (alert|emergenc|warning|incident)"""
+    r"""|\bNo emergencies\b|\bNo incidents\b|check-circle|state: ["']none["']|to: ["']off["']""",
+    re.IGNORECASE,
+)
+DENIES = re.compile(r"(not an|never|imply) .{0,20}all[ -]clear|Never announce", re.IGNORECASE)
+
+
+def _markdown() -> list[Path]:
+    return [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
+
+
+def _uncautioned(path: Path) -> list[int]:
+    """Line numbers of fenced blocks that read as clear without a caution above."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    missing: list[int] = []
+    start: int | None = None
+    for number, line in enumerate(lines):
+        if not line.lstrip().startswith("```"):
+            continue
+        if start is None:
+            start = number
+            continue
+        block = [text for text in lines[start + 1 : number] if not DENIES.search(text)]
+        if any(CLAIMS_CLEAR.search(text) for text in block):
+            above = next((text for text in reversed(lines[:start]) if text.strip()), "")
+            if not above.lstrip().startswith(CAUTION):
+                missing.append(start + 1)
+        start = None
+    return missing
+
+
+def test_every_clear_looking_example_has_a_caution_beside_it() -> None:
+    missing = {path.name: found for path in _markdown() if (found := _uncautioned(path))}
+
+    assert missing == {}
+
+
+@pytest.mark.parametrize(
+    ("document", "anchor"),
+    [
+        ("docs/entities.md", "| Scenario | emergency_warning |"),
+        ("docs/dashboard-walkthrough.md", "- State `none` → Tile name"),
+    ],
+)
+def test_clear_looking_prose_has_a_caution_beside_it(document: str, anchor: str) -> None:
+    lines = [line.strip() for line in (ROOT / document).read_text("utf-8").splitlines()]
+    at = next(i for i, line in enumerate(lines) if line.startswith(anchor))
+
+    assert any(line.startswith(CAUTION) for line in lines[max(at - 3, 0) : at])
+
+
+@pytest.mark.parametrize(
+    "example", ["examples/cards/alert_status_card.yaml", "examples/dashboard_emergency_map.yaml"]
+)
+def test_example_files_carry_the_caution(example: str) -> None:
+    assert (ROOT / example).read_text("utf-8").startswith("# Caution: a clear reading")
+
+
+def test_entity_guide_does_not_overstate_values() -> None:
+    text = DOC.read_text(encoding="utf-8")
+
+    assert "`off` = No alert\n" not in text
+    assert "currently has a usable location" not in text
+    assert "it can be an old position" in text
+
+
+def test_changelog_limits_the_feed_claim_to_detected_gaps() -> None:
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+
+    assert "Incomplete incident feeds never publish a false clear" not in text
+    assert "Detected gaps in incident feeds" in text
+
+
+async def test_family_status_example_can_show_dad_clear(load: Any) -> None:
+    """The documented template says Clear for a position that may be old."""
+    person = await load(SYDNEY)
+    await person.move(SYDNEY, STATE_UNKNOWN)
+    source = (ROOT / "docs" / "scripts.md").read_text(encoding="utf-8")
+    line = next(text for text in source.splitlines() if "Dad: {{" in text).strip()
+    line = line.replace(
+        "binary_sensor.abc_emergency_dad_active_alert",
+        person.entity("active_alert", "binary_sensor").entity_id,
+    )
+
+    assert Template(line, person.hass).async_render().endswith("Dad: Clear")

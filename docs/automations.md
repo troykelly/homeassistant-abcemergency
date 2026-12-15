@@ -380,6 +380,8 @@ automation:
 
 Use your lights to indicate emergency status.
 
+> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 ```yaml
 automation:
   # Flash lights red for Emergency Warning
@@ -551,6 +553,8 @@ automation:
 ## All-Clear Notification
 
 Notify when an emergency threat has passed.
+
+> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 automation:

@@ -30,7 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
-- **The entity guide no longer presents `none` or a zero count as proof of safety** - These values report what the last check found, and can look clear with missing data, an old location or conflicting records. Sensors are unchanged; see [A zero count or `none` does not confirm safety](docs/entities.md#a-zero-count-or-none-does-not-confirm-safety) (#287)
+- **The entity guide no longer presents `none` or a zero count as proof of safety** - These values report what the last check found, and can look clear with missing data, an old location or conflicting records. Sensors are unchanged; see [A zero count or `none` does not confirm safety](docs/entities.md#a-zero-count-or-none-does-not-confirm-safety) (#287) Cautions now sit beside the documented examples that report a clear result; their YAML and messages are unchanged.
 
 - **Restore repair asks Home Assistant to redact its area names** - The diagnostics file of one entry can hold the "setup needs restoring" repair of another entry. The integration now asks Home Assistant to redact the area names there. This has no effect on Home Assistant 2026.12.2 or earlier, and the other entry's ID stays in the file. Share only the `data` section. Your repair does not change (#288)
 
@@ -53,7 +53,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   - An empty first poll is recorded, so a restart announces the next new incident
   - A refresh that finishes after an entry is unloaded or removed no longer writes history or fires new-incident events
 
-- **Incomplete incident feeds never publish a false clear warning state** - Partial state-fetch failures, emergency cards without IDs, cards without matching features, and cards that fail parsing mark warning data incomplete (#226)
+- **Detected gaps in incident feeds do not publish a clear warning state** - Gaps that are not detected, such as conflicting records, can still read as clear. Partial state-fetch failures, emergency cards without IDs, cards without matching features, and cards that fail parsing mark warning data incomplete (#226)
   - Keep known severe and extreme warnings visible as conservative lower bounds while incomplete feed data remains flagged
   - Publish `unknown`, not `none`, when incomplete data contains only a lower tier or no known warning
   - Derive `feed_complete` from the single `feed_incomplete` signal, including when a person moves outside supported states

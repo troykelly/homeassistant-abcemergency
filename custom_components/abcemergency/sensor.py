@@ -546,7 +546,12 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         other ``UpdateFailed``), the value function receives a reset dataset
         rather than the coordinator's own stale success-time snapshot.
         """
-        return self.entity_description.value_fn(self._effective_data())
+        data = self._effective_data()
+        value = self.entity_description.value_fn(data)
+        # After an unchecked move, a zero or "none" would read as a clear.
+        if data.position_unconfirmed and value in (0, "none"):
+            return None
+        return value
 
     def _effective_data(self) -> CoordinatorData:
         """Return the data value_fn/attr_fn should read for this sensor.
@@ -581,6 +586,12 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
             ):
                 return dashboard_state_unknown_attributes()
             attrs = self.entity_description.attr_fn(self.data)
+            if record := attrs.get("notification_incident"):
+                self.coordinator.published_notice = record["notice_id"]
+            if self.data.position_unconfirmed:
+                for key in ("containing_count", "inside_count", "nearby_count", "inside_polygon"):
+                    if key in attrs and not attrs[key]:
+                        attrs[key] = None
             # Add entity_ids for any sensor that has an incidents list
             if "incidents" in attrs:
                 attrs["entity_ids"] = self._marker_entity_ids(attrs["incidents"])

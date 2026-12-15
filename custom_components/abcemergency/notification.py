@@ -83,6 +83,19 @@ class AnnouncedWarnings:
         # (source ID, number) while an announced warning stays selected
         self._selected: tuple[str, int] | None = None
 
+    @property
+    def count(self) -> int:
+        """Return the last number given."""
+        return self._count
+
+    def withdraw(self, since: int, published: int | None) -> bool:
+        """Forget a number given after ``since`` that no entity has read."""
+        if self._selected is None or self._selected[1] <= since or self._selected[1] == published:
+            return False
+        del self._known[self._selected[0]]
+        self._selected = None
+        return True
+
     def interrupt(self) -> None:
         """Forget the selection after a refresh that published unavailable.
 

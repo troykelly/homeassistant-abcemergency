@@ -163,6 +163,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
     )
 
+    if instance_type == INSTANCE_TYPE_PERSON:
+        entry.async_on_unload(coordinator.async_watch_person())
+
     # A refresh still running after unload must not write history or fire events
     entry.async_on_unload(coordinator.async_retire_history)
 
@@ -183,7 +186,16 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         True if unload was successful.
     """
     coordinator: ABCEmergencyCoordinator | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
-    if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+    # A check that finishes during the teardown must not send events
+    if coordinator is not None:
+        coordinator.async_set_unloading(True)
+    unload_ok = False
+    try:
+        unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    finally:
+        if not unload_ok and coordinator is not None:
+            coordinator.async_set_unloading(False)
+    if unload_ok:
         if coordinator is not None:
             coordinator.async_invalidate_geometry_cache()
         hass.data[DOMAIN].pop(entry.entry_id)

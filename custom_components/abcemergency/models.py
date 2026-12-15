@@ -206,6 +206,12 @@ class CoordinatorData:
     alert_unclassified: bool = False
     feed_incomplete: bool = False
     geometry_generation: int | None = None
+    # Every incident judged against the position, also outside all radii
+    evaluated_incidents: list[EmergencyIncident] = field(default_factory=list)
+    # Retained incidents that this check did not read
+    unread_ids: frozenset[str] = frozenset()
+    # The person moved: only warnings that still apply are decisive
+    position_unconfirmed: bool = False
     _sensor_projection: object | None = field(default=None, init=False, repr=False, compare=False)
     _binary_projection: object | None = field(default=None, init=False, repr=False, compare=False)
 

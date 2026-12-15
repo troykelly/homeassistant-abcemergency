@@ -14,7 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN
+from .const import DOMAIN, INSTANCE_TYPE_PERSON
 from .coordinator import ABCEmergencyCoordinator
 
 CONF_CONFIG_ENTRY_ID = "config_entry_id"
@@ -63,7 +63,11 @@ if HAS_CLASS_CONDITION_API:
         def _async_check(self, **kwargs: Unpack[ConditionCheckParams]) -> bool:
             """Read the latest snapshot only; Core 2026.10 calls this on the condition itself."""
             coordinator = self._coordinator()
-            data = coordinator.data
+            data = (
+                coordinator.current_data()
+                if coordinator.instance_type == INSTANCE_TYPE_PERSON
+                else coordinator.data
+            )
             if data is None:
                 raise ConditionErrorMessage("currently_covered", "no data snapshot available")
             if not coordinator.last_update_success:
@@ -72,10 +76,13 @@ if HAS_CLASS_CONDITION_API:
                 )
             if not data.location_available:
                 raise ConditionErrorMessage("currently_covered", "location unavailable")
-            return any(
+            covered = any(
                 self._event_type is None or incident.event_type == self._event_type
                 for incident in data.containing_incidents
             )
+            if not covered and data.position_unconfirmed is True:
+                raise ConditionErrorMessage("currently_covered", "location unavailable")
+            return covered
 
         async def async_get_checker(self) -> ConditionChecker:
             """Return the checker for Core before 2026.10, which has no native checker."""

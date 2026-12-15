@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **A person who loses GPS or moves during a check no longer causes a false clear, exit or entry** - Each entity write and event of a person entry now reads the current position. Without a fix, the entry reads `unavailable` at once. After a move across a warning edge or a radius, known warnings that still apply stay, zeros read `unknown`, and the entry makes one extra feed check, at most every 5 minutes. An extra check also sends another `inside_polygon` reminder. A held event is sent by a later check if it is still true then. Held new-incident and entry events also survive a reload or restart; held exit and level-change events do not. Home Assistant does not confirm delivery: an event can repeat after a crash, or be lost (#293)
+
 ### Added
 
 - **`notification_incident` gains `notice_id`** - The number changes when a tiered feed record is selected for the first time, at a new level, or when its area starts to cover the location. It does not mean that the warning is newly issued, and it relies on the source ID. Your own automations can use it to see a second warning at the same level. It does not prove delivery, and the shipped blueprints do not use it yet (#286)

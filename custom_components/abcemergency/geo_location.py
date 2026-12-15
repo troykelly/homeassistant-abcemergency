@@ -178,7 +178,11 @@ class ABCEmergencyGeolocationEvent(
         """
         if not super().available:
             return False
-        data = self.coordinator.data
+        data = (
+            self.coordinator.current_data()
+            if self.coordinator.instance_type == INSTANCE_TYPE_PERSON
+            else self.coordinator.data
+        )
         return self._present_in_snapshot and (data is None or data.location_available)
 
     @property
@@ -365,9 +369,11 @@ class ABCEmergencyGeoLocationManager:
                 )
                 for incident_id in new_ids
             ]
-            self._async_add_entities(new_entities)
+            # Recorded first: adding can write states, and a listener of those
+            # can run this update again.
             for entity in new_entities:
                 self._entities[entity._incident.id] = entity
+            self._async_add_entities(new_entities)
 
         # ABC does not guarantee a successful snapshot includes every live
         # incident. Retain absent entities and their registry rows (#124).

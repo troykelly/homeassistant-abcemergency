@@ -391,7 +391,7 @@ notification_incident:
 | `inside` | The monitored point is inside at least one incident polygon. Takes precedence over `nearby`. |
 | `nearby` | No containing incident, but at least one incident centroid is within the configured radius. |
 | `none` | Location is known and no incident qualifies as inside or nearby. |
-| `unknown` | The location or feed is unavailable (for example, a tracked person has lost GPS), or this is a state/region instance with no single monitored point. **Never** reported as `none`. |
+| `unknown` | The location or feed is unavailable (for example, a tracked person has lost GPS, or moved and the new position is not checked yet), or this is a state/region instance with no single monitored point. **Never** reported as `none`. |
 
 **Example state:** `inside`
 

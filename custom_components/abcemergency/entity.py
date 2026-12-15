@@ -15,6 +15,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     CONF_ENTITY_SOURCE,
+    INSTANCE_TYPE_PERSON,
 )
 from .coordinator import ABCEmergencyCoordinator
 from .device import device_info_for_entry
@@ -124,5 +125,9 @@ class ABCEmergencyEntity(CoordinatorEntity[ABCEmergencyCoordinator]):
         Returns:
             The current coordinator data.
         """
-        coordinator_data: CoordinatorData = self.coordinator.data
+        coordinator_data: CoordinatorData = (
+            self.coordinator.current_data()
+            if self.coordinator.instance_type == INSTANCE_TYPE_PERSON
+            else self.coordinator.data
+        )
         return coordinator_data

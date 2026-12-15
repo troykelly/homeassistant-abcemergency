@@ -30,6 +30,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **The entity guide shows when a person's zero count is not a clear result** - Count sensors are unchanged and can still read `0` outside the supported states or with a missing state feed. The guide gives a condition that rejects those cases; see [A person's zero count is not always a clear result](docs/entities.md#a-persons-zero-count-is-not-always-a-clear-result) (#287)
+
 - **Restore repair asks Home Assistant to redact its area names** - The diagnostics file of one entry can hold the "setup needs restoring" repair of another entry. The integration now asks Home Assistant to redact the area names there. This has no effect on Home Assistant 2026.12.2 or earlier, and the other entry's ID stays in the file. Share only the `data` section. Your repair does not change (#288)
 
 - **A second setup for the same person or zone now explains itself** - On Home Assistant versions that showed the raw text `already_in_progress`, the dialog now says that the first setup is still active and what you can and cannot do about it. Newer versions show Home Assistant's own message (#273)

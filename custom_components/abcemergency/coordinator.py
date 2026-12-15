@@ -96,6 +96,7 @@ from .warning_levels import (
     abc_local_radio_url,
     highest_hazard_severity,
     official_warning_url,
+    parse_source_updated,
     resolve_warning_levels,
     warning_freshness,
 )
@@ -1802,10 +1803,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             direction = bearing_to_direction(bearing)
 
         # Parse timestamp
-        try:
-            updated = datetime.fromisoformat(emergency["emergencyTimestampPrepared"]["updatedTime"])
-        except (ValueError, KeyError):
-            updated = datetime.now()
+        # A missing or malformed source time stays unknown: substituting the
+        # poll time would present an undated warning as freshly updated (#282).
+        timestamp_block = emergency.get("emergencyTimestampPrepared")
+        raw_updated = (
+            timestamp_block.get("updatedTime") if isinstance(timestamp_block, dict) else None
+        )
+        updated = parse_source_updated(raw_updated)
 
         # cardBody fields may be missing in some incidents
         card_body = emergency.get("cardBody", {})
@@ -1817,7 +1821,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             feature_alert_type,
             feature_alert_info,
         )
-        freshness, age_seconds = warning_freshness(updated)
+        freshness: str
+        age_seconds: int | None
+        if updated is None:
+            freshness, age_seconds = "unknown", None
+        else:
+            freshness, age_seconds = warning_freshness(updated)
 
         # Affected ABC local radio station: a plain brand name plus a verified
         # user-initiated link, built only from feed data already present on
@@ -2146,7 +2155,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 "status": incident.status,
                 "size": incident.size,
                 "source": incident.source,
-                "updated": incident.updated.isoformat(),
+                "updated": incident.updated.isoformat() if incident.updated else None,
                 "warning_url": incident.warning_url,
             }
 

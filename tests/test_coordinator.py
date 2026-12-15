@@ -59,6 +59,7 @@ from custom_components.abcemergency.exceptions import (
 )
 from custom_components.abcemergency.helpers_geo import _build_prepared_polygons, point_in_incident
 from custom_components.abcemergency.models import Coordinate, CoordinatorData, EmergencyIncident
+from custom_components.abcemergency.warning_levels import warning_status_label
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -1550,7 +1551,7 @@ class TestCoordinatorEdgeCases:
         mock_client: MagicMock,
         mock_config_entry_state: MockConfigEntry,
     ) -> None:
-        """Test timestamp parsing error uses current time."""
+        """An unparseable source timestamp stays unknown, never "current"."""
         response = {
             "emergencies": [
                 {
@@ -1597,8 +1598,35 @@ class TestCoordinatorEdgeCases:
         data = await coordinator._async_update_data()
 
         assert len(data.incidents) == 1
-        # Should have used current time
-        assert data.incidents[0].updated is not None
+        incident = data.incidents[0]
+        assert incident.updated is None
+        assert incident.warning_freshness == "unknown"
+        assert incident.warning_age_seconds is None
+        assert warning_status_label(incident.warning_freshness) == "unknown"
+
+    async def test_missing_timestamp_stays_unknown(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_state: MockConfigEntry,
+        sample_api_response: dict,
+    ) -> None:
+        """A warning without any updatedTime key is not presented as current."""
+        for emergency in sample_api_response["emergencies"]:
+            del emergency["emergencyTimestampPrepared"]["updatedTime"]
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=sample_api_response)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_state,
+            instance_type=INSTANCE_TYPE_STATE,
+            state="nsw",
+        )
+        data = await coordinator._async_update_data()
+        assert data.incidents
+        assert all(i.updated is None for i in data.incidents)
+        assert all(i.warning_freshness == "unknown" for i in data.incidents)
+        assert all(i.warning_age_seconds is None for i in data.incidents)
 
 
 class TestPolygonCentroidCalculation:

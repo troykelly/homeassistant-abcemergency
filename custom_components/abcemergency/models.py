@@ -82,7 +82,7 @@ class EmergencyIncident:
     size: str | None
     source: str
     location: Coordinate
-    updated: datetime
+    updated: datetime | None
     hazard_severity: str = ""
     official_warning_tier: str | None = None
     warning_freshness: str = "current"

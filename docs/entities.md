@@ -355,7 +355,7 @@ The legacy attributes above always describe the **nearest** incident of any seve
 - A restart or reload forgets the memory, so present warnings are numbered again.
 - Records that share one ID but disagree between state feeds are not reconciled: the number follows whichever record the integration kept ([#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282)).
 - It describes the data, not delivery. It does not show that any notification was sent or received, and it starts no retry.
-- The shipped blueprints do not use it yet. The Tiered Notifications blueprint still sends nothing when a second warning replaces the first at the same level ([#286](https://github.com/troykelly/homeassistant-abcemergency/issues/286)).
+- The shipped Tiered Notifications blueprint triggers on a new `notice_id`, so a second warning that replaces the first at the same level notifies once ([#286](https://github.com/troykelly/homeassistant-abcemergency/issues/286)). An automation you imported earlier keeps its old copy until you re-import it; this project does not change imported automations. The blueprint runs in `queued` mode with `max: 10`, so a burst of more than 10 changes while earlier runs still wait is dropped by Home Assistant, and a restart or retry is not delivery-safe.
 
 **Example attributes:**
 ```yaml

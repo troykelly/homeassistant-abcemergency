@@ -833,3 +833,32 @@ async def test_slow_sensor_platform_still_publishes_before_binary_sensors(
     assert len(seen) == 1
     assert isinstance(seen[0], dict)
     assert seen[0]["headline"] == "Storm hazard Hornsby"
+
+
+SECOND_RED = _emergency(
+    "AUREMER-FLOOD-2",
+    "Second flash flooding Ryde",
+    "Flood",
+    "extreme",
+    "Emergency",
+    FLOOD_LAT - 0.01,
+)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_tiered_same_tier_replacement_notifies_once(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, mode: str | None
+) -> None:
+    """Emergency Warning A, then B replaces it at the same tier: B notifies exactly once (#286)."""
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_tiered(hass, zone_entry, mode)
+        await feed.poll(_response(EXTREME_FLOOD))
+        await feed.poll(_response(EXTREME_FLOOD))
+        await feed.poll(_response(SECOND_RED))
+        await feed.poll(_response(SECOND_RED))
+
+    messages = _messages(calls)
+    assert [t for t, _ in messages] == ["EMERGENCY WARNING"] * 2, messages
+    assert "Flash flooding Chatswood" in messages[0][1]
+    assert "Second flash flooding Ryde" in messages[1][1]

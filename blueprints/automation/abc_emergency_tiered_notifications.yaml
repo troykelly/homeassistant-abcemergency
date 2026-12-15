@@ -59,27 +59,19 @@ max: 10
 trigger_variables:
   nearest_sensor: !input nearest_incident_sensor
 
-# Each trigger fires once when the selected record reaches that official tier,
-# including an escalation while a lower tier is already active.
+# One trigger on the selected record. A tiered record gets a new notice_id when
+# it is selected for the first time, at a new level, or once its area covers the
+# location, so a second warning that replaces the first at the same level
+# notifies too (issue #286). A repeat refresh keeps the number and stays silent.
 trigger:
-  - platform: template
-    value_template: >-
-      {{ (state_attr(nearest_sensor, 'notification_incident') or {}).get('official_warning_tier')
-         == 'Emergency Warning' }}
-    id: emergency_warning
-  - platform: template
-    value_template: >-
-      {{ (state_attr(nearest_sensor, 'notification_incident') or {}).get('official_warning_tier')
-         == 'Watch and Act' }}
-    id: watch_and_act
-  - platform: template
-    value_template: >-
-      {{ (state_attr(nearest_sensor, 'notification_incident') or {}).get('official_warning_tier')
-         == 'Advice' }}
-    id: advice
+  - platform: state
+    entity_id: !input nearest_incident_sensor
+    id: selected_incident
 
 variables:
-  incident: "{{ state_attr(nearest_sensor, 'notification_incident') or {} }}"
+  incident: "{{ (trigger.to_state.attributes.get('notification_incident') or {}) if trigger.to_state else {} }}"
+  previous_incident: "{{ (trigger.from_state.attributes.get('notification_incident') or {}) if trigger.from_state else {} }}"
+  notice_id: "{{ incident.get('notice_id') }}"
   tier: "{{ incident.get('official_warning_tier') or '' }}"
   # Rendered only from the selected record: no tier is inferred here.
   summary: >-
@@ -96,14 +88,14 @@ variables:
     {{ [{'action': 'URI', 'title': 'Open ABC warning', 'uri': warning_url}] if warning_url else [] }}
 
 condition:
-  # The record must still carry the tier that triggered this run.
-  - "{{ tier | replace(' ', '_') | lower == trigger.id }}"
+  # Only a newly numbered, tiered record notifies; attribute-only updates keep the number.
+  - "{{ notice_id is not none and notice_id != previous_incident.get('notice_id') and tier in ['Emergency Warning', 'Watch and Act', 'Advice'] }}"
 
 action:
   - choose:
       - conditions:
-          - condition: trigger
-            id: emergency_warning
+          - condition: template
+            value_template: "{{ tier == 'Emergency Warning' }}"
         sequence:
           - device_id: !input notify_device
             domain: mobile_app
@@ -116,8 +108,8 @@ action:
               ttl: 0
               channel: alarm_stream
       - conditions:
-          - condition: trigger
-            id: watch_and_act
+          - condition: template
+            value_template: "{{ tier == 'Watch and Act' }}"
         sequence:
           - device_id: !input notify_device
             domain: mobile_app
@@ -130,8 +122,8 @@ action:
               ttl: 0
               channel: alerts
       - conditions:
-          - condition: trigger
-            id: advice
+          - condition: template
+            value_template: "{{ tier == 'Advice' }}"
         sequence:
           - device_id: !input notify_device
             domain: mobile_app

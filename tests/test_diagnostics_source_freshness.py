@@ -572,3 +572,66 @@ async def test_known_states_in_any_case_are_binned_for_the_kept_records(
 
     assert data["source_freshness"] == {"current": 1}
     assert data["source_freshness_population"] == POPULATION
+
+
+@pytest.mark.parametrize("shape", [{}, "", None, 0, False, {"junk": 1}, ["junk"]])
+async def test_present_non_list_features_withhold(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    signed_in: None,
+    shape: object,
+) -> None:
+    """A present features value that is not a list hides rows from the check."""
+    old = _dated("F-1", _at(-timedelta(hours=8)))
+    fetch.return_value = _response(old) | {"features": [_feature("F-1", "nsw")]}
+    entry = _state_entry()
+    await _load(hass, entry)
+    assert (await _served(hass, hass_client, entry))["source_freshness"] == {"stale": 1}
+
+    fetch.return_value = _response(_dated("F-2", _at(-timedelta(minutes=5)))) | {"features": shape}
+    await _refresh(hass, entry)
+    data = await _served(hass, hass_client, entry)
+
+    assert data["source_freshness"] is None
+    assert data["source_freshness_population"] is None
+
+
+@pytest.mark.parametrize("baseline", ["missing", "empty"])
+async def test_missing_or_empty_features_still_count(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    signed_in: None,
+    baseline: str,
+) -> None:
+    """No features key, or an empty list, is the plain baseline and is kept."""
+    response = _response(_dated("F-2", _at(-timedelta(minutes=5))))
+    if baseline == "empty":
+        response["features"] = []
+    else:
+        response.pop("features", None)
+    fetch.return_value = response
+    entry = _state_entry()
+    await _load(hass, entry)
+
+    assert (await _served(hass, hass_client, entry))["source_freshness"] == {"current": 1}
+
+
+@pytest.mark.parametrize("shape", [{}, "", None, 0])
+async def test_present_non_list_emergencies_withhold(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    signed_in: None,
+    shape: object,
+) -> None:
+    """A present emergencies value that is not a list is withheld, not counted."""
+    response = _response()
+    response["emergencies"] = shape
+    fetch.return_value = response
+    entry = _state_entry()
+    await _load(hass, entry)
+    data = await _served(hass, hass_client, entry)
+
+    assert data["source_freshness"] is None

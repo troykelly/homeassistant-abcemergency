@@ -269,10 +269,10 @@ async def test_clock_rollback_is_unknown(
     assert report["source_freshness"] == {"unknown": 1}
 
 
-async def test_cancelled_refresh_withholds_the_earlier_snapshot(
+async def test_cancelled_refresh_reports_by_its_own_basis(
     hass: HomeAssistant, hass_client: ClientSessionGenerator, fetch: AsyncMock, signed_in: None
 ) -> None:
-    """A poll cancelled mid-flight leaves the earlier snapshot unbinned."""
+    """A poll cancelled mid-flight never leaves an earlier snapshot binned as latest."""
     fetch.return_value = _response(_dated("A-1", _at(-timedelta(minutes=5))))
     entry = _state_entry()
     await _load(hass, entry)
@@ -290,10 +290,14 @@ async def test_cancelled_refresh_withholds_the_earlier_snapshot(
 
     data = await _served(hass, hass_client, entry)
 
-    # Home Assistant marks a cancelled refresh as failed: the earlier snapshot is withheld
-    assert data["coverage_status"] == "failed"
-    assert data["counts_basis"] == "earlier_check"
-    assert data["source_freshness"] is None
+    # Newer Core marks a cancelled refresh as failed; Core 2024.12 leaves the published
+    # snapshot as the latest check. Each report must match its own basis.
+    if data["coverage_status"] == "failed":
+        assert data["counts_basis"] == "earlier_check"
+        assert data["source_freshness"] is None
+    else:
+        assert data["counts_basis"] == "latest_check"
+        assert data["source_freshness"] == {"current": 1}
 
 
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)])

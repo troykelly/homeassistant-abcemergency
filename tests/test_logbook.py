@@ -917,7 +917,7 @@ def test_each_queued_example_states_the_queue_limits() -> None:
         if "event_type: abc_emergency_" in block and "mode: queued" in block
     ]
 
-    assert len(queued) >= 24
+    assert len(queued) >= 23
     for block in queued:
         lines = "\n".join(line.strip() for line in block.splitlines())
         assert QUEUE_WARNING in lines, block[:300]

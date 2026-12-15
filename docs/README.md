@@ -22,10 +22,10 @@ Welcome to the ABC Emergency for Home Assistant documentation.
 | Guide | Description |
 |-------|-------------|
 | [Entities Reference](entities.md) | Complete list of sensors and their attributes |
-| [Automations](automations.md) | Automation examples, blueprints and their limits; several are withdrawn |
-| [Containment Safety Guide](containment-safety.md) | **Critical:** Alerts when you're inside emergency zones |
+| [Automations](automations.md) | Entities and events; blueprints and acting examples are withdrawn |
+| [Containment Guide](containment-safety.md) | Containment sensors and events; its blueprints and acting examples are withdrawn |
 | [Activity Timeline](activity-timeline.md) | Warning entry, level changes and exit in Home Assistant Activity |
-| [Notifications](notifications.md) | Mobile alerts, critical notifications, TTS |
+| [Notifications](notifications.md) | Notification setup; acting examples are withdrawn |
 | [Scripts](scripts.md) | Emergency briefings and scripts |
 | [Dashboard Maps](dashboard-maps.md) | Map card configuration |
 
@@ -51,7 +51,7 @@ Welcome to the ABC Emergency for Home Assistant documentation.
 
 **New to ABC Emergency?** Start with [Getting Started](getting-started.md) for installation instructions.
 
-**Already installed?** Jump to [Automations](automations.md) to set up alerts.
+**Already installed?** See [Automations](automations.md) for why its blueprints and acting examples are withdrawn.
 
 **Having issues?** Check [Troubleshooting](troubleshooting.md) for solutions.
 
@@ -80,12 +80,12 @@ Zone and Person modes can detect when you're not just *near* an emergency, but a
 
 **This is a life-safety feature.** Being inside an emergency zone is fundamentally different from being nearby.
 
-See the **[Containment Safety Guide](containment-safety.md)** for comprehensive documentation, blueprints, and automations.
+See the **[Containment Safety Guide](containment-safety.md)** for containment sensors and events. Its blueprints and acting examples are withdrawn.
 
 Quick links:
 - [Containment Binary Sensors](entities.md#containment-binary-sensors-zoneperson-mode-only)
-- [Containment Events](entities.md#containment-events)
-- [Containment Automations](automations.md#containment-based-automations)
+- [Containment Events](entities.md#containment-events) (acting examples withdrawn)
+- [Containment Automations](automations.md#containment-based-automations) (acting examples withdrawn)
 
 ---
 

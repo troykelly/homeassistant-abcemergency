@@ -1,5 +1,9 @@
 # Advanced Usage Guide
 
+> **No automation, script or blueprint here is offered as a way to be warned.** Instead,
+> follow your state or territory emergency service and its official warnings.
+> In a life-threatening emergency, call 000.
+
 Power user features, template sensors, and third-party integrations for ABC Emergency.
 
 ---
@@ -967,6 +971,8 @@ rest_command:
 #### Area Calculations (With External Processing)
 
 While Home Assistant templates can't calculate polygon areas directly, you can export the data for external processing:
+
+> **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 # Python script to calculate area (scripts/calculate_area.py)

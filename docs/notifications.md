@@ -1,6 +1,10 @@
 # Notifications Guide
 
-Comprehensive guide to setting up emergency notifications with ABC Emergency for Home Assistant.
+> **No automation, script or blueprint here is offered as a way to be warned.** Instead,
+> follow your state or territory emergency service and its official warnings.
+> In a life-threatening emergency, call 000.
+
+A guide to notification settings with ABC Emergency for Home Assistant.
 
 ---
 
@@ -13,7 +17,7 @@ Comprehensive guide to setting up emergency notifications with ABC Emergency for
 Emergency notifications are the primary way most users will interact with this integration. This guide covers:
 
 - Mobile app notifications (iOS and Android)
-- Critical alerts that bypass Do Not Disturb
+- Critical notification settings
 - Actionable notifications
 - Group notifications for families
 - Third-party service integrations (Telegram, Discord, etc.)
@@ -56,6 +60,8 @@ data:
 
 Include an image in the notification (requires external image URL):
 
+> **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+
 ```yaml
 service: notify.mobile_app_your_phone
 data:
@@ -68,6 +74,8 @@ data:
 ### Notification Channel (Android)
 
 Android allows notification channels for different alert types:
+
+> **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 service: notify.mobile_app_your_phone
@@ -85,7 +93,7 @@ data:
 
 ## Critical Alerts
 
-Critical alerts bypass Do Not Disturb and silent mode - use them only for genuine emergencies.
+Whether a critical notification gets past Do Not Disturb or silent mode depends on the phone and its permissions. This project has not verified it.
 
 ### iOS Critical Alerts
 
@@ -145,7 +153,7 @@ Interruption levels:
 - `passive` - Silent delivery
 - `active` - Default behavior
 - `time-sensitive` - Breaks through Focus
-- `critical` - Bypasses all settings (requires permission)
+- `critical` - Requires permission; its effect has not been verified by this project
 
 ---
 
@@ -292,6 +300,8 @@ notify:
 
 ### Send Alert
 
+> **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+
 ```yaml
 variables:
   incident: "{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} }}"
@@ -307,6 +317,8 @@ action:
 ```
 
 ### With Inline Buttons
+
+> **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 service: telegram_bot.send_message
@@ -376,6 +388,8 @@ notify:
       - "+61400222222"
 ```
 
+> **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+
 ```yaml
 variables:
   incident: "{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} }}"
@@ -415,6 +429,8 @@ notify:
 
 ### Send Email
 
+> **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+
 ```yaml
 variables:
   incident: "{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} }}"
@@ -431,6 +447,8 @@ action:
 ### HTML Email
 
 This is an automation or script action fragment. Add it under an automation's `action` or a script's sequence.
+
+> **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 variables:
@@ -576,6 +594,8 @@ script:
 
 Avoid notification spam with conditions and delays.
 
+> **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+
 ```yaml
 automation:
   - id: abc_emergency_rate_limited
@@ -597,6 +617,8 @@ automation:
 ```
 
 Or use an input_datetime to track:
+
+> **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 input_datetime:

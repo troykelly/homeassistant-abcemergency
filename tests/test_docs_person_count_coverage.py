@@ -396,18 +396,6 @@ def test_clear_reporting_examples_are_withdrawn(document: str, heading: str) -> 
     assert WITHDRAWN in before_first_block
 
 
-@pytest.mark.parametrize("document", ["docs/automations.md", "docs/containment-safety.md"])
-def test_blueprint_imports_are_preceded_by_a_notice(document: str) -> None:
-    text = (ROOT / document).read_text(encoding="utf-8")
-    before = text.split("blueprint_import.svg", 1)[0]
-
-    assert CAUTION in before.split("## Importable Blueprints", 1)[1]
-    assert "abc_emergency_light_alert.yaml)" not in text.replace("%2F", "/")
-    assert "abc_emergency_light_alert.yaml" not in "".join(
-        line for line in text.splitlines() if "blueprint_import.svg" in line
-    )
-
-
 def test_prose_tables_have_a_notice() -> None:
     for document, anchor in (
         ("docs/entities.md", "| Scenario | emergency_warning |"),
@@ -824,36 +812,6 @@ def test_urgent_wording_without_an_official_tier_is_marked() -> None:
     assert unmarked == []
 
 
-def test_offered_blueprints_make_no_unsupported_claim() -> None:
-    bad = []
-    for path in _markdown():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if "blueprint_import.svg" not in line or "abc_emergency_" not in line:
-                continue
-            name = re.findall(r"abc_emergency_\w+\.yaml", line)[-1]
-            body = (ROOT / "blueprints/automation" / name).read_text(encoding="utf-8")
-            selected = "notification_incident" in body
-            if "incidents[0]" in body and "inside_polygon" in body:
-                bad.append(f"{path.name} {name} first incident")
-            elif "nearest_incident" in body and not selected:
-                bad.append(f"{path.name} {name} nearest")
-            elif URGENT.search(body) and not OFFICIAL.search(body) and NOT_OFFICIAL not in line:
-                bad.append(f"{path.name} {name} urgent")
-
-    assert bad == []
-
-
-def test_readme_offers_no_hand_written_alert_and_promises_nothing() -> None:
-    text = _page("README.md")
-
-    assert "You'll now receive" not in text
-    assert "nearest_incident', 'headline'" not in text
-    quick_start = text.split("### 3. Warning alerts", 1)[1].split("\n## ", 1)[0]
-    assert "```" not in quick_start
-    assert "#tiered-notifications-by-warning-level" in quick_start
-    assert "supplement" in quick_start
-
-
 def _minor_beside_emergency(point: tuple[float, float]) -> list[dict[str, Any]]:
     """An Emergency Warning covering the point and a nearer-centred minor fire."""
     lat, lon = point
@@ -883,7 +841,7 @@ async def _automate(person: _Person, automations: list[dict[str, Any]]) -> list[
     return calls
 
 
-async def test_offered_tiered_example_names_the_selected_warning(load: Any) -> None:
+async def test_withdrawn_tiered_example_names_the_selected_warning(load: Any) -> None:
     person = await load(SYDNEY)
     block = _example("docs/automations.md", "## Tiered Notifications", "notification_incident")
     names = {
@@ -969,3 +927,169 @@ def test_no_withdrawn_example_opens_with_a_direction() -> None:
                 directed.append(f"{path.relative_to(ROOT)}:{start + 1} {above[-2]}")
 
     assert directed == []
+
+
+# Nothing that acts is offered: no import, no copyable alert, no delivery promise.
+ACTS = re.compile(
+    r"^\s*-?\s*(?:service|action|actions|sequence|trigger):|type: notify|call_service\("
+    r"|server-state-changed|notify\.|blueprint:",
+    re.MULTILINE,
+)
+PROMISES = re.compile(
+    r"Instant mobile|one click|One-click|bypass(?:es)? (?:Do Not Disturb|All|all)"
+    r"|Bypasses all|ready-to-use|real-time alerting|Critical for life-safety"
+    r"|safety automations|\*\*Critical:\*\* Alerts",
+)
+OFFICIAL_ROUTE = "follow your state or territory emergency service and its official warnings"
+
+
+def test_no_page_offers_any_blueprint_import() -> None:
+    offered = [
+        path.name
+        for path in _markdown()
+        if re.search(r"blueprint_import|redirect/blueprints", path.read_text(encoding="utf-8"))
+    ]
+
+    assert offered == []
+
+
+def test_every_example_that_acts_is_withdrawn() -> None:
+    """The one exception reports only that the data is unavailable."""
+    offered = []
+    for path in _markdown():
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for start, body in _blocks(lines):
+            if (
+                ACTS.search(body)
+                and re.search(r"abc_?emergency|emergency|warning", body, re.IGNORECASE)
+                and not re.search(r"to: [\"']?unavailable", body)
+                and not _above(lines, start).startswith(WITHDRAWN)
+            ):
+                offered.append(f"{path.relative_to(ROOT)}:{start + 1}")
+
+    assert offered == []
+
+
+def test_readme_holds_no_automation_to_copy() -> None:
+    lines = (ROOT / "README.md").read_text(encoding="utf-8").splitlines()
+
+    assert [start for start, body in _blocks(lines) if ACTS.search(body)] == []
+
+
+def test_no_page_promises_delivery_or_advertises_alerting() -> None:
+    promised = [
+        f"{path.relative_to(ROOT)}:{number}"
+        for path in _markdown()
+        if path.name != "CHANGELOG.md"
+        for number, line in enumerate(_prose(str(path.relative_to(ROOT))).splitlines(), 1)
+        if PROMISES.search(line)
+    ]
+
+    assert promised == []
+
+
+@pytest.mark.parametrize(
+    "document", ["README.md", "docs/automations.md", "docs/containment-safety.md"]
+)
+def test_the_only_route_offered_is_official_warnings_and_000(document: str) -> None:
+    text = " ".join(_page(document).split())
+
+    assert OFFICIAL_ROUTE in text
+    assert "call 000" in text
+
+
+def _slug(heading: str) -> str:
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", heading.strip().lower())
+    return re.sub(r"[^\w\- ]", "", text.replace("`", "")).replace(" ", "-")
+
+
+def _anchors(path: Path) -> dict[str, str]:
+    """Each heading anchor on a page, with the text of its section."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    fenced = {
+        n for start, body in _blocks(lines) for n in range(start, start + body.count("\n") + 2)
+    }
+    heads = [
+        (n, len(line) - len(line.lstrip("#")), line.lstrip("#"))
+        for n, line in enumerate(lines)
+        if n not in fenced and re.match(r"#{1,6} ", line)
+    ]
+    found: dict[str, str] = {}
+    seen: dict[str, int] = {}
+    for index, (n, level, title) in enumerate(heads):
+        end = next((m for m, other, _ in heads[index + 1 :] if other <= level), len(lines))
+        slug = _slug(title)
+        count = seen.get(slug, 0)
+        seen[slug] = count + 1
+        found[f"{slug}-{count}" if count else slug] = "\n".join(lines[n:end])
+    return found
+
+
+def test_every_relative_link_resolves_and_withdrawn_targets_are_labelled() -> None:
+    broken = []
+    for path in _markdown():
+        if path.name in ("CHANGELOG.md", "CLAUDE.md"):
+            continue
+        for line in _prose(str(path.relative_to(ROOT))).splitlines():
+            for target in re.findall(r"\]\((?!https?:|mailto:)([^)\s]+)\)", line):
+                name, _, anchor = target.partition("#")
+                page = (path.parent / name).resolve() if name else path
+                if not page.exists():
+                    broken.append(f"{path.name}: {target}")
+                elif anchor and page.suffix == ".md":
+                    section = _anchors(page).get(anchor)
+                    if section is None:
+                        broken.append(f"{path.name}: {target}")
+                    elif WITHDRAWN in section and "withdrawn" not in line.lower():
+                        broken.append(f"{path.name}: unlabelled {target}")
+
+    assert broken == []
+
+
+async def test_emergency_blueprint_repeats_feed_instructions_and_builds_a_link(load: Any) -> None:
+    person = await load(SYDNEY)
+    person.feed.warnings = [_covering_warning(SYDNEY) | {"to": ""}]
+    await person.refresh()
+    sensor = person.entity("inside_emergency_warning", "binary_sensor")
+    incidents = [dict(sensor.attributes["incidents"][0], instructions="Synthetic unverified order")]
+    source = (ROOT / "blueprints/automation/abc_emergency_inside_emergency_warning.yaml").read_text(
+        "utf-8"
+    )
+    variables = yaml.load(source.replace("!input ", ""), Loader=yaml.SafeLoader)["variables"]
+    values = {"incidents": [dict(incidents[0], warning_url=None)]}
+
+    url = Template(variables["warning_url"], person.hass).async_render(values)
+    said = Template(variables["warning_instructions"], person.hass).async_render(values)
+
+    assert url == "https://www.abc.net.au/emergency/warning/SYN-1"
+    assert said == "Synthetic unverified order"
+
+
+async def test_tiered_example_says_nothing_about_a_warning_already_active(load: Any) -> None:
+    person = await load(SYDNEY)
+    person.feed.warnings = _minor_beside_emergency(SYDNEY)
+    await person.refresh()
+    assert person.entity("emergency_warning", "binary_sensor").state == "on"
+    block = _example("docs/automations.md", "## Tiered Notifications", "notification_incident")
+    names = {
+        f"{domain}.abc_emergency_home_{key}": person.entity(key, domain).entity_id
+        for domain, key in (
+            ("sensor", "nearest_incident"),
+            ("binary_sensor", "emergency_warning"),
+            ("binary_sensor", "watch_and_act"),
+            ("binary_sensor", "advice"),
+        )
+    }
+
+    calls = await _automate(person, _bind(yaml.safe_load(block)["automation"], names))
+    await person.refresh()
+
+    assert calls == []
+
+
+def test_periodic_reminder_blueprint_says_to_keep_monitoring() -> None:
+    source = (ROOT / "blueprints/automation/abc_emergency_periodic_zone_reminder.yaml").read_text(
+        "utf-8"
+    )
+
+    assert "Continue to monitor" in source

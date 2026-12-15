@@ -44,13 +44,14 @@
 
 ## Why ABC Emergency for Home Assistant?
 
-When bushfires, floods, or storms threaten your home, every minute counts. This integration brings Australia's most comprehensive emergency information service directly into your smart home, enabling:
+This integration brings ABC Emergency incident data into Home Assistant:
 
-- **Instant mobile alerts** when emergencies occur near your home
-- **Tiered notifications** based on Australian Warning System levels
-- **Family safety monitoring** - track alerts near loved ones as they travel
-- **Smart home automation** - trigger lights, sirens, or announcements during emergencies
-- **Multi-location awareness** - monitor your home, workplace, and holiday house simultaneously
+- **Incident sensors** for bushfires, floods, storms and other hazards
+- **Warning levels** from the Australian Warning System, where the source gives one
+- **Zone, person and state monitoring** of incident data
+- **Several locations** at once
+
+It is not a warning service: data can be missing, late or wrong.
 
 ---
 
@@ -61,7 +62,7 @@ When bushfires, floods, or storms threaten your home, every minute counts. This 
 | Mode | Best For | How It Works |
 |------|----------|--------------|
 | **State Mode** | Overview of all emergencies | Monitors every incident in a state/territory |
-| **Zone Mode** | Protecting fixed locations | Alerts within configurable radius of your home, office, etc. |
+| **Zone Mode** | Protecting fixed locations | Incidents within configurable radius of your home, office, etc. |
 | **Person Mode** | Family safety | Follows a person's location as they move |
 
 ### Australian Warning System Integration
@@ -173,16 +174,11 @@ Click the button above to add the integration, or manually:
 3. Search for **ABC Emergency**
 4. Follow the setup wizard
 
-### 3. Warning alerts
+### 3. Warnings
 
-`binary_sensor.abc_emergency_<name>_emergency_warning`, `_watch_and_act` and `_advice`
-turn on when a warning of that level is found. An `off` sensor does not confirm safety.
-
-For a notification, the [tiered notifications example](docs/automations.md#tiered-notifications-by-warning-level)
-and the Tiered Notifications blueprint describe the warning that the integration selected,
-with its own level and headline. Use them only as a supplement. A notification can be
-missing or late, so keep checking your state or territory emergency service and its official
-warnings. In a life-threatening emergency, call 000.
+**No automation, script or blueprint here is offered as a way to be warned.** Instead,
+follow your state or territory emergency service and its official warnings.
+In a life-threatening emergency, call 000.
 
 ---
 
@@ -193,12 +189,12 @@ warnings. In a life-threatening emergency, call 000.
 | [Getting Started](docs/getting-started.md) | Detailed installation and first-time setup |
 | [Configuration](docs/configuration.md) | All configuration options explained |
 | [Entities Reference](docs/entities.md) | Complete list of sensors and their attributes |
-| [Automations](docs/automations.md) | Automation examples and their limits; several are withdrawn |
-| [**Containment Safety Guide**](docs/containment-safety.md) | **Critical:** Alerts when inside emergency zones |
+| [Automations](docs/automations.md) | Entities and events; acting examples are withdrawn |
+| [Containment Guide](docs/containment-safety.md) | Containment sensors and events; its blueprints and acting examples are withdrawn |
 | [**Activity Timeline**](docs/activity-timeline.md) | Warning entry, level changes and exit in Home Assistant Activity |
 | [Dashboard Walkthrough](docs/dashboard-walkthrough.md) | Warning-state dashboard view; its examples are withdrawn |
-| [Events](docs/automations.md#event-based-automations) | Event-based per-incident alerting |
-| [Notifications](docs/notifications.md) | Mobile alerts, critical notifications, TTS |
+| [Events](docs/automations.md#event-based-automations) | Per-incident events; the acting examples are withdrawn |
+| [Notifications](docs/notifications.md) | Notification setup; acting examples are withdrawn |
 | [Scripts](docs/scripts.md) | Emergency briefings, evacuation checklists |
 | [Troubleshooting](docs/troubleshooting.md) | Common issues and solutions |
 | [FAQ](docs/faq.md) | Frequently asked questions |
@@ -210,40 +206,11 @@ warnings. In a life-threatening emergency, call 000.
 
 ## Example Automations
 
-### Tiered Notifications by Warning Level
+**No automation, script or blueprint here is offered as a way to be warned.** Instead,
+follow your state or territory emergency service and its official warnings.
+In a life-threatening emergency, call 000.
 
-See the [tiered notifications example](docs/automations.md#tiered-notifications-by-warning-level), which describes the selected warning. Use it only as a supplement to official warnings.
-
-### Family Member Safety Alert
-
-The example that was here named the nearest incident, so it has been removed. Follow official warnings for each family member's location.
-
-### New Incident Event Alert
-
-Get notified for each new incident as it appears:
-
-```yaml
-automation:
-  - alias: "New Emergency Incident"
-    # Not every warning is certain to run: Home Assistant refuses runs above max,
-    # and waiting runs are lost at a restart. Check the warning entities too.
-    mode: queued
-    max: 100
-    trigger:
-      - platform: event
-        event_type: abc_emergency_new_incident
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "{{ trigger.event.data.event_type }}: {{ trigger.event.data.alert_text }}"
-          message: >
-            {{ trigger.event.data.headline }}
-            {% if trigger.event.data.distance_km %}
-            ({{ trigger.event.data.distance_km | round(1) }}km {{ trigger.event.data.direction }})
-            {% endif %}
-```
-
-See [Automations Guide](docs/automations.md) for more examples including TTS announcements, event-based alerting, and quiet hours handling.
+The examples that were here have been removed.
 
 ---
 

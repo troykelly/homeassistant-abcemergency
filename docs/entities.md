@@ -1,5 +1,9 @@
 # Entities Reference
 
+> **No automation, script or blueprint here is offered as a way to be warned.** Instead,
+> follow your state or territory emergency service and its official warnings.
+> In a life-threatening emergency, call 000.
+
 Complete documentation for all entities created by ABC Emergency for Home Assistant.
 
 [![Open Developer Tools States](https://my.home-assistant.io/badges/developer_states.svg)](https://my.home-assistant.io/redirect/developer_states/)
@@ -632,7 +636,7 @@ emergency_warning: ON → watch_and_act: ON → advice: ON
 
 These sensors indicate when your monitored location is **inside** the actual boundary of an emergency incident polygon. This is different from proximity sensors which only check distance.
 
-> **Important:** For comprehensive containment documentation, ready-to-use blueprints, and safety automations, see the **[Containment Safety Guide](containment-safety.md)**.
+> **Important:** For comprehensive containment documentation, containment sensors and events (its blueprints are withdrawn), see the **[Containment Safety Guide](containment-safety.md)**.
 
 > **Important:** Containment sensors are only available for Zone and Person instance types. State mode monitors an entire state, not a specific point, so containment detection doesn't apply.
 
@@ -760,7 +764,7 @@ incidents:
 
 The integration fires events when your containment status changes. These are useful for automation triggers.
 
-> **Important:** For comprehensive containment documentation, ready-to-use blueprints, and safety automations, see the **[Containment Safety Guide](containment-safety.md)**.
+> **Important:** For comprehensive containment documentation, containment sensors and events (its blueprints are withdrawn), see the **[Containment Safety Guide](containment-safety.md)**.
 
 ### abc_emergency_entered_polygon
 
@@ -832,6 +836,8 @@ Fired when an emergency's **alert level changes** while you're inside its polygo
 | `longitude` | float or none | Incident centroid longitude. None for a person entry |
 
 **Example automation:**
+
+> **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 automation:
@@ -991,6 +997,8 @@ skipped.
 
 ### Triggering on Warning Levels
 
+> **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+
 ```yaml
 # Trigger on any warning
 trigger:
@@ -1012,6 +1020,8 @@ trigger:
 ```
 
 ### Triggering on Distance
+
+> **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 # Trigger when nearest incident is within 20km
@@ -1055,6 +1065,8 @@ condition:
 
 Access the list of incidents from count sensors:
 
+> **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+
 ```yaml
 action:
   - service: notify.mobile_app_phone
@@ -1069,7 +1081,7 @@ action:
 
 ### Iterating Over All Nearby Incidents
 
-> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+> **Withdrawn: do not install or copy this.** It can miss a warning, or suggest more urgency or safety than the data supports. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 # Create a summary of all nearby incidents

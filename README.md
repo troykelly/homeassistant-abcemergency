@@ -206,7 +206,7 @@ automation:
 | [Automations](docs/automations.md) | Ready-to-use automation examples |
 | [**Containment Safety Guide**](docs/containment-safety.md) | **Critical:** Alerts when inside emergency zones |
 | [**Activity Timeline**](docs/activity-timeline.md) | Warning entry, level changes and exit in Home Assistant Activity |
-| [Dashboard Walkthrough](docs/dashboard-walkthrough.md) | No-custom-card warning-state dashboard view |
+| [Dashboard Walkthrough](docs/dashboard-walkthrough.md) | Warning-state dashboard view; its examples are withdrawn |
 | [Events](docs/automations.md#event-based-automations) | Event-based per-incident alerting |
 | [Notifications](docs/notifications.md) | Mobile alerts, critical notifications, TTS |
 | [Scripts](docs/scripts.md) | Emergency briefings, evacuation checklists |
@@ -221,6 +221,8 @@ automation:
 ## Example Automations
 
 ### Tiered Notifications by Warning Level
+
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](docs/entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 automation:
@@ -320,7 +322,7 @@ automation:
             {% endif %}
 ```
 
-See [Automations Guide](docs/automations.md) for more examples including TTS announcements, smart light alerts, event-based alerting, and quiet hours handling.
+See [Automations Guide](docs/automations.md) for more examples including TTS announcements, event-based alerting, and quiet hours handling.
 
 ---
 

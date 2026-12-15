@@ -43,6 +43,8 @@ This matters because:
 
 ## Importable Blueprints
 
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 One-click import these safety blueprints into your Home Assistant:
 
 | Blueprint | Description | Import |
@@ -165,6 +167,8 @@ Events are NOT fired on the first data load after startup. This prevents false "
 
 This is the most critical alert automation. It reports an Emergency Warning (red level) containment sensor and directs you to the issuing authority for protective actions. It does not infer evacuation or shelter instructions.
 
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 ```yaml
 automation:
   - id: abc_emergency_inside_red_zone
@@ -221,6 +225,8 @@ automation:
 ### Entered Emergency Zone Alert
 
 Get notified immediately when you enter any emergency polygon:
+
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 automation:
@@ -422,6 +428,8 @@ automation:
 
 Create a combined family safety dashboard:
 
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 ```yaml
 automation:
   - id: abc_emergency_family_containment_any
@@ -483,6 +491,8 @@ automation:
 ## Comprehensive Handler Automation
 
 Handle all containment events in a single automation:
+
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 automation:

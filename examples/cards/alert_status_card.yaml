@@ -1,6 +1,7 @@
-# Caution: a clear reading on this dashboard does not confirm safety. It can appear
-# with missing data, an old location or conflicting records. Act on any warning shown
-# and follow your state or territory emergency service.
+# Withdrawn: do not install or copy this dashboard. It can show that nothing is active
+# or nearby when data is missing, the location is old or records conflict. If you use it,
+# do not rely on it. Act on any warning shown and follow your state or territory
+# emergency service.
 # Alert Status Card for ABC Emergency
 #
 # Displays the current alert level with color-coded tiles.

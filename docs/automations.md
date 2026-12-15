@@ -13,6 +13,8 @@ Ready-to-use Home Assistant automations for ABC Emergency alerts.
 
 ## Importable Blueprints
 
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 Import these ready-to-use blueprints with one click:
 
 ### Proximity Blueprints
@@ -23,7 +25,7 @@ Import these ready-to-use blueprints with one click:
 | **Tiered Notifications** | Different priorities by warning level | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_tiered_notifications.yaml) |
 | **Distance Escalation** | Alerts as incidents approach (30km, 15km, 5km) | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_distance_escalation.yaml) |
 | **TTS Announcement** | Announce on smart speakers | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_tts_announcement.yaml) |
-| **Light Alert** | Flash/color lights based on alert level | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_light_alert.yaml) |
+| **Light Alert** | Withdrawn: do not import. It can switch a warning light off when data is missing ([#295](https://github.com/troykelly/homeassistant-abcemergency/issues/295)) | Not offered |
 | **Family Safety** | Monitor alerts near family members | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_family_safety.yaml) |
 
 ### Containment Safety Blueprints
@@ -89,6 +91,8 @@ action:
       data:
         actions: "{{ warning_action }}"
 ```
+
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 automation:
@@ -281,6 +285,8 @@ automation:
 
 Adjust notification behavior during sleep hours.
 
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 ```yaml
 automation:
   - id: abc_emergency_quiet_hours
@@ -380,7 +386,7 @@ automation:
 
 Use your lights to indicate emergency status.
 
-> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 automation:
@@ -552,9 +558,9 @@ automation:
 
 ## All-Clear Notification
 
-Notify when an emergency threat has passed.
+This example cannot tell whether a threat has passed.
 
-> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 automation:
@@ -702,6 +708,8 @@ It uses one template trigger that becomes true only when hazard severity is `ext
 
 The message names the nearest incident (the list is sorted nearest first) in the `incidents` attribute of the Nearby Incidents sensor (`nearby_incidents`) that has `extreme` hazard severity and no official warning tier. An incident with an official tier, such as Advice, is never named here. If no incident qualifies, the message describes the hazard without a name.
 
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 ```yaml
 automation:
   - id: abc_emergency_untiered_extreme
@@ -771,6 +779,8 @@ When you're not just *near* an emergency, but actually **inside** the warning zo
 
 This automation fires when the Emergency Warning containment sensor turns on. Check the official warning for protective actions; the automation does not infer evacuation or shelter instructions.
 
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 ```yaml
 automation:
   - id: abc_emergency_inside_emergency_warning
@@ -809,6 +819,8 @@ automation:
 ### Entered/Exited Polygon Events
 
 Use event-based triggers for more precise control over when you enter or exit zones:
+
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 automation:
@@ -885,6 +897,8 @@ automation:
 
 Different alerts for nearby incidents vs being inside the zone:
 
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 ```yaml
 automation:
   # Alert when nearby (within radius)
@@ -931,6 +945,8 @@ automation:
 ### Family Member Inside Emergency Zone
 
 Monitor when a tracked family member enters an emergency zone:
+
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 automation:
@@ -1039,6 +1055,8 @@ automation:
 
 Handle all containment transitions in a single automation:
 
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 ```yaml
 automation:
   - id: abc_emergency_containment_comprehensive
@@ -1105,6 +1123,8 @@ The integration fires Home Assistant events when **new incidents** are detected.
 - **Instance awareness** - Event data identifies which integration instance detected the incident
 
 ### Basic New Incident Alert
+
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 automation:
@@ -1242,6 +1262,8 @@ To see current warnings, check the entry's entities, such as its `inside_emergen
 Only alert for incidents within a certain distance. A person entry's event gives
 [no distance](activity-timeline.md#location-privacy), so this example's condition passes all of them. It
 says `NEARBY` only when the event gives a distance:
+
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 automation:
@@ -1402,6 +1424,8 @@ sensor, not `nearest_incident`, to detect that polling itself has stalled
 The sensor is `unknown` before the first successful check. An automation
 built on `as_timestamp()` must treat `unknown`/`unavailable` as "not yet
 stale", never as overdue.
+
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 automation:

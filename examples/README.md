@@ -18,6 +18,8 @@ This directory contains example Lovelace dashboard configurations for displaying
 1. Copy `dashboard_emergency_map.yaml` to your Home Assistant config directory
 2. Add to your `configuration.yaml`:
 
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](../docs/entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 ```yaml
 lovelace:
   mode: storage

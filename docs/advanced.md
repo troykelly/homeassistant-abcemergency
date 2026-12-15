@@ -12,6 +12,8 @@ Create custom sensors derived from ABC Emergency data.
 
 Combine multiple factors into a risk level:
 
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 ```yaml
 template:
   - sensor:
@@ -54,7 +56,9 @@ template:
 
 A single sensor with formatted summary:
 
-> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 template:
@@ -83,7 +87,9 @@ template:
 
 Aggregate family member safety:
 
-> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 template:
@@ -127,7 +133,7 @@ template:
 
 ### Emergency Status Card
 
-> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 type: vertical-stack
@@ -313,6 +319,8 @@ needle: true
 ### Emergency Monitor App
 
 Create `apps/emergency_monitor.py`:
+
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```python
 import appdaemon.plugins.hass.hassapi as hass
@@ -551,6 +559,8 @@ Query ABC Emergency history from the Home Assistant database.
 
 ### SQLite Query Example
 
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 ```sql
 -- Get all emergency warning activations
 SELECT
@@ -732,6 +742,8 @@ Use the `entity_ids` attribute for dynamic entity discovery and advanced dashboa
 
 The `entity_ids` attribute on count sensors provides a list of geo_location entity IDs that can be used for programmatic access:
 
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 ```yaml
 # Template to list all incident entity IDs
 template:
@@ -769,6 +781,8 @@ content: |
 ### Containment Safety Dashboard
 
 Use `containing_entity_ids` for a safety dashboard showing only incidents that contain your location:
+
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 type: vertical-stack
@@ -814,6 +828,8 @@ cards:
 ### Filter by Alert Level
 
 Show only high-severity incidents:
+
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 # Only Emergency Warning incidents

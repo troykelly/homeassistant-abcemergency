@@ -14,10 +14,12 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
+import yaml
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.template import Template
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency.const import (
@@ -312,64 +314,116 @@ async def test_listener_can_read_an_older_clear_value(load: Any) -> None:
 
 
 ROOT = Path(__file__).parents[1]
-CAUTION = "> **Caution:** These readings do not confirm safety"
-CLAIMS_CLEAR = re.compile(
-    r"""all[ -]clear|['"]Clear['"](?!,)|\bNo active (alert|emergenc|warning|incident)"""
-    r"""|\bNo emergencies\b|\bNo incidents\b|check-circle|state: ["']none["']|to: ["']off["']""",
-    re.IGNORECASE,
+CAUTION = "> **Caution:** Do not rely on this example to show that you are safe."
+WITHDRAWN = "> **Withdrawn: do not install or copy this.**"
+NOTICES = (CAUTION, WITHDRAWN)
+READS = re.compile(r"abc_?emergency|warning_state|incidents|!input", re.IGNORECASE)
+# The shapes by which an example can treat missing information as "nothing":
+# a fallback branch, a default, a test for off/none/0, or a numeric fallback.
+ABSENCE = re.compile(
+    r"{%-? *else\b|\belse +['\"]|^ *default:|['\"](off|none|0)['\"]"
+    r"|(state|to|from): *(off|none|0) *$|== *0\b|below: *1\b|int\(0|float\(999"
+    r"|\| *(length|count)\b|all[ -]clear|\bNo (active|emergenc|incident|warning|alert|nearby)",
+    re.IGNORECASE | re.MULTILINE,
 )
-DENIES = re.compile(r"(not an|never|imply) .{0,20}all[ -]clear|Never announce", re.IGNORECASE)
 
 
 def _markdown() -> list[Path]:
-    return [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
+    return [ROOT / "README.md", ROOT / "examples/README.md", *sorted((ROOT / "docs").glob("*.md"))]
 
 
-def _uncautioned(path: Path) -> list[int]:
-    """Line numbers of fenced blocks that read as clear without a caution above."""
-    lines = path.read_text(encoding="utf-8").splitlines()
-    missing: list[int] = []
+def _blocks(lines: list[str]) -> list[tuple[int, str]]:
+    """Return (opening fence index, body) for every fenced block."""
+    found: list[tuple[int, str]] = []
     start: int | None = None
     for number, line in enumerate(lines):
         if not line.lstrip().startswith("```"):
             continue
         if start is None:
             start = number
-            continue
-        block = [text for text in lines[start + 1 : number] if not DENIES.search(text)]
-        if any(CLAIMS_CLEAR.search(text) for text in block):
-            above = next((text for text in reversed(lines[:start]) if text.strip()), "")
-            if not above.lstrip().startswith(CAUTION):
-                missing.append(start + 1)
-        start = None
-    return missing
+        else:
+            found.append((start, "\n".join(lines[start + 1 : number])))
+            start = None
+    return found
 
 
-def test_every_clear_looking_example_has_a_caution_beside_it() -> None:
-    missing = {path.name: found for path in _markdown() if (found := _uncautioned(path))}
+def _above(lines: list[str], at: int) -> str:
+    return next((text for text in reversed(lines[:at]) if text.strip()), "").strip()
 
-    assert missing == {}
+
+def test_every_example_with_an_absence_path_has_a_notice() -> None:
+    missing: list[str] = []
+    for path in _markdown():
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for start, body in _blocks(lines):
+            shaped = READS.search(body) and ABSENCE.search(body)
+            if shaped and not _above(lines, start).startswith(NOTICES):
+                missing.append(f"{path.relative_to(ROOT)}:{start + 1}")
+
+    assert missing == []
 
 
 @pytest.mark.parametrize(
-    ("document", "anchor"),
+    ("document", "heading"),
     [
-        ("docs/entities.md", "| Scenario | emergency_warning |"),
-        ("docs/dashboard-walkthrough.md", "- State `none` → Tile name"),
+        ("docs/automations.md", "## All-Clear Notification"),
+        ("docs/automations.md", "## Smart Light Alerts"),
+        ("docs/dashboard-walkthrough.md", "## Part A"),
+        ("docs/dashboard-walkthrough.md", "## Part B"),
+        ("docs/scripts.md", "## Emergency Briefing Script"),
+        ("docs/scripts.md", "## Family Location Check"),
+        ("docs/scripts.md", "## Emergency Mode Activation"),
+        ("docs/scripts.md", "## Emergency Info Summary"),
+        ("docs/advanced.md", "### Nearest Incident Summary Sensor"),
+        ("docs/advanced.md", "### Family Safety Status Sensor"),
+        ("docs/advanced.md", "### Emergency Status Card"),
+        ("docs/advanced.md", "### Filter by Alert Level"),
+        ("docs/advanced.md", "## Template Sensors"),
+        ("docs/scripts.md", "## Shelter in Place Mode"),
+        ("docs/scripts.md", "## Script Dashboard Card"),
+        ("docs/troubleshooting.md", "### Template Errors in Notifications"),
+        ("examples/README.md", "## Usage"),
     ],
 )
-def test_clear_looking_prose_has_a_caution_beside_it(document: str, anchor: str) -> None:
-    lines = [line.strip() for line in (ROOT / document).read_text("utf-8").splitlines()]
-    at = next(i for i, line in enumerate(lines) if line.startswith(anchor))
+def test_clear_reporting_examples_are_withdrawn(document: str, heading: str) -> None:
+    text = (ROOT / document).read_text(encoding="utf-8")
+    start = text.index("\n" + heading)
+    end = re.search(r"\n## |\n---\n", text[start + 4 :])
+    section = text[start : start + 4 + end.start()] if end else text[start:]
+    before_first_block = section.split("```", 1)[0]
 
-    assert any(line.startswith(CAUTION) for line in lines[max(at - 3, 0) : at])
+    assert WITHDRAWN in before_first_block
+
+
+@pytest.mark.parametrize("document", ["docs/automations.md", "docs/containment-safety.md"])
+def test_blueprint_imports_are_preceded_by_a_notice(document: str) -> None:
+    text = (ROOT / document).read_text(encoding="utf-8")
+    before = text.split("blueprint_import.svg", 1)[0]
+
+    assert CAUTION in before.split("## Importable Blueprints", 1)[1]
+    assert "abc_emergency_light_alert.yaml)" not in text.replace("%2F", "/")
+    assert "abc_emergency_light_alert.yaml" not in "".join(
+        line for line in text.splitlines() if "blueprint_import.svg" in line
+    )
+
+
+def test_prose_tables_have_a_notice() -> None:
+    for document, anchor in (
+        ("docs/entities.md", "| Scenario | emergency_warning |"),
+        ("docs/entities.md", "| Machine state | Displayed English label |"),
+        ("docs/dashboard-walkthrough.md", "- State `none` → Tile name"),
+    ):
+        lines = (ROOT / document).read_text(encoding="utf-8").splitlines()
+        at = next(i for i, line in enumerate(lines) if line.strip().startswith(anchor))
+
+        assert any(line.strip().startswith(CAUTION) for line in lines[max(at - 3, 0) : at])
 
 
 @pytest.mark.parametrize(
     "example", ["examples/cards/alert_status_card.yaml", "examples/dashboard_emergency_map.yaml"]
 )
 def test_example_files_carry_the_caution(example: str) -> None:
-    assert (ROOT / example).read_text("utf-8").startswith("# Caution: a clear reading")
+    assert (ROOT / example).read_text("utf-8").startswith("# Withdrawn: do not install")
 
 
 def test_entity_guide_does_not_overstate_values() -> None:
@@ -378,6 +432,10 @@ def test_entity_guide_does_not_overstate_values() -> None:
     assert "`off` = No alert\n" not in text
     assert "currently has a usable location" not in text
     assert "it can be an old position" in text
+
+
+def test_none_is_not_described_as_complete() -> None:
+    assert "complete empty snapshot" not in DOC.read_text(encoding="utf-8")
 
 
 def test_changelog_limits_the_feed_claim_to_detected_gaps() -> None:
@@ -399,3 +457,86 @@ async def test_family_status_example_can_show_dad_clear(load: Any) -> None:
     )
 
     assert Template(line, person.hass).async_render().endswith("Dad: Clear")
+
+
+def _example(document: str, heading: str, marker: str) -> str:
+    """The first fenced block after a heading that contains the marker."""
+    text = (ROOT / document).read_text(encoding="utf-8").split(heading, 1)[1]
+    return next(body for _, body in _blocks(text.splitlines()) if marker in body)
+
+
+async def test_filter_example_says_no_emergency_without_data(load: Any) -> None:
+    person = await load(SYDNEY)
+    await person.move(AUCKLAND)
+    card = yaml.safe_load(
+        _example("docs/advanced.md", "### Filter by Alert Level", "No Emergency Warning")
+    )
+    content = card["content"].replace(
+        "sensor.abc_emergency_home_emergency_warnings",
+        person.entity("emergency_warnings").entity_id,
+    )
+
+    rendered = Template(content, person.hass).async_render()
+
+    assert "No Emergency Warning level incidents." in rendered
+
+
+async def test_all_clear_automation_fires_while_the_person_is_in_a_warning(load: Any) -> None:
+    """The documented trigger, when the person moves into a warning during a check."""
+    person = await load(ALBURY)
+    person.feed.warnings = [_covering_warning(ALBURY)]
+    await person.refresh()
+    active = person.entity("active_alert", "binary_sensor").entity_id
+    assert person.hass.states.get(active).state == "on"
+    block = _example("docs/automations.md", "## All-Clear Notification", "All Clear")
+    triggers = yaml.safe_load(block)["automation"][0]["trigger"]
+    triggers[0]["entity_id"] = active
+    ran: list[object] = []
+    person.hass.bus.async_listen("synthetic_clear", callback(lambda event: ran.append(event)))
+    assert await async_setup_component(
+        person.hass,
+        "automation",
+        {"automation": {"trigger": triggers, "action": {"event": "synthetic_clear"}}},
+    )
+    person.feed.warnings = [_covering_warning(SYDNEY)]
+    mock = person.hass.data[DOMAIN][person.entry.entry_id]._client
+    fetch = mock.async_get_emergencies_by_state.side_effect
+
+    async def move(state: str) -> dict[str, Any]:
+        person.place(SYDNEY)
+        return await fetch(state)
+
+    mock.async_get_emergencies_by_state.side_effect = move
+    await person.refresh()
+    await person.hass.async_block_till_done()
+
+    assert len(ran) == 1
+
+
+async def test_dashboard_example_says_nothing_nearby_without_coverage(load: Any) -> None:
+    person = await load(SYDNEY)
+    await person.move(AUCKLAND)
+    dashboard = yaml.safe_load(
+        (ROOT / "examples/dashboard_emergency_map.yaml").read_text(encoding="utf-8")
+    )
+    cards = [card for view in dashboard["views"] for card in view["cards"]]
+    pending, content = list(cards), ""
+    while pending:
+        card = pending.pop()
+        pending.extend(card.get("cards", []))
+        if "No nearby incidents detected" in card.get("content", ""):
+            content = card["content"]
+
+    assert "No nearby incidents detected" in Template(content, person.hass).async_render()
+
+
+def test_no_page_still_recommends_a_withdrawn_example() -> None:
+    walkthrough = (ROOT / "docs/dashboard-walkthrough.md").read_text(encoding="utf-8")
+
+    assert "remain valid and unmodified" not in walkthrough
+    assert "smart light alerts" not in (ROOT / "README.md").read_text(encoding="utf-8")
+    for page in ("docs/entities.md", "docs/dashboard-maps.md"):
+        lines = (ROOT / page).read_text(encoding="utf-8").split("\n")
+        at = next(i for i, line in enumerate(lines) if "(dashboard-walkthrough.md)" in line)
+
+        assert "withdrawn" in " ".join(lines[max(at - 2, 0) : at + 4])

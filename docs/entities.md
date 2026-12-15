@@ -158,7 +158,8 @@ incidents:
 **Description:** The highest *confirmed explicit warning level* in the monitored area. The frontend translates the machine values for display; templates and automations must compare the machine values, not the displayed labels. The unique ID and established `none`/`minor`/`moderate`/`severe`/`extreme` values remain unchanged.
 
 **Possible states:**
-> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
+
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
 
 | Machine state | Displayed English label | Meaning |
 |--------------|-------------------------|---------|
@@ -166,7 +167,7 @@ incidents:
 | `severe` | Watch and Act | Explicit AWS Watch and Act (orange) |
 | `moderate` | Advice | Explicit AWS Advice (yellow) |
 | `minor` | Information | Known minor incident without a confirmed AWS warning tier; not an AWS level. When an unclassified incident is also present and Information is the highest known level, the sensor reports `unknown`. |
-| `none` | No alert | Successful, complete empty snapshot in the monitored area; not an AWS level or unconditional safety guarantee. Check `highest_hazard_severity` for independent raw hazard data. |
+| `none` | No alert | The last check found no incident that qualifies. It does not show that the data was complete, that the location was current or that you are safe; not an AWS level. Check `highest_hazard_severity` for independent raw hazard data. |
 | `unknown` | Unknown | No recognized level or known lower bound, a containing unclassified incident, discarded source card, location outside supported states, or incomplete feed without a known level. Check official warnings; never treat this as clear. |
 
 A failed complete feed (or no initial snapshot) makes the Home Assistant entity `unavailable`; this is **not** an enum option. A partial feed with an explicit recognized severe or extreme level retains that known level as a **lower bound**, not a guarantee that no higher warning exists elsewhere. If the feed is incomplete and only Information (`minor`) or Advice (`moderate`) is known, or no level is known, the sensor reports `unknown` rather than `none`. Partial state-fetch failures, cards without IDs, unmatched features, and cards that fail parsing all mark the feed incomplete. The public `feed_complete` attribute is derived from this same completeness signal. For zone/person instances, known levels use the highest of nearby and containing known levels. The internal `alert_unclassified` flag records an incident without a recognized alert level; it is not exposed as a sensor attribute. Raw hazard severity never creates an AWS tier; check `highest_hazard_severity` and the issuing authority when source severity is `extreme` but no explicit tier exists.
@@ -430,7 +431,7 @@ nearby_count: 2
 nearby_official_warning_tier: "Watch and Act"
 ```
 
-See [Dashboard Walkthrough](dashboard-walkthrough.md) for a no-custom-card dashboard built on this sensor.
+The [Dashboard Walkthrough](dashboard-walkthrough.md) examples built on this sensor are withdrawn.
 
 ---
 
@@ -612,7 +613,7 @@ The warning-level sensors form a hierarchy: an Emergency Warning also activates 
 emergency_warning: ON → watch_and_act: ON → advice: ON
 ```
 
-> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
 
 | Scenario | emergency_warning | watch_and_act | advice | active_alert |
 |----------|-------------------|---------------|--------|--------------|
@@ -1062,6 +1063,8 @@ action:
 
 ### Iterating Over All Nearby Incidents
 
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
+
 ```yaml
 # Create a summary of all nearby incidents
 action:
@@ -1082,7 +1085,7 @@ action:
 
 ### Binary Sensor State Flow
 
-> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](#a-zero-count-or-none-does-not-confirm-safety).
 
 ```
 ┌──────────────────────────────────────────────────────────────┐

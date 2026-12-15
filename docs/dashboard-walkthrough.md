@@ -35,6 +35,8 @@ Exactly one tile is shown at a time.
 
 ## Part A — Visual editor walkthrough (no YAML)
 
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
 1. Go to **Settings → Devices & Services → ABC Emergency**, open the device for
    your zone or person instance.
 2. Select **Add to dashboard** on that device page. Home Assistant creates (or
@@ -93,7 +95,8 @@ Exactly one tile is shown at a time.
      want the same tier distinction for nearby incidents, nest tier
      conditions on the `nearby_official_warning_tier` attribute the same
      way as steps 5–8.
-   > **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+
+   > **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
    - State `none` → Tile name "No active warning", icon colour green.
    - State `unknown` → Tile name "Location unavailable", icon colour grey.
@@ -120,7 +123,7 @@ Copy this into a dashboard view (via the three-dot menu → **Edit in YAML**, or
 as a file-mode dashboard) and replace `treehouse` and the device title with
 your own instance:
 
-> **Caution:** These readings do not confirm safety. `off`, `none`, `0` and "Clear" can appear with missing data, an old location or conflicting records, and `location_available` and `feed_complete` do not rule that out. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
+> **Withdrawn: do not install or copy this.** It can report that there is nothing to act on when data is missing, the location is old or records conflict. It stays here so that existing users can recognise it. If you use it, do not rely on it: act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety).
 
 ```yaml
 title: ABC Emergency Warning
@@ -268,8 +271,8 @@ alone, and `unknown` is always labelled as unavailable, never as "safe" or
 
 This walkthrough is additive. The existing [Dashboard Maps](dashboard-maps.md)
 guide and the [`examples/dashboard_emergency_map.yaml`](../examples/dashboard_emergency_map.yaml)
-map-based example remain valid and unmodified for users who want a map view
-instead of, or alongside, the warning-state tile above.
+map-based example are still in the repository. That example is withdrawn: it can
+show that nothing is nearby when data is missing.
 
 ---
 

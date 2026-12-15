@@ -246,37 +246,43 @@ def _card_fields_valid(emergency: Emergency) -> bool:
         return False
 
 
-def _feature_fields_valid(properties: dict[str, object]) -> bool:
-    """Return True when every field the integration reads has its expected type.
+_REPAIRED_KEY = "_abc298_optional_omitted"
+_CRITICAL_TEXT_FIELDS = ("id", "state", "alertLevel", "alertType")
+_OPTIONAL_TEXT_FIELDS = ("areaDesc", "textSummary", "orgName", "orgWeb")
 
-    An explicit null counts as omitted, as the feed itself uses it. Unknown
-    text values (such as an unrecognised alertType) are valid and pass through
-    unchanged: the tier logic, not this check, decides what they mean.
+
+def _critical_fields_valid(properties: dict[str, object]) -> bool:
+    """Return True when the fields that decide tier and state have valid types.
+
+    These fields carry the warning tier, its veto and the state tag, so a wrong
+    type leaves the feature unusable. Unknown text (an unrecognised alertType)
+    is valid and passes through unchanged: the tier logic decides what it means.
     """
-    for key in (
-        "id",
-        "state",
-        "alertLevel",
-        "alertType",
-        "areaDesc",
-        "textSummary",
-        "orgName",
-        "orgWeb",
-    ):
+    for key in _CRITICAL_TEXT_FIELDS:
         value = properties.get(key)
         if value is not None and not isinstance(value, str):
             return False
     info = properties.get("alertLevelInfoPrepared")
-    if info is not None and not (
+    return info is None or (
         isinstance(info, dict)
         and isinstance(info.get("text"), str)
         and isinstance(info.get("level", ""), str)
-    ):
-        return False
-    region = properties.get("affectedAbcRegion")
-    return region is None or (
-        isinstance(region, dict) and all(isinstance(value, str) for value in region.values())
     )
+
+
+def _unusable_optional_fields(properties: dict[str, object]) -> list[str]:
+    """Return the optional descriptive fields whose value has the wrong type."""
+    bad = [
+        key
+        for key in _OPTIONAL_TEXT_FIELDS
+        if properties.get(key) is not None and not isinstance(properties.get(key), str)
+    ]
+    region = properties.get("affectedAbcRegion")
+    if region is not None and not (
+        isinstance(region, dict) and all(isinstance(value, str) for value in region.values())
+    ):
+        bad.append("affectedAbcRegion")
+    return bad
 
 
 def _sanitize_search_response(
@@ -319,8 +325,23 @@ def _sanitize_search_response(
         ):
             incomplete = True
             continue
-        if not _feature_fields_valid(properties):
-            # A feature is excluded whole, never half-repaired, so it can neither
+        if _critical_fields_valid(properties):
+            unusable = _unusable_optional_fields(properties)
+            if unusable:
+                # Only the unusable optional value is omitted (never invented). The
+                # tier, veto and state evidence stays, and the feature is marked so
+                # it can never replace a clean feature for the same id.
+                incomplete = True
+                raw = {
+                    **raw,
+                    "properties": {
+                        **{k: v for k, v in properties.items() if k not in unusable},
+                        _REPAIRED_KEY: True,
+                    },
+                }
+                properties = cast(dict[str, object], raw["properties"])
+        else:
+            # A critical defect excludes the feature whole, so it can neither
             # override a clean feature nor publish a value the source did not issue.
             incomplete = True
             state = properties.get("state")
@@ -413,6 +434,7 @@ class _FeatureMetadata(NamedTuple):
     source_name: str | None
     source_url: str | None
     affected_abc_region: AffectedAbcRegion | None
+    repaired: bool = False
 
 
 # Shared default when a card's id has no matching feature; every field is None.
@@ -741,7 +763,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         for feature in features:
             properties = feature.get("properties", {})
             feature_id = feature.get("id") or properties.get("id")
-            if feature_id:
+            repaired = bool(properties.get(_REPAIRED_KEY))
+            existing = metadata.get(feature_id) if feature_id else None
+            if feature_id and not (repaired and existing is not None):
                 metadata[feature_id] = _FeatureMetadata(
                     alert_level=properties.get("alertLevel"),
                     alert_type=properties.get("alertType"),
@@ -751,6 +775,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     source_name=properties.get("orgName"),
                     source_url=properties.get("orgWeb"),
                     affected_abc_region=properties.get("affectedAbcRegion"),
+                    repaired=repaired,
                 )
         return metadata
 

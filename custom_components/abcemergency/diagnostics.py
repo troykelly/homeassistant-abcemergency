@@ -79,7 +79,7 @@ def _freshness_counts(data: CoordinatorData) -> dict[str, int] | None:
     record that the feed returned for the configured state in state mode (this
     does not assert where a record is), otherwise the warnings that the snapshot
     lists as nearby or as containing the monitored point, each counted once by
-    ID. Neither is labelled complete. Duplicate IDs withhold the counts. The caller calls this only for the latest
+    ID. Neither is labelled complete. Duplicate IDs, listed or dropped when feeds merged, withhold the counts. The caller calls this only for the latest
     successful check; a retained, merged or earlier snapshot is withheld. The counts are small
     and describe only these listed warnings: they do not say how many exist.
 
@@ -270,11 +270,11 @@ async def async_get_config_entry_diagnostics(
         # Only the latest successful check has tracked provenance. A retained,
         # merged or earlier snapshot, or one with a gap, is withheld.
         if coverage.counts_basis == "latest_check" and basis == "latest_check":
-            counts = _freshness_counts(data)
-            if counts is not None and counts:
+            counts = None if coordinator.dropped_duplicate_ids else _freshness_counts(data)
+            if counts:
                 diagnostics["source_freshness"] = counts
                 diagnostics["source_freshness_population"] = (
-                    "records_returned_for_configured_state"
+                    "listed_records_after_state_filter"
                     if coordinator.instance_type == INSTANCE_TYPE_STATE
                     else "nearby_or_containing"
                 )

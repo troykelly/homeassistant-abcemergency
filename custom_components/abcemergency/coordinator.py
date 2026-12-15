@@ -458,6 +458,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_successful_feed_check: datetime | None = None
         # Last snapshot that listed warnings, for diagnostics only (#253)
         self.seen_snapshot: CoordinatorData | None = None
+        # True when the latest merge of state feeds dropped a repeated ID. Which copy
+        # was kept depends on feed order (#282); diagnostics read it, nothing else.
+        self.dropped_duplicate_ids: bool = False
 
         # Containment tracking for enter/exit events
         # Maps incident ID to its previous containment state (was_containing, alert_level)
@@ -1182,6 +1185,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             raise UpdateFailed("API error: ABC Emergency API request failed") from err
 
         self._last_feed_incomplete = False
+        self.dropped_duplicate_ids = False
         self._logged_failure_signature = ()
         filtered_emergencies = self._filter_emergencies_by_state(
             response["emergencies"], response.get("features", []), self._state
@@ -1218,6 +1222,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             UpdateFailed: If every requested state fetch fails.
         """
         self._last_feed_incomplete = False
+        self.dropped_duplicate_ids = False
         filtered_all: list[Emergency] = []
         features_all: list[Feature] = []
         seen_ids: set[str] = set()
@@ -1260,6 +1265,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             for emergency in self._filter_emergencies_by_state(emergencies, features, state):
                 emergency_id = emergency.get("id", "")
                 if emergency_id and emergency_id in seen_ids:
+                    self.dropped_duplicate_ids = True
                     continue
                 seen_ids.add(emergency_id)
                 filtered_all.append(emergency)

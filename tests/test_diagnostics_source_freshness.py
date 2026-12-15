@@ -13,12 +13,19 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
 
-from custom_components.abcemergency.const import CONF_STATE, DOMAIN
+from custom_components.abcemergency.const import (
+    CONF_INSTANCE_TYPE,
+    CONF_STATE,
+    CONF_ZONE_NAME,
+    DOMAIN,
+    INSTANCE_TYPE_ZONE,
+)
 from custom_components.abcemergency.diagnostics import async_get_config_entry_diagnostics
 
 from .test_diagnostics_coverage import (
@@ -203,13 +210,13 @@ async def test_clock_rollback_and_future_time_are_unknown(
     assert report["source_freshness"] == {"unknown": 1}
 
 
-async def test_duplicates_are_only_counted_as_seen(
+async def test_duplicates_are_withheld_not_counted(
     hass: HomeAssistant,
     hass_client: ClientSessionGenerator,
     fetch: AsyncMock,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """A fresh time proves neither coverage nor which duplicate won (#282)."""
+    """A fresh time proves neither coverage nor which duplicate won (#282); nothing is binned."""
     assert await async_setup_component(hass, "diagnostics", {})
     await hass_client()  # sign in at real time, before the clock is moved
     freezer.move_to(datetime.now(UTC))  # token times stay valid
@@ -222,7 +229,7 @@ async def test_duplicates_are_only_counted_as_seen(
 
     assert data["coverage_status"] == "completeness_unverified"
     assert data["feed_incomplete"] is None
-    assert sum(data["source_freshness"].values()) == data["total_count"]  # type: ignore[union-attr]
+    assert data["source_freshness"] is None
 
 
 async def test_two_person_entries_share_data_only(
@@ -402,7 +409,7 @@ async def test_population_is_named_for_each_instance_type(
     state_data = await _served(hass, hass_client, state)
 
     assert zone_data["source_freshness_population"] == "nearby_or_containing"
-    assert state_data["source_freshness_population"] == "records_returned_for_configured_state"
+    assert state_data["source_freshness_population"] == "listed_records_after_state_filter"
     assert state_data["source_freshness"] == {"current": 1}
 
 
@@ -481,4 +488,101 @@ async def test_state_population_label_asserts_no_geography(
     data = await _state_served(hass, hass_client, fetch, melbourne)
 
     assert data["source_freshness"] == {"current": 1}
-    assert data["source_freshness_population"] == "records_returned_for_configured_state"
+    assert data["source_freshness_population"] == "listed_records_after_state_filter"
+
+
+def _border_response(state: str, *records: dict[str, object]) -> dict[str, object]:
+    """A response whose features tag each record with ``state``."""
+    response = _response(*records)
+    response["features"] = [
+        {
+            "type": "Feature",
+            "id": record["id"],
+            "properties": {"state": state, "id": record["id"]},
+            "geometry": {"type": "Point", "coordinates": [151.21, -33.87]},
+        }
+        for record in records
+    ]
+    return response
+
+
+@pytest.mark.parametrize("fresh_first", [True, False])
+async def test_same_id_from_two_state_feeds_withholds(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    fresh_first: bool,
+) -> None:
+    """A border zone reads two feeds. The merge keeps the first copy of an ID (#282)."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    fresh, old = _at(-timedelta(minutes=5)), _at(-timedelta(hours=9))
+    times = {"nsw": fresh if fresh_first else old, "vic": old if fresh_first else fresh}
+
+    async def by_state(state: str) -> dict[str, object]:
+        return _border_response(state, _dated("B-1", times[state]))
+
+    fetch.side_effect = by_state
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=3,
+        data={
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE,
+            CONF_ZONE_NAME: "Quokka Lane",
+            CONF_LATITUDE: -36.08,
+            CONF_LONGITUDE: 146.92,
+        },
+        unique_id="border-253",
+    )
+    await _load(hass, entry)
+    data = await _served(hass, hass_client, entry)
+
+    assert data["source_freshness"] is None
+    assert data["source_freshness_population"] is None
+
+
+async def test_same_id_twice_in_one_feed_withholds_for_a_zone(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+) -> None:
+    """The second copy of an ID inside one feed is dropped before diagnostics."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    fetch.return_value = _response(
+        _dated("W-1", _at(-timedelta(minutes=5))), _dated("W-1", _at(-timedelta(hours=9)))
+    )
+    entry = _zone_entry()
+    await _load(hass, entry)
+    data = await _served(hass, hass_client, entry)
+
+    assert data["source_freshness"] is None
+
+
+async def test_one_record_nearby_and_containing_counts_once(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+) -> None:
+    """The same record in both lists is not a duplicate."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    record = _dated("N-1", _at(-timedelta(minutes=5)))
+    record["geometry"] = {
+        "type": "GeometryCollection",
+        "geometries": [
+            {
+                "type": "Polygon",
+                "coordinates": [
+                    [[151.0, -33.7], [151.0, -34.0], [151.4, -34.0], [151.4, -33.7], [151.0, -33.7]]
+                ],
+            }
+        ],
+    }
+    fetch.return_value = _response(record)
+    entry = _zone_entry()
+    await _load(hass, entry)
+    data = await _served(hass, hass_client, entry)
+
+    assert data["inside_polygon"] is True
+    assert data["source_freshness"] == {"current": 1}

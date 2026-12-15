@@ -319,7 +319,28 @@ async def test_duplicate_ids_in_a_state_feed_withhold(
     assert data["source_freshness_population"] is None
 
 
-@pytest.mark.parametrize("blank", [" ", "\t", "\u00a0", "\u200b", "\u2060", "\ufeff", "\u200d"])
+@pytest.mark.parametrize(
+    "blank",
+    [
+        " ",
+        "\t",
+        "\u00a0",
+        "\u200b",
+        "\u2060",
+        "\ufeff",
+        "\u200d",
+        "\u3164",
+        "\u115f",
+        "\uffa0",
+        "AUREMER-\u200b0123",  # an ordinary ID with an invisible character inside
+        "AUREMER-0123\u3164",
+        "AUREMER-0123\n",
+        "AUREMER-\x00",
+        "AUREMER-\u0430bc",  # Cyrillic a
+        "\uff21UREMER-1",  # full-width A
+        "A" * 129,
+    ],
+)
 async def test_blank_or_invisible_ids_withhold(
     hass: HomeAssistant,
     hass_client: ClientSessionGenerator,
@@ -335,6 +356,23 @@ async def test_blank_or_invisible_ids_withhold(
     await _load(hass, entry)
 
     assert (await _served(hass, hass_client, entry))["source_freshness"] is None
+
+
+async def test_documented_id_shape_is_binned(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator, fetch: AsyncMock, signed_in: None
+) -> None:
+    """The documented shape, AUREMER- and hex digits, is within the grammar."""
+    fetch.return_value = _response(
+        _dated("AUREMER-2e8be225833f43cc63cccf9eef5f0922", _at(-timedelta(minutes=5))),
+        _dated("AUREMER-72446a8d6888092c5e42f6ed9985f935", _at(-timedelta(hours=9))),
+    )
+    entry = _state_entry()
+    await _load(hass, entry)
+
+    assert (await _served(hass, hass_client, entry))["source_freshness"] == {
+        "current": 1,
+        "stale": 1,
+    }
 
 
 async def test_non_text_id_withholds(

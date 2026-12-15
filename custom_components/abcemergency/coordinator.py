@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
-import unicodedata
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -165,19 +165,24 @@ def _copy_response(response: EmergencySearchResponse) -> EmergencySearchResponse
         return deepcopy(response)
 
 
+# The documented source IDs are ``AUREMER-`` and 32 hex digits. This grammar is wider
+# than that but ASCII only: letters, digits and ``-._~``, 1 to 128 characters. It is
+# a safety limit for diagnostics, not a claim about what the source may send. An ID
+# outside it only withholds a count; the warning itself is handled as before.
+_SAFE_SOURCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._~-]{0,127}")
+
+
 def _has_ambiguous_ids(emergencies: list[Emergency]) -> bool:
-    """Return whether the raw list repeats an ID or holds one that names nothing.
+    """Return whether the raw list repeats an ID or holds one outside the safe grammar.
 
     Run on the list before any state filter, so a copy that the filter drops is
-    still seen. An ID needs a letter or digit; blank, invisible or non-text IDs
-    cannot be attributed to one warning (#282, #298).
+    still seen. Any Unicode, format, invisible, control or non-text ID is treated
+    as one that cannot be attributed to one warning (#282, #298).
     """
     seen: set[str] = set()
     for emergency in emergencies:
         emergency_id = emergency.get("id") if isinstance(emergency, dict) else None
-        if not isinstance(emergency_id, str) or not any(
-            unicodedata.category(char)[0] in "LN" for char in emergency_id
-        ):
+        if not isinstance(emergency_id, str) or _SAFE_SOURCE_ID.fullmatch(emergency_id) is None:
             return True
         if emergency_id in seen:
             return True

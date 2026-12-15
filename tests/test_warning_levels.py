@@ -210,6 +210,17 @@ def test_official_warning_url_rejects_non_string_payload() -> None:
         "9999-12-31T23:59:59-01:00",  # UTC conversion overflows
         "2027-12-15T08:30:00+00:00",  # far future is not "current"
         "2026-12-15T08:36:00+00:00",  # beyond the allowed clock skew
+        "2026-12-15\x0008:30:00+00:00",  # NUL separator
+        "2026-12-15\ud80008:30:00+00:00",  # lone surrogate separator
+        "2026-12-15T08:30:00+00:60",  # invalid offset minutes
+        "2026-12-15T08:30:00-00:60",
+        "2026-12-15T08:30:00+24:00",
+        "2026-12-15 08:30:00+00:00",  # not the feed's T separator
+        "2026-12-15T08:30:00+0000",  # offset without colon
+        "2026-12-15T08:30:00.1234567890+00:00",  # beyond nanoseconds
+        "2026-12-15T08:30:60+00:00",  # leap second not representable
+        "\uff12\uff10\uff12\uff16-12-15T08:30:00+00:00",  # non-ASCII digits
+        "2026-12-15T08:30:00+00:00\n",  # trailing junk
     ],
 )
 def test_parse_source_updated_rejects_unprovable_times(raw: object) -> None:
@@ -226,3 +237,25 @@ def test_parse_source_updated_accepts_zoned_times_within_skew() -> None:
     assert parsed.utcoffset() == timedelta(hours=11)
     assert parse_source_updated("2026-12-15T08:34:00+00:00", now) is not None
     assert parse_source_updated("0001-01-01T00:00:00+00:00", now) is not None
+
+
+def test_parse_source_updated_never_raises_for_naive_now() -> None:
+    """An injected naive clock is treated as UTC rather than raising."""
+    naive_now = datetime(2026, 12, 15, 8, 30)
+    assert parse_source_updated("2026-12-15T08:30:00Z", naive_now) is not None
+    assert parse_source_updated("2027-12-15T08:30:00Z", naive_now) is None
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "2025-12-06T05:53:02.97994+00:00",
+        "2025-12-06T04:30:00.00+00:00",
+        "2025-12-06T05:53:02Z",
+        "2025-12-06T16:53:02+11:00",
+        "2025-12-06T05:53:02.123456789-09:30",
+    ],
+)
+def test_parse_source_updated_accepts_feed_shapes(raw: str) -> None:
+    """Real ABC zoned ISO shapes are still accepted."""
+    assert parse_source_updated(raw, datetime(2026, 1, 1, tzinfo=UTC)) is not None

@@ -120,6 +120,10 @@ def geo(hass, name):
         ("2027-12-15T08:30:00+00:00", "unknown"),
         ("0001-01-01T00:00:00+01:00", "unknown"),
         ("9999-12-31T23:59:59-01:00", "unknown"),
+        ("2026-12-15\x0008:30:00+00:00", "unknown"),
+        ("2026-12-15\ud80008:30:00+00:00", "unknown"),
+        ("2026-12-15T08:30:00+00:60", "unknown"),
+        ("2026-12-15T08:30:00-00:60", "unknown"),
     ],
     ids=[
         "missing",
@@ -136,6 +140,10 @@ def geo(hass, name):
         "future",
         "utc-underflow",
         "utc-overflow",
+        "nul-separator",
+        "surrogate-separator",
+        "offset-plus-60",
+        "offset-minus-60",
     ],
 )
 async def test_source_time(hass, feed, mock_config_entry_data_zone, freezer, update, expected):

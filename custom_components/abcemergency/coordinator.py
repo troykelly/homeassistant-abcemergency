@@ -281,7 +281,7 @@ def _feature_fields_valid(properties: dict[str, object]) -> bool:
 
 def _sanitize_search_response(
     response: EmergencySearchResponse,
-) -> tuple[list[Emergency], list[Feature], bool, frozenset[str]]:
+) -> tuple[list[Emergency], list[Feature], bool, frozenset[str], dict[str, str]]:
     """Keep the well-formed entries of one search response (issue #298).
 
     One malformed entry (null, wrong type, unusable id or properties) must
@@ -292,6 +292,7 @@ def _sanitize_search_response(
     """
     incomplete = False
     defective_ids: set[str] = set()
+    defective_states: dict[str, str] = {}
     raw_emergencies: object = response.get("emergencies")
     raw_features: object = response.get("features")
     emergencies: list[Emergency] = []
@@ -306,7 +307,7 @@ def _sanitize_search_response(
         incomplete = True
     if not isinstance(raw_features, list):
         # Missing or unusable: tier and state evidence is unproven.
-        return emergencies, features, True, frozenset()
+        return emergencies, features, True, frozenset(), defective_states
     for raw in raw_features:
         if not isinstance(raw, dict):
             incomplete = True
@@ -322,16 +323,22 @@ def _sanitize_search_response(
             # A feature is excluded whole, never half-repaired, so it can neither
             # override a clean feature nor publish a value the source did not issue.
             incomplete = True
+            state = properties.get("state")
             for candidate in (feature_id, properties.get("id")):
                 if isinstance(candidate, str) and candidate:
                     defective_ids.add(candidate)
+                    if isinstance(state, str) and state:
+                        # The state is still evidence of where the card belongs, so
+                        # an unrelated optional field must not erase it. It joins
+                        # no tier, source or area field.
+                        defective_states.setdefault(candidate, state.lower())
             continue
         features.append(cast(Feature, raw))
         alert_type = properties.get("alertType")
         if isinstance(alert_type, str) and alert_type.casefold() not in _KNOWN_ALERT_TYPES:
             # Kept exactly as issued (it vetoes a tier); only flagged as unproven.
             incomplete = True
-    return emergencies, features, incomplete, frozenset(defective_ids)
+    return emergencies, features, incomplete, frozenset(defective_ids), defective_states
 
 
 async def _async_fetch_state(
@@ -752,6 +759,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         emergencies: list[Emergency],
         features: list[Feature],
         target_state: str,
+        defective_states: dict[str, str] | None = None,
     ) -> list[Emergency]:
         """Filter emergencies to only include those from the target state.
 
@@ -769,7 +777,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             List of emergencies that belong to the target state.
         """
         # Build mapping from feature ID to state
-        feature_state_map: dict[str, str] = {}
+        feature_state_map: dict[str, str] = dict(defective_states or {})
         for feature in features:
             feature_id = feature.get("id", "")
             properties = feature.get("properties", {})
@@ -1193,7 +1201,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             retained = (
                 current_incident
                 if current_priority > previous_priority
-                and promote
+                and (promote or current_incident.contains_point)
                 and previous_incident.id not in unproven_geometry_ids
                 else previous_incident
             )
@@ -1415,11 +1423,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_feed_incomplete = False
         self._last_coverage_gap = False
         self._logged_failure_signature = ()
-        emergencies, features, malformed, defective = _sanitize_search_response(response)
+        emergencies, features, malformed, defective, defective_states = _sanitize_search_response(
+            response
+        )
         self._defective_feature_ids |= defective
         if malformed:
             self._note_entry_defect()
-        filtered_emergencies = self._filter_emergencies_by_state(emergencies, features, self._state)
+        filtered_emergencies = self._filter_emergencies_by_state(
+            emergencies, features, self._state, defective_states
+        )
         data = self._process_state_emergencies(filtered_emergencies, features)
         data = replace(data, feed_incomplete=data.feed_incomplete or self._last_feed_incomplete)
         if not data.feed_incomplete:
@@ -1493,12 +1505,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 self._last_coverage_gap = True
                 continue
             # Filter to incidents tagged with this state (Issue #117)
-            emergencies, features, malformed, defective = _sanitize_search_response(response)
+            emergencies, features, malformed, defective, defective_states = (
+                _sanitize_search_response(response)
+            )
             self._defective_feature_ids |= defective
             if malformed:
                 self._note_entry_defect()
             features_all.extend(features)
-            for emergency in self._filter_emergencies_by_state(emergencies, features, state):
+            for emergency in self._filter_emergencies_by_state(
+                emergencies, features, state, defective_states
+            ):
                 emergency_id = emergency.get("id", "")
                 if emergency_id and emergency_id in seen_ids:
                     continue

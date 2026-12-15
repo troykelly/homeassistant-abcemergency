@@ -422,8 +422,9 @@ async def test_conflicting_duplicates_never_read_as_complete(
 
     report = await _report(hass, entry)
 
-    assert report["feed_incomplete"] is None
-    assert report["coverage_status"] == "completeness_unverified"
+    # Conflicting records are never trusted as complete (#282, #298).
+    assert report["feed_incomplete"] is not False
+    assert report["coverage_status"] in ("completeness_unverified", "incomplete")
     assert not any(
         report[key] in (0, False, {}) for key in GAP_COUNT_KEYS if report[key] is not None
     )

@@ -15,8 +15,10 @@ import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
 
+from custom_components.abcemergency.const import CONF_STATE, DOMAIN
 from custom_components.abcemergency.diagnostics import async_get_config_entry_diagnostics
 
 from .test_diagnostics_coverage import (
@@ -86,15 +88,17 @@ async def test_clean_empty_feed_reports_no_freshness(hass: HomeAssistant, fetch:
     assert await _freshness(hass, entry) is None
 
 
-async def test_failed_refresh_keeps_earlier_counts(hass: HomeAssistant, fetch: AsyncMock) -> None:
-    """After a failed check the earlier counts stay, under the earlier basis."""
+async def test_failed_refresh_withholds_earlier_counts(
+    hass: HomeAssistant, fetch: AsyncMock
+) -> None:
+    """After a failed check the earlier snapshot is not binned."""
     fetch.return_value = _response(_dated("A-1", None))
     entry = _zone_entry()
     await _load(hass, entry)
     fetch.side_effect = TimeoutError("raw")
     await _refresh(hass, entry)
 
-    assert await _freshness(hass, entry) == {"unknown": 1}
+    assert await _freshness(hass, entry) is None
 
 
 async def test_unloaded_entry_reports_no_freshness(hass: HomeAssistant, fetch: AsyncMock) -> None:
@@ -131,13 +135,13 @@ def _at(delta: timedelta) -> str:
     return (datetime.now(UTC) + delta).isoformat()
 
 
-async def test_outage_ages_a_warning_past_three_hours(
+async def test_outage_never_bins_the_earlier_snapshot(
     hass: HomeAssistant,
     hass_client: ClientSessionGenerator,
     fetch: AsyncMock,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """A 2h59m warning is stale in the file once the outage crosses 3 hours."""
+    """A 2h59m warning is never reported current after a failed check."""
     assert await async_setup_component(hass, "diagnostics", {})
     await hass_client()  # sign in at real time, before the clock is moved
     freezer.move_to(datetime.now(UTC))  # token times stay valid
@@ -153,7 +157,7 @@ async def test_outage_ages_a_warning_past_three_hours(
 
     assert data["coverage_status"] == "failed"
     assert data["counts_basis"] == "earlier_check"
-    assert data["source_freshness"] == {"stale": 1}
+    assert data["source_freshness"] is None
 
 
 async def test_retained_warnings_are_not_binned(
@@ -305,3 +309,120 @@ async def test_partial_refresh_withholds_the_histogram(
 
     assert data["coverage_status"] == "incomplete"
     assert data["source_freshness"] is None
+
+
+async def test_failed_check_after_a_partial_one_stays_withheld(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Retained provenance is not proven by a later timeout on the same snapshot."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    freezer.move_to(datetime.now(UTC))
+    fetch.return_value = _response(_dated("A-1", _at(-timedelta(minutes=5))))
+    entry = _zone_entry()
+    await _load(hass, entry)
+    fetch.return_value = _response(_dated("A-2", _at(-timedelta(hours=5))), MALFORMED)
+    await _refresh(hass, entry)
+    assert (await _served(hass, hass_client, entry))["source_freshness"] is None
+
+    fetch.side_effect = TimeoutError("raw")
+    freezer.tick(timedelta(minutes=3))
+    await _refresh(hass, entry)
+    data = await _served(hass, hass_client, entry)
+
+    assert data["counts_basis"] == "earlier_check"
+    assert data["source_freshness"] is None
+    assert data["source_freshness_population"] is None
+
+
+async def test_failed_check_after_a_complete_one_is_also_withheld(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Only the latest successful check is binned; an earlier one has no tracked provenance."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    freezer.move_to(datetime.now(UTC))
+    fetch.return_value = _response(_dated("A-1", _at(-timedelta(hours=2, minutes=59))))
+    entry = _zone_entry()
+    await _load(hass, entry)
+    fetch.side_effect = TimeoutError("raw")
+    freezer.tick(timedelta(minutes=3))
+    await _refresh(hass, entry)
+
+    assert (await _served(hass, hass_client, entry))["source_freshness"] is None
+
+
+async def test_restart_without_a_check_reports_nothing(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+) -> None:
+    """After a reload whose first check fails there is no snapshot to bin."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    fetch.return_value = _response(_dated("A-1", _at(-timedelta(minutes=5))))
+    entry = _zone_entry()
+    await _load(hass, entry)
+    await hass.config_entries.async_unload(entry.entry_id)
+    fetch.side_effect = TimeoutError("raw")
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    data = await _served(hass, hass_client, entry)
+
+    assert data["source_freshness"] is None
+    assert data["source_freshness_population"] is None
+
+
+async def test_population_is_named_for_each_instance_type(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+) -> None:
+    """State mode lists every record; zone and person list nearby or containing."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    fetch.return_value = _response(_dated("A-1", _at(-timedelta(minutes=5))))
+    zone = _zone_entry()
+    await _load(hass, zone)
+    state = MockConfigEntry(
+        domain=DOMAIN,
+        data={"instance_type": "state", CONF_STATE: "nsw"},
+        unique_id="abc_emergency_state_nsw",
+        version=3,
+    )
+    await _load(hass, state)
+
+    zone_data = await _served(hass, hass_client, zone)
+    state_data = await _served(hass, hass_client, state)
+
+    assert zone_data["source_freshness_population"] == "nearby_or_containing"
+    assert state_data["source_freshness_population"] == "state_records"
+    assert state_data["source_freshness"] == {"current": 1}
+
+
+async def test_latest_check_ages_while_no_refresh_runs(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Between polls the clock passes 3 hours, and the report says stale."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass_client()
+    freezer.move_to(datetime.now(UTC))
+    fetch.return_value = _response(_dated("A-1", _at(-timedelta(hours=2, minutes=59))))
+    entry = _zone_entry()
+    await _load(hass, entry)
+    assert (await _served(hass, hass_client, entry))["source_freshness"] == {"current": 1}
+
+    freezer.tick(timedelta(minutes=3))
+    data = await _served(hass, hass_client, entry)
+
+    assert data["source_freshness"] == {"stale": 1}
+    assert data["source_freshness_population"] == "nearby_or_containing"

@@ -56,6 +56,7 @@ _NEGATIVE_UNPROVEN_KEYS = (
     "inside_polygon",
     "incidents_by_type",
     "source_freshness",
+    "source_freshness_population",
 )
 
 # Settings domains where Home Assistant itself stores a "should_expose" flag.
@@ -74,9 +75,11 @@ def _known_types(counts: dict[str, int]) -> dict[str, int]:
 def _freshness_counts(data: CoordinatorData) -> dict[str, int]:
     """Count listed warnings by source age at this report; no time or ID leaves here.
 
-    The population is the warnings that the snapshot lists as nearby or as
-    containing the monitored point, each counted once by ID. It is not
-    ``total_count``, which is every record of the state. The counts are small
+    The caller states the population in ``source_freshness_population``: every
+    record of the state in state mode, otherwise the warnings that the snapshot
+    lists as nearby or as containing the monitored point, each counted once by
+    ID. Neither is labelled complete. The caller calls this only for the latest
+    successful check; a retained, merged or earlier snapshot is withheld. The counts are small
     and describe only these listed warnings: they do not say how many exist.
 
     The label that was set at poll time is not used: it goes stale during an
@@ -220,6 +223,7 @@ async def async_get_config_entry_diagnostics(
         "inside_polygon": None,
         "incidents_by_type": None,
         "source_freshness": None,
+        "source_freshness_population": None,
         "marker_registry": _marker_registry_report(hass, entry, coordinator),
     }
 
@@ -258,9 +262,17 @@ async def async_get_config_entry_diagnostics(
         diagnostics["containing_count"] = len(data.containing_incidents)
         diagnostics["inside_polygon"] = data.inside_polygon
         diagnostics["incidents_by_type"] = _known_types(data.incidents_by_type)
-        # Retained and merged warnings have no stated population: withhold
-        if basis != "unconfirmed":
-            diagnostics["source_freshness"] = _freshness_counts(data)
+        # Only the latest successful check has tracked provenance. A retained,
+        # merged or earlier snapshot, or one with a gap, is withheld.
+        if coverage.counts_basis == "latest_check" and basis == "latest_check":
+            counts = _freshness_counts(data)
+            if counts:
+                diagnostics["source_freshness"] = counts
+                diagnostics["source_freshness_population"] = (
+                    "state_records"
+                    if coordinator.instance_type == INSTANCE_TYPE_STATE
+                    else "nearby_or_containing"
+                )
         # A zero or "not inside" proves nothing
         for key in _NEGATIVE_UNPROVEN_KEYS:
             diagnostics[key] = diagnostics[key] or None

@@ -33,6 +33,7 @@ from .const import (
     AlertLevel,
 )
 from .coordinator import ABCEmergencyCoordinator
+from .coverage_status import assess_coverage
 from .dashboard_state import (
     dashboard_state_attributes,
     dashboard_state_unknown_attributes,
@@ -584,6 +585,10 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
             # Add entity_ids for any sensor that has an incidents list
             if "incidents" in attrs:
                 attrs["entity_ids"] = self._marker_entity_ids(attrs["incidents"])
+                # Additive and diagnostic only: what the reported count stands
+                # for. It never changes the state, so no automation can read a
+                # new clear result or lose a positive one (issue #287).
+                attrs["counts_basis"] = assess_coverage(self.coordinator).counts_basis
             return attrs
         return None
 

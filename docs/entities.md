@@ -159,6 +159,19 @@ A failed complete feed (or no initial snapshot) makes the Home Assistant entity 
 
 ---
 
+#### `counts_basis` attribute on count sensors
+
+Sensors that carry an `incidents` attribute also carry `counts_basis`, a fixed code that says what the number stands for. It is diagnostic only: the state and all other attributes are unchanged, so existing automations (including `from: "0"` triggers) behave as before.
+
+| `counts_basis` | Meaning |
+|----------------|---------|
+| `latest_check` | The number comes from the latest check. Completeness is still not verified (#282). |
+| `unconfirmed` | Outside the supported states, no usable location, or an incomplete feed. A `0` proves nothing; a positive count is still real but there can be more. |
+
+A failed check makes the entity `unavailable` as before. Do not read `latest_check` or a `0` as "no warning". Follow official warnings and call 000 in an emergency.
+
+---
+
 #### highest_hazard_severity
 
 | Property | Value |

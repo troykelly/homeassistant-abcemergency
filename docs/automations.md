@@ -1359,7 +1359,7 @@ The `abc_emergency_containment_severity_changed` event includes all standard fie
 | `previous_alert_text` | string | Previous display text (`"Emergency Warning"`, `"Watch and Act"`, `"Advice"`, `""`) |
 | `new_alert_level` | string | New alert level |
 | `new_alert_text` | string | New display text |
-| `escalated` | boolean | `true` if severity increased, `false` if decreased |
+| `escalated` | boolean or null | `true` if the official tier increased, `false` if decreased, `null` when neither side is an official tier (hazard severity only) |
 
 ---
 

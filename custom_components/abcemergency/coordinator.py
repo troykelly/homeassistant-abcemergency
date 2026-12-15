@@ -2461,7 +2461,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Determine if this is an escalation or de-escalation
         previous_priority = ALERT_LEVEL_PRIORITY.get(previous_alert_level, 0)
         current_priority = ALERT_LEVEL_PRIORITY.get(incident.alert_level, 0)
-        escalated = current_priority > previous_priority
+        escalated: bool | None = current_priority > previous_priority
+        if not previous_alert_text and incident.official_warning_tier is None:
+            # Neither side is an official tier: the level only mirrors hazard
+            # severity. A direction would invent a warning rise or reduction
+            # (#296), so it stays unknown.
+            escalated = None
 
         # Build event data with severity change specific fields
         event_data = self._build_containment_event_data(

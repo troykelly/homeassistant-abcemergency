@@ -4595,6 +4595,85 @@ class TestContainmentEventEdgeCases:
         assert event_data["escalated"] is True
         assert event_data["warning_url"].endswith("/emergency/warning/incident-escalate")
 
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [("minor", "extreme"), ("extreme", "minor")],
+    )
+    async def test_untiered_hazard_change_never_claims_reduction_or_warning(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+        first: str,
+        second: str,
+    ) -> None:
+        """Issue #296: hazard-only changes carry no official direction (#282 safe)."""
+        responses = [
+            self._create_api_response("incident-hazard", polygon_containing_sydney, level, "")
+            for level in (first, second)
+        ]
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=responses)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda e: events.append(e)
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        await coordinator.async_refresh()
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert len(events) == 1
+        data = events[0].data
+        assert data["escalated"] is None
+        assert data["official_warning_tier"] is None
+        assert data["hazard_severity"] == second
+        assert data["new_alert_text"] == ""
+        assert data["previous_alert_text"] == ""
+
+    async def test_hazard_to_official_tier_has_no_false_reduction(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+    ) -> None:
+        """Extreme hazard without a tier, then an Advice tier, is never a reduction."""
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=[
+                self._create_api_response("i", polygon_containing_sydney, "extreme", ""),
+                self._create_api_response("i", polygon_containing_sydney, "moderate", "Advice"),
+            ]
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda e: events.append(e)
+        )
+        hass.data.setdefault(DOMAIN, {})[mock_config_entry_zone.entry_id] = coordinator
+        await coordinator.async_refresh()
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert len(events) == 1
+        # An official tier newly issued is a rise from no tier, never a reduction.
+        assert events[0].data["escalated"] is True
+        assert events[0].data["official_warning_tier"] == "Advice"
+
     async def test_severity_changed_event_fires_on_deescalation(
         self,
         hass: HomeAssistant,

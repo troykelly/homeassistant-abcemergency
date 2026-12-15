@@ -802,7 +802,7 @@ Fired when an emergency's **alert level changes** while you're inside its polygo
 | `previous_alert_text` | string | Previous warning text |
 | `new_alert_level` | string | New alert level (same as `alert_level`) |
 | `new_alert_text` | string | New warning text (same as `alert_text`) |
-| `escalated` | bool | `true` if severity increased, `false` if decreased |
+| `escalated` | bool or null | `true` if the official tier increased, `false` if decreased, `null` when neither side is an official tier (hazard severity only, no direction) |
 | `monitored_latitude` | float or none | Zone latitude. Always none for a person entry |
 | `monitored_longitude` | float or none | Zone longitude. Always none for a person entry |
 | `latitude` | float or none | Incident centroid latitude. None for a person entry |

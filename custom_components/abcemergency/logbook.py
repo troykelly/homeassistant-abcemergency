@@ -65,7 +65,7 @@ def async_describe_events(
         current = ALERT_LEVEL_PRIORITY.get(str(data.get("new_alert_level")), 0)
         if data.get("escalated"):
             verb, icon = "raised", "mdi:arrow-up-bold-circle"
-        elif 0 < current < previous:
+        elif data.get("escalated") is False and 0 < current < previous:
             verb, icon = "lowered", "mdi:arrow-down-bold-circle"
         else:
             verb, icon = "changed", "mdi:swap-vertical-bold"

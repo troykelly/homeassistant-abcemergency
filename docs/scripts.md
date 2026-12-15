@@ -383,6 +383,8 @@ input_boolean:
 
 Prepare for high fire danger days proactively.
 
+> **Note:** This checklist is run by you, not from an official warning. It does not tell you whether to leave; follow your fire service. In a life-threatening emergency, call 000.
+
 ```yaml
 script:
   fire_danger_prep:
@@ -492,7 +494,7 @@ data:
 
 ## Pet Evacuation Reminder
 
-Special reminder for pet owners during emergencies.
+Special reminder for pet owners. It is a manual checklist, not from an official warning.
 
 ```yaml
 script:

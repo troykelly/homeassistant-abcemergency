@@ -129,6 +129,8 @@ data:
 
 ### Time-Sensitive Notifications (iOS 15+)
 
+> **Withdrawn: do not install or copy this.** It can label an incident with a warning level that the incident does not have. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+
 ```yaml
 service: notify.mobile_app_your_iphone
 data:
@@ -149,11 +151,13 @@ Interruption levels:
 
 ## Actionable Notifications
 
-Add buttons to notifications for quick actions.
+These examples added buttons to notifications. They are withdrawn: a button does not call anyone. In a life-threatening emergency, call 000 from your phone yourself.
 
 ### iOS Actionable Notification
 
-First, configure actions in your `configuration.yaml`:
+This earlier example is kept for recognition:
+
+> **Withdrawn: do not install or copy this.** Its buttons do not call anyone and are not handled as their labels suggest. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 ios:
@@ -174,7 +178,9 @@ ios:
             destructive: true
 ```
 
-Then send the notification:
+This earlier example is kept for recognition:
+
+> **Withdrawn: do not install or copy this.** Its buttons do not call anyone and are not handled as their labels suggest. It can label an incident with a warning level that the incident does not have. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 service: notify.mobile_app_your_iphone
@@ -186,7 +192,9 @@ data:
       category: emergency_alert
 ```
 
-Handle the action in an automation:
+This earlier example is kept for recognition:
+
+> **Withdrawn: do not install or copy this.** Its buttons do not call anyone and are not handled as their labels suggest. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 automation:
@@ -205,7 +213,9 @@ automation:
 
 ### Android Actionable Notification
 
-Use the exact `warning_url` from the selected incident record. An empty value omits the URL action; do not substitute the ABC home page or a different incident link.
+This earlier example is kept for recognition:
+
+> **Withdrawn: do not install or copy this.** It can label an incident with a warning level that the incident does not have. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 variables:

@@ -23,7 +23,7 @@ These blueprints can be imported with one click. Some are withdrawn:
 |-----------|-------------|--------|
 | **Basic Alert** | Withdrawn: do not import. It can put the distance of a different incident beside a warning | Not offered |
 | **Tiered Notifications** | Different priorities by warning level | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_tiered_notifications.yaml) |
-| **Distance Escalation** | Alerts as incidents approach (30km, 15km, 5km) | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_distance_escalation.yaml) |
+| **Distance Escalation** | Withdrawn: do not import. It can order evacuation for a minor incident with no official warning | Not offered |
 | **TTS Announcement** | Withdrawn: do not import. It can put the distance of a different incident beside a warning | Not offered |
 | **Light Alert** | Withdrawn: do not import. It can switch a warning light off when data is missing ([#295](https://github.com/troykelly/homeassistant-abcemergency/issues/295)) | Not offered |
 | **Family Safety** | Monitor alerts near family members | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_family_safety.yaml) |
@@ -40,7 +40,7 @@ See the **[Containment Safety Guide](containment-safety.md)** for comprehensive 
 | **Exited Zone Alert** | Withdrawn: do not import. It can announce that a point is no longer contained when the warning was only withdrawn or the location is old | Not offered |
 | **Severity Escalation** | Critical alert when emergency escalates while inside | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_severity_escalation.yaml) |
 | **Inside Emergency Warning** | Maximum urgency when inside red-level zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_inside_emergency_warning.yaml) |
-| **Family Member Inside Zone** | Alert family when someone enters a zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_family_inside_zone.yaml) |
+| **Family Member Inside Zone** | Withdrawn: do not import. Its message can name a less serious incident than the one that applies | Not offered |
 | **Periodic Zone Reminder** | Recurring alerts while inside a zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_periodic_zone_reminder.yaml) |
 
 ---
@@ -79,6 +79,8 @@ The messages render `notification_incident`, the single incident the integration
 
 `notification_incident` also carries `warning_url`: the exact ABC warning link for that incident, already validated (only `/emergency/` paths or `https://www.abc.net.au/` links; see [issue #140](https://github.com/troykelly/homeassistant-abcemergency/issues/140)). The shipped blueprint adds an `Open ABC warning` notification action with that link and omits the action entirely when the source carried no safe link, so a missing link never produces a misleading button:
 
+> **Withdrawn: do not install or copy this.** It can label an incident with a warning level that the incident does not have. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+
 ```yaml
 variables:
   warning_url: "{{ incident.get('warning_url') }}"
@@ -94,7 +96,7 @@ action:
         actions: "{{ warning_action }}"
 ```
 
-> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000. The headline and distance in this message are those of the nearest incident, which can be a different incident from the one that raised the warning.
+> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 automation:
@@ -179,7 +181,9 @@ automation:
 
 ## Distance-Based Escalation
 
-Increase urgency as an incident gets closer.
+This earlier example is kept for recognition:
+
+> **Withdrawn: do not install or copy this.** It reads the nearest incident, which can be a different and less serious incident than a warning that applies to you, and its urgency need not come from an official warning. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 automation:
@@ -484,7 +488,9 @@ automation:
 
 ## Bushfire-Specific Alerts
 
-Alert specifically for bushfire incidents.
+This earlier example is kept for recognition:
+
+> **Withdrawn: do not install or copy this.** It reads the nearest incident, which can be a different and less serious incident than a warning that applies to you, and its urgency need not come from an official warning. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 automation:
@@ -657,9 +663,9 @@ Test templates in **Developer Tools** -> **Template** before using them.
 
 ## Blueprint Template
 
-Use this as a starting point for custom automations:
+This earlier example is kept for recognition:
 
-> **Note:** The headline and distance in this message are those of the nearest incident, which can be a different incident from the one that raised the warning.
+> **Withdrawn: do not install or copy this.** It reads the nearest incident, which can be a different and less serious incident than a warning that applies to you, and its urgency need not come from an official warning. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 automation:
@@ -908,9 +914,9 @@ automation:
 
 ### Comparing Proximity vs Containment
 
-Different alerts for nearby incidents vs being inside the zone:
+This earlier example is kept for recognition:
 
-> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+> **Withdrawn: do not install or copy this.** It reads the nearest incident, which can be a different and less serious incident than a warning that applies to you, and its urgency need not come from an official warning. It calls any incident area a warning zone, including areas with no official warning. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 automation:
@@ -957,9 +963,9 @@ automation:
 
 ### Family Member Inside Emergency Zone
 
-Monitor when a tracked family member enters an emergency zone:
+This earlier example is kept for recognition:
 
-> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+> **Withdrawn: do not install or copy this.** It can name a less serious incident than the one that applies, because the list is not ordered by warning level. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 automation:
@@ -1169,7 +1175,9 @@ automation:
 
 ### Type-Specific Incident Alerts
 
-Trigger automations only for specific incident types:
+This earlier example is kept for recognition:
+
+> **Withdrawn: do not install or copy this.** It calls every new incident of a type a warning, including incidents with no official warning. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 automation:

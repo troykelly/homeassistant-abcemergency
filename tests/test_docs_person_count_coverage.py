@@ -20,7 +20,7 @@ from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.template import Template
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
 
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
@@ -34,7 +34,7 @@ from custom_components.abcemergency.exceptions import ABCEmergencyConnectionErro
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from homeassistant.core import Event, HomeAssistant, State
+    from homeassistant.core import Event, HomeAssistant, ServiceCall, State
 
 PERSON = "person.synthetic"
 SYDNEY = (-33.8688, 151.2093)
@@ -633,7 +633,7 @@ def test_warning_triggered_examples_that_name_the_nearest_incident_say_so() -> N
     for path in _markdown():
         lines = path.read_text(encoding="utf-8").splitlines()
         for start, body in _blocks(lines):
-            if level.search(body) and "nearest_incident" in body:
+            if level.search(body) and NEAREST_TEXT.search(body):
                 above = _above(lines, start)
                 if not (above.startswith(WITHDRAWN) or "nearest incident" in above):
                     missing.append(f"{path.relative_to(ROOT)}:{start + 1}")
@@ -666,36 +666,6 @@ def test_every_notice_links_the_known_gaps_and_keeps_emergency_guidance() -> Non
                 assert "call 000" in line, path.name
 
 
-async def test_first_automation_can_name_a_different_incident(load: Any) -> None:
-    """An Emergency Warning covers the person; a minor incident is nearer."""
-    person = await load(SYDNEY)
-    lat, lon = SYDNEY
-    warning = _covering_warning(SYDNEY)
-    warning["geometry"]["coordinates"] = [
-        [
-            [lon + x, lat + y]
-            for x, y in [(-0.05, -0.01), (0.05, -0.01), (0.05, 0.2), (-0.05, 0.2), (-0.05, -0.01)]
-        ]
-    ]
-    minor = _warning((lat + 0.002, lon))
-    minor.update(
-        id="SYN-2",
-        headline="Synthetic Minor Fire",
-        alertLevelInfoPrepared={"text": "", "level": "minor", "style": "minor"},
-    )
-    person.feed.warnings = [warning, minor]
-    await person.refresh()
-    assert person.entity("emergency_warning", "binary_sensor").state == "on"
-    block = _example("README.md", "### 3. Warning entities", "EMERGENCY WARNING")
-    message = yaml.safe_load(block)["automation"][0]["action"][0]["data"]["message"]
-    nearest = person.entity("nearest_incident").entity_id
-    message = message.replace("sensor.abc_emergency_home_nearest_incident", nearest)
-
-    rendered = Template(message, person.hass).async_render()
-
-    assert "Synthetic Minor Fire" in rendered
-
-
 def test_notifications_guide_says_which_incident_its_messages_describe() -> None:
     before = _page("docs/notifications.md").split("## Overview", 1)[0]
 
@@ -710,7 +680,8 @@ NEAREST_TEXT = re.compile(
 )
 SENDS = re.compile(r"notify\.|tts\.|message:|title:|value1|binary_sensor\.abc_emergency_")
 IMPERATIVE = re.compile(
-    r"^(Add|Create|Use|Activate|Monitor|Copy|Adjust|Announce|Handle|Notify|Get|Check|Send|In Home)\b"
+    r"^(Add|Create|Use|Activate|Monitor|Copy|Adjust|Announce|Handle|Notify|Get|Check|Send|In Home"
+    r"|First|Then|Trigger|Alert|Increase|Different)\b"
 )
 
 
@@ -763,45 +734,6 @@ def test_withdrawn_walkthrough_is_not_offered_as_production_ready() -> None:
     assert "production use" not in _page("docs/dashboard-walkthrough.md")
 
 
-@pytest.mark.parametrize(
-    ("heading", "title"),
-    [
-        ("### Tiered Notifications by Warning Level", "EMERGENCY WARNING"),
-        ("### Family Member Safety Alert", "Emergency Near Dad"),
-    ],
-)
-async def test_readme_alerts_can_name_a_different_incident(
-    load: Any, heading: str, title: str
-) -> None:
-    person = await load(SYDNEY)
-    lat, lon = SYDNEY
-    warning = _covering_warning(SYDNEY)
-    ring = [(-0.05, -0.01), (0.05, -0.01), (0.05, 0.2), (-0.05, 0.2), (-0.05, -0.01)]
-    warning["geometry"]["coordinates"] = [[[lon + x, lat + y] for x, y in ring]]
-    minor = _warning((lat + 0.002, lon))
-    minor.update(
-        id="SYN-2",
-        headline="Synthetic Minor Fire",
-        eventLabelPrepared={"icon": "fire", "labelText": "Grass Fire"},
-        alertLevelInfoPrepared={"text": "", "level": "minor", "style": "minor"},
-    )
-    person.feed.warnings = [warning, minor]
-    await person.refresh()
-    assert person.entity("emergency_warning", "binary_sensor").state == "on"
-    automations = yaml.safe_load(_example("README.md", heading, title))["automation"]
-    data = next(
-        a["action"][0]["data"] for a in automations if a["action"][0]["data"]["title"] == title
-    )
-    nearest = person.entity("nearest_incident").entity_id
-    message = re.sub(r"sensor\.abc_emergency_\w+_nearest_incident", nearest, str(data["message"]))
-
-    rendered = Template(message, person.hass).async_render()
-
-    assert nearest in message
-    assert "Synthetic Bushfire" not in rendered
-    assert str(round(float(person.entity("nearest_incident").state), 1))[:3] in rendered
-
-
 async def test_relief_alert_says_left_when_the_warning_is_withdrawn(load: Any) -> None:
     person = await load(SYDNEY)
     person.feed.warnings = [_covering_warning(SYDNEY)]
@@ -820,3 +752,220 @@ async def test_relief_alert_says_left_when_the_warning_is_withdrawn(load: Any) -
     trigger = {"event": {"data": exits[0].data}}
     rendered = Template(message, person.hass).async_render({"trigger": trigger})
     assert "You have left: Synthetic Bushfire" in rendered
+
+
+# What a message claims, whatever trigger fires it.
+NEAREST_SENDS = re.compile(r"notify|tts|message|payload")
+URGENT = re.compile(
+    r"IMMEDIATE|immediately|evacuat|(?-i:DANGER)|warning zone|Watch and Act Zone"
+    r"|New \w+ Warning|Take action",
+    re.IGNORECASE,
+)
+OFFICIAL = re.compile(
+    r"emergency_warning|watch_and_act|official_warning_tier|notification_incident"
+    r"|trigger\.event\.data\.(new_)?alert_(level|text)|highest_alert_level"
+)
+BUTTONS = re.compile(r"CALL_000|MARK_SAFE|ACTIVATE_EMERGENCY|category: emergency_alert")
+NOT_OFFICIAL = "not from an official warning"
+
+
+def _claims(body: str) -> list[str]:
+    """Why an example must not be offered as it stands."""
+    found = []
+    selected = "notification_incident" in body and not NEAREST_TEXT.search(body)
+    if "nearest_incident" in body and NEAREST_SENDS.search(body) and not selected:
+        found.append("nearest")
+    if BUTTONS.search(body):
+        found.append("buttons")
+    if re.search(r"""title: ['"]Emergency Warning['"]""", body) and not re.search(
+        r"emergency_warning|== 'Emergency Warning'", body
+    ):
+        found.append("fixed tier")
+    if re.search(r"""title: ['"](WATCH AND ACT|EMERGENCY WARNING)['"]""", body) and not re.search(
+        r"platform:|trigger", body
+    ):
+        found.append("fixed tier")
+    # incidents[0] is in source order, so it need not be the most serious.
+    if "incidents[0]" in body and re.search(r"inside_polygon|inside_emergency_zone", body):
+        found.append("first incident")
+    if re.search(r"New \w+ Warning", body):
+        found.append("calls an incident a warning")
+    if re.search(r"INSIDE \w+ WARNING ZONE|inside a \w+ warning zone", body, re.IGNORECASE):
+        found.append("calls an area a warning")
+    return found
+
+
+def test_examples_with_unsupported_claims_are_withdrawn() -> None:
+    offered = []
+    for path in _markdown():
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for start, body in _blocks(lines):
+            if (why := _claims(body)) and not _above(lines, start).startswith(WITHDRAWN):
+                offered.append(f"{path.relative_to(ROOT)}:{start + 1} {why}")
+
+    assert offered == []
+
+
+def test_urgent_wording_without_an_official_tier_is_marked() -> None:
+    unmarked = []
+    for path in _markdown():
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for start, body in _blocks(lines):
+            above = _above(lines, start)
+            if (
+                READS.search(body)
+                and URGENT.search(body)
+                and NEAREST_SENDS.search(body)
+                and not OFFICIAL.search(body)
+                and not (above.startswith(WITHDRAWN) or NOT_OFFICIAL in above)
+            ):
+                unmarked.append(f"{path.relative_to(ROOT)}:{start + 1}")
+
+    assert unmarked == []
+
+
+def test_offered_blueprints_make_no_unsupported_claim() -> None:
+    bad = []
+    for path in _markdown():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if "blueprint_import.svg" not in line or "abc_emergency_" not in line:
+                continue
+            name = re.findall(r"abc_emergency_\w+\.yaml", line)[-1]
+            body = (ROOT / "blueprints/automation" / name).read_text(encoding="utf-8")
+            selected = "notification_incident" in body
+            if "incidents[0]" in body and "inside_polygon" in body:
+                bad.append(f"{path.name} {name} first incident")
+            elif "nearest_incident" in body and not selected:
+                bad.append(f"{path.name} {name} nearest")
+            elif URGENT.search(body) and not OFFICIAL.search(body) and NOT_OFFICIAL not in line:
+                bad.append(f"{path.name} {name} urgent")
+
+    assert bad == []
+
+
+def test_readme_offers_no_hand_written_alert_and_promises_nothing() -> None:
+    text = _page("README.md")
+
+    assert "You'll now receive" not in text
+    assert "nearest_incident', 'headline'" not in text
+    quick_start = text.split("### 3. Warning alerts", 1)[1].split("\n## ", 1)[0]
+    assert "```" not in quick_start
+    assert "#tiered-notifications-by-warning-level" in quick_start
+    assert "supplement" in quick_start
+
+
+def _minor_beside_emergency(point: tuple[float, float]) -> list[dict[str, Any]]:
+    """An Emergency Warning covering the point and a nearer-centred minor fire."""
+    lat, lon = point
+    warning = _covering_warning(point)
+    ring = [(-0.05, -0.01), (0.05, -0.01), (0.05, 0.2), (-0.05, 0.2), (-0.05, -0.01)]
+    warning["geometry"]["coordinates"] = [[[lon + x, lat + y] for x, y in ring]]
+    minor = _warning((lat + 0.002, lon))
+    minor.update(
+        id="SYN-2",
+        headline="Synthetic Minor Fire",
+        alertLevelInfoPrepared={"text": "", "level": "minor", "style": "minor"},
+    )
+    return [warning, minor]
+
+
+def _bind(value: Any, names: dict[str, str]) -> Any:
+    text = yaml.safe_dump(value)
+    for placeholder, real in names.items():
+        text = text.replace(placeholder, real)
+    return yaml.safe_load(text)
+
+
+async def _automate(person: _Person, automations: list[dict[str, Any]]) -> list[ServiceCall]:
+    calls = async_mock_service(person.hass, "notify", "mobile_app_your_phone")
+    assert await async_setup_component(person.hass, "automation", {"automation": automations})
+    await person.hass.async_block_till_done()
+    return calls
+
+
+async def test_offered_tiered_example_names_the_selected_warning(load: Any) -> None:
+    person = await load(SYDNEY)
+    block = _example("docs/automations.md", "## Tiered Notifications", "notification_incident")
+    names = {
+        f"{domain}.abc_emergency_home_{key}": person.entity(key, domain).entity_id
+        for domain, key in (
+            ("sensor", "nearest_incident"),
+            ("binary_sensor", "emergency_warning"),
+            ("binary_sensor", "watch_and_act"),
+            ("binary_sensor", "advice"),
+        )
+    }
+    calls = await _automate(person, _bind(yaml.safe_load(block)["automation"], names))
+
+    person.feed.warnings = _minor_beside_emergency(SYDNEY)
+    await person.refresh()
+    await person.hass.async_block_till_done()
+
+    assert [call.data["title"] for call in calls] == ["EMERGENCY WARNING"]
+    assert "Synthetic Bushfire" in calls[0].data["message"]
+    assert "Minor" not in calls[0].data["message"]
+
+
+async def test_distance_example_orders_evacuation_for_an_untiered_minor_fire(load: Any) -> None:
+    person = await load(SYDNEY)
+    block = _example("docs/automations.md", "## Distance-Based Escalation", "IMMEDIATE DANGER")
+    names = {
+        "sensor.abc_emergency_home_nearest_incident": person.entity("nearest_incident").entity_id
+    }
+    calls = await _automate(person, _bind(yaml.safe_load(block)["automation"], names))
+    minor = _minor_beside_emergency((SYDNEY[0] + 0.034, SYDNEY[1]))[1]
+
+    person.feed.warnings = [minor]
+    await person.refresh()
+    await person.hass.async_block_till_done()
+
+    assert "IMMEDIATE DANGER" in [call.data["title"] for call in calls]
+
+
+def test_notices_do_not_misdescribe_the_selected_warning() -> None:
+    for path in _markdown():
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for start, body in _blocks(lines):
+            if "notification_incident" in body and not NEAREST_TEXT.search(body):
+                assert "those of the nearest incident" not in _above(lines, start), path.name
+
+
+def test_emergency_call_guidance_stays_without_dead_buttons() -> None:
+    text = _page("docs/notifications.md")
+
+    assert "call 000" in text
+    assert "a button does not call anyone" in text
+
+
+async def test_family_message_can_name_a_minor_fire_inside_an_emergency(load: Any) -> None:
+    person = await load(SYDNEY)
+    minor = _covering_warning(SYDNEY)
+    minor.update(
+        id="SYN-0",
+        headline="Synthetic Minor Fire",
+        alertLevelInfoPrepared={"text": "", "level": "minor", "style": "minor"},
+    )
+    person.feed.warnings = [minor, _covering_warning(SYDNEY)]
+    await person.refresh()
+    entity = person.entity("inside_polygon", "binary_sensor")
+    assert entity.attributes["highest_alert_level"] == "extreme"
+    block = _example("docs/automations.md", "### Family Member Inside Emergency Zone", "Dad is")
+    message = yaml.safe_load(block)["automation"][0]["action"][0]["data"]["message"]
+    message = message.replace("binary_sensor.abc_emergency_dad_inside_polygon", entity.entity_id)
+
+    rendered = Template(message, person.hass).async_render()
+
+    assert "Synthetic Minor Fire" in rendered
+    assert "Synthetic Bushfire" not in rendered
+
+
+def test_no_withdrawn_example_opens_with_a_direction() -> None:
+    directed = []
+    for path in _markdown():
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for start, _ in _blocks(lines):
+            above = [text.strip() for text in lines[:start] if text.strip()]
+            if above and above[-1].startswith(WITHDRAWN) and IMPERATIVE.match(above[-2]):
+                directed.append(f"{path.relative_to(ROOT)}:{start + 1} {above[-2]}")
+
+    assert directed == []

@@ -219,7 +219,7 @@ needle: true
 
 ### Basic Alert Flow
 
-> **Note:** The headline and distance in this message are those of the nearest incident, which can be a different incident from the one that raised the warning.
+> **Withdrawn: do not install or copy this.** It reads the nearest incident, which can be a different and less serious incident than a warning that applies to you, and its urgency need not come from an official warning. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```json
 [
@@ -290,6 +290,8 @@ needle: true
 
 ### Distance-Based Escalation Flow
 
+> **Withdrawn: do not install or copy this.** It reads the nearest incident, which can be a different and less serious incident than a warning that applies to you, and its urgency need not come from an official warning. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+
 ```json
 [
     {
@@ -324,9 +326,9 @@ needle: true
 
 ### Emergency Monitor App
 
-Create `apps/emergency_monitor.py`:
+The app file was `apps/emergency_monitor.py`:
 
-> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000. The headline and distance in this message are those of the nearest incident, which can be a different incident from the one that raised the warning.
+> **Withdrawn: do not install or copy this.** It reads the nearest incident, which can be a different and less serious incident than a warning that applies to you, and its urgency need not come from an official warning. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```python
 import appdaemon.plugins.hass.hassapi as hass
@@ -717,7 +719,9 @@ logbook:
 
 ### Automation Safety
 
-Add confirmation for destructive actions:
+This earlier example is kept for recognition:
+
+> **Withdrawn: do not install or copy this.** Its buttons do not call anyone and are not handled as their labels suggest. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 automation:

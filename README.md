@@ -173,36 +173,16 @@ Click the button above to add the integration, or manually:
 3. Search for **ABC Emergency**
 4. Follow the setup wizard
 
-### 3. Warning entities
+### 3. Warning alerts
 
 `binary_sensor.abc_emergency_<name>_emergency_warning`, `_watch_and_act` and `_advice`
-turn on when a warning of that level is found. Act on a warning that is shown. An
-`off` sensor does not confirm safety.
+turn on when a warning of that level is found. An `off` sensor does not confirm safety.
 
-The first automation that was here is withdrawn:
-
-> **Withdrawn: do not install or copy this.** Its message names the nearest incident, which can be a different and less serious incident than the one that raised the alert. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](docs/entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
-
-```yaml
-automation:
-  - alias: "Emergency Warning Alert"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        to: "on"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "EMERGENCY WARNING"
-          message: >
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away
-          data:
-            priority: high
-            channel: emergency
-```
-
-**That's it!** You'll now receive critical alerts when emergencies threaten your home.
+For a notification, the [tiered notifications example](docs/automations.md#tiered-notifications-by-warning-level)
+and the Tiered Notifications blueprint describe the warning that the integration selected,
+with its own level and headline. Use them only as a supplement. A notification can be
+missing or late, so keep checking your state or territory emergency service and its official
+warnings. In a life-threatening emergency, call 000.
 
 ---
 
@@ -232,82 +212,11 @@ automation:
 
 ### Tiered Notifications by Warning Level
 
-> **Withdrawn: do not install or copy this.** Its message names the nearest incident, which can be a different and less serious incident than the one that raised the alert. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](docs/entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
-
-```yaml
-automation:
-  # Advice level - informational notification
-  - alias: "ABC Emergency - Advice Notification"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_advice
-        to: "on"
-    condition:
-      - condition: state
-        entity_id: binary_sensor.abc_emergency_home_watch_and_act
-        state: "off"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "Emergency Advice"
-          message: >
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            ({{ states('sensor.abc_emergency_home_nearest_incident') }}km away)
-
-  # Watch and Act - more urgent
-  - alias: "ABC Emergency - Watch and Act"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_watch_and_act
-        to: "on"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "WATCH AND ACT"
-          message: >
-            Take action now! {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away
-          data:
-            priority: high
-
-  # Emergency Warning - critical
-  - alias: "ABC Emergency - Emergency Warning"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        to: "on"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "EMERGENCY WARNING"
-          message: >
-            Act immediately! {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away
-          data:
-            priority: critical
-            channel: alarm
-```
+See the [tiered notifications example](docs/automations.md#tiered-notifications-by-warning-level), which describes the selected warning. Use it only as a supplement to official warnings.
 
 ### Family Member Safety Alert
 
-> **Withdrawn: do not install or copy this.** Its message names the nearest incident, which can be a different and less serious incident than the one that raised the alert. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](docs/entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
-
-```yaml
-automation:
-  - alias: "Family Member Near Emergency"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_dad_active_alert
-        to: "on"
-    action:
-      - service: notify.family_group
-        data:
-          title: "Emergency Near Dad"
-          message: >
-            There's an active emergency near Dad's location.
-            Distance: {{ states('sensor.abc_emergency_dad_nearest_incident') }}km
-            Type: {{ state_attr('sensor.abc_emergency_dad_nearest_incident', 'event_type') }}
-```
+The example that was here named the nearest incident, so it has been removed. Follow official warnings for each family member's location.
 
 ### New Incident Event Alert
 

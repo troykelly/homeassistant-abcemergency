@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from .coordinator import ABCEmergencyCoordinator
+    from .models import EmergencyIncident
 
 # Public Core hook: Core redacts these placeholders in its copy of each repair
 # that it adds to the file. The stored repair does not change. Core 2026.12.2 and
@@ -52,6 +53,7 @@ _NEGATIVE_UNPROVEN_KEYS = (
     "containing_count",
     "inside_polygon",
     "incidents_by_type",
+    "source_freshness",
 )
 
 # Settings domains where Home Assistant itself stores a "should_expose" flag.
@@ -65,6 +67,16 @@ def _known_types(counts: dict[str, int]) -> dict[str, int]:
         key = label if label in _EVENT_TYPES else "unrecognised"
         known[key] = known.get(key, 0) + count
     return known
+
+
+def _freshness_counts(incidents: list[EmergencyIncident]) -> dict[str, int]:
+    """Count seen warnings by source age label: no time, ID or text leaves here."""
+    counts: dict[str, int] = {}
+    for incident in incidents:
+        label = incident.warning_freshness
+        key = label if label in ("current", "stale") else "unknown"
+        counts[key] = counts.get(key, 0) + 1
+    return counts
 
 
 def _is_customised(row: er.RegistryEntry) -> bool:
@@ -188,6 +200,7 @@ async def async_get_config_entry_diagnostics(
         "containing_count": None,
         "inside_polygon": None,
         "incidents_by_type": None,
+        "source_freshness": None,
         "marker_registry": _marker_registry_report(hass, entry, coordinator),
     }
 
@@ -226,6 +239,7 @@ async def async_get_config_entry_diagnostics(
         diagnostics["containing_count"] = len(data.containing_incidents)
         diagnostics["inside_polygon"] = data.inside_polygon
         diagnostics["incidents_by_type"] = _known_types(data.incidents_by_type)
+        diagnostics["source_freshness"] = _freshness_counts(data.incidents)
         # A zero or "not inside" proves nothing
         for key in _NEGATIVE_UNPROVEN_KEYS:
             diagnostics[key] = diagnostics[key] or None

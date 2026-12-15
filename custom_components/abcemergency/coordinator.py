@@ -979,7 +979,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         current_by_id = {incident.id: incident for incident in incidents}
         current_containing_by_id = {incident.id: incident for incident in containing}
         for previous_incident in previous.containing_incidents:
-            current_incident = observed_by_id.get(previous_incident.id)
+            # Only a current polygon match proves containment. A same-ID record
+            # that is merely nearby (for example a Point-only update) is shown as
+            # nearby; it never replaces the prior containing record, its tier or
+            # its geometry, and it never proves a transition (issue #299).
+            current_incident = observed_containing_by_id.get(previous_incident.id)
             if current_incident is None:
                 continue
             previous_priority = ALERT_LEVEL_PRIORITY.get(previous_incident.alert_level, 0)

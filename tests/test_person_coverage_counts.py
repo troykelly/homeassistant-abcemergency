@@ -11,7 +11,9 @@ from unittest.mock import patch
 
 import pytest
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency.const import (
@@ -300,3 +302,51 @@ def test_zone_and_state_counts_are_unchanged(instance_type: str) -> None:
 
     assert proven_count(data, 0) == 0
     assert dashboard_state_unknown_attributes(instance_type)["inside_count"] == 0
+
+
+@pytest.mark.parametrize("state", [STATE_UNKNOWN, STATE_UNAVAILABLE])
+async def test_person_with_old_coordinates_is_still_checked_there(load: Any, state: str) -> None:
+    """Position handling is unchanged: only missing coordinates are lost GPS."""
+    person = await load(SYDNEY)
+    person.feed.warnings = [_warning(SYDNEY)]
+
+    await person.move(SYDNEY, state)
+
+    assert person.counts(POSITIVE_KEYS) == dict.fromkeys(POSITIVE_KEYS, "1")
+    assert person.entity("emergency_warning", "binary_sensor").state == "on"
+
+
+async def test_triggers_on_a_count_that_was_unknown(load: Any) -> None:
+    """numeric_state still fires from unknown; a from "0" state trigger does not."""
+    person = await load(ALBURY)
+    hass = person.hass
+    person.feed.failing = {"vic"}
+    await person.refresh()
+    entity_id = person.entity("incidents_total").entity_id
+    assert person.entity("incidents_total").state == STATE_UNKNOWN
+    fired: list[str] = []
+    hass.bus.async_listen("synthetic_fired", callback(lambda e: fired.append(e.data["by"])))
+    assert await async_setup_component(
+        hass,
+        "automation",
+        {
+            "automation": [
+                {
+                    "id": by,
+                    "trigger": [{"entity_id": entity_id, **trigger}],
+                    "action": [{"event": "synthetic_fired", "event_data": {"by": by}}],
+                }
+                for by, trigger in (
+                    ("numeric", {"platform": "numeric_state", "above": 0}),
+                    ("from_zero", {"platform": "state", "from": "0"}),
+                )
+            ]
+        },
+    )
+    await hass.async_block_till_done()
+
+    person.feed.warnings = [_warning(ALBURY)]
+    await person.refresh()
+
+    assert person.entity("incidents_total").state == "1"
+    assert fired == ["numeric"]

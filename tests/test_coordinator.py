@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import threading
 from copy import deepcopy
@@ -8464,3 +8465,105 @@ class TestFeedCompleteFlag:
         )
         data = await coordinator._async_update_data()
         assert data.feed_complete is True
+
+
+def _holed_emergency(rings: list[list[list[float]]]) -> Emergency:
+    """Build one polygon warning with a fixed ID and timestamp."""
+    return {
+        "id": "holed",
+        "headline": "Area",
+        "to": "/emergency/warning/holed",
+        "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate", "style": "moderate"},
+        "emergencyTimestampPrepared": {"updatedTime": "2025-12-06T05:53:02+00:00"},
+        "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+        "cardBody": {"type": "Bushfire", "size": None, "status": "Active", "source": "RFS"},
+        "geometry": {"type": "Polygon", "coordinates": rings},
+    }
+
+
+def _square_ring(west: float, south: float, east: float, north: float) -> list[list[float]]:
+    return [[west, south], [east, south], [east, north], [west, north], [west, south]]
+
+
+def _geometry_coordinator(
+    hass: HomeAssistant, client: MagicMock, entry: MockConfigEntry
+) -> ABCEmergencyCoordinator:
+    return ABCEmergencyCoordinator(
+        hass,
+        client,
+        entry,
+        instance_type=INSTANCE_TYPE_ZONE,
+        latitude=-33.5,
+        longitude=151.0,
+    )
+
+
+async def test_prepared_geometry_cache_adds_no_collector_tracked_copies(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_zone: MockConfigEntry,
+) -> None:
+    """A cached ring snapshot must not add garbage-collector work per point (#294)."""
+    coordinator = _geometry_coordinator(hass, mock_client, mock_config_entry_zone)
+    emergency = _holed_emergency(
+        [_square_ring(150.0, -34.0, 152.0, -33.0), _square_ring(151.5, -33.3, 151.6, -33.2)]
+    )
+
+    result = await coordinator._async_process_location_emergencies(
+        [emergency], -33.5, 151.0, INSTANCE_TYPE_ZONE
+    )
+
+    snapshot, _prepared = coordinator._prepared_geometry_by_id["holed"]
+    assert not gc.is_tracked(snapshot)
+    assert result.incidents[0]._prepared_polygon_source is result.incidents[0].polygons
+
+
+async def test_prepared_geometry_cache_rebuilds_after_in_place_ring_change(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_zone: MockConfigEntry,
+) -> None:
+    """The cache keeps its own snapshot, so mutated source rings are re-prepared."""
+    coordinator = _geometry_coordinator(hass, mock_client, mock_config_entry_zone)
+    hole = _square_ring(151.5, -33.3, 151.6, -33.2)
+    emergency = _holed_emergency([_square_ring(150.0, -34.0, 152.0, -33.0), hole])
+
+    async def contains() -> bool | None:
+        result = await coordinator._async_process_location_emergencies(
+            [emergency], -33.5, 151.0, INSTANCE_TYPE_ZONE
+        )
+        return result.inside_polygon
+
+    assert await contains() is True
+    first = coordinator._prepared_geometry_by_id["holed"][1]
+    assert await contains() is True
+    assert coordinator._prepared_geometry_by_id["holed"][1] is first
+
+    # Move the hole over the monitored point by mutating the same list objects.
+    for point, moved in zip(hole, _square_ring(150.9, -33.6, 151.1, -33.4), strict=True):
+        point[:] = moved
+
+    assert await contains() is False
+    assert coordinator._prepared_geometry_by_id["holed"][1] is not first
+
+
+async def test_prepared_geometry_cache_never_lends_rings_between_records_with_one_id(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    mock_config_entry_zone: MockConfigEntry,
+) -> None:
+    """Each record is checked against its own rings, even when IDs collide."""
+    coordinator = _geometry_coordinator(hass, mock_client, mock_config_entry_zone)
+    beside = _holed_emergency([_square_ring(151.2, -33.6, 151.3, -33.4)])
+    around = _holed_emergency([_square_ring(150.0, -34.0, 152.0, -33.0)])
+
+    async def containing(emergencies: list[Emergency]) -> list[bool]:
+        result = await coordinator._async_process_location_emergencies(
+            emergencies, -33.5, 151.0, INSTANCE_TYPE_ZONE
+        )
+        return [point_in_incident(-33.5, 151.0, incident) for incident in result.incidents]
+
+    # "around" is last, so it is the record the ID-keyed cache keeps. The second
+    # poll must not hand its rings to "beside".
+    for _ in range(2):
+        assert sorted(await containing([beside, around])) == [False, True]

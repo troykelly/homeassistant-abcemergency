@@ -90,22 +90,6 @@ async def test_missing_match_does_not_clear_prior_feature_tier(
     assert (data.feed_incomplete, hass.states.get(WARNING_SENSOR).state) == (True, "on")
 
 
-@pytest.mark.parametrize("bad_last", [False, True])
-async def test_defective_duplicate_cannot_hide_state_positive(
-    hass, feed, mock_config_entry_data_zone, bad_last
-):
-    warning = card()
-    warning["alertLevelInfoPrepared"]["text"] = ""
-    clean = feature("valid")
-    bad = copy.deepcopy(clean)
-    bad["properties"].update(state="vic", alertLevel="Advice", orgName=[])
-    feed.emergencies = [warning]
-    feed.features = [clean, bad] if bad_last else [bad, clean]
-    entry = await setup(hass, mock_config_entry_data_zone)
-    data = (await poll(hass, entry)).data
-    assert (data.inside_emergency_warning, hass.states.get(WARNING_SENSOR).state) == (True, "on")
-
-
 async def test_incomplete_geometry_does_not_promote_old_containment(
     hass, feed, mock_config_entry_data_zone
 ):
@@ -141,85 +125,4 @@ async def test_incomplete_geometry_does_not_promote_old_containment(
     ) == (True, True, False, "unavailable", 0)
 
 
-@pytest.mark.parametrize("reverse", [False, True])
-async def test_clean_duplicate_conflict_keeps_stale_emergency_on_surfaces(
-    hass, feed, mock_config_entry_data_zone, reverse
-):
-    stale = card()
-    stale["alertLevelInfoPrepared"]["text"] = ""
-    stale["emergencyTimestampPrepared"]["updatedTime"] = "2001-01-01T00:00:00+00:00"
-    red = feature("valid")
-    red["properties"].update(orgName="Red Authority", orgWeb="https://red.example.gov.au/")
-    yellow = copy.deepcopy(red)
-    yellow["properties"].update(
-        alertLevel="Advice", orgName="Yellow Authority", orgWeb="https://yellow.example.gov.au/"
-    )
-    entry = await setup(hass, mock_config_entry_data_zone)
-    events = []
-    hass.bus.async_listen("abc_emergency_new_incident", events.append)
-    feed.emergencies = [stale]
-    feed.features = [yellow, red] if reverse else [red, yellow]
-    data = (await poll(hass, entry)).data
-    marker = hass.states.async_all("geo_location")[0]
-    assert len(events) == 1 and data.incidents[0].warning_freshness == "stale"
-    assert (
-        hass.states.get(WARNING_SENSOR).state,
-        marker.attributes["official_warning_tier"],
-        marker.attributes["source_name"],
-        events[0].data["alert_text"],
-    ) == ("on", "Emergency Warning", "Red Authority", "Emergency Warning")
-
-
 # Sensor reads unavailable (not off) while Emergency coverage is unproven (existing contract).
-
-
-@pytest.mark.parametrize("reverse", [False, True])
-async def test_conflicting_duplicate_cards_order_independent(
-    hass, feed, mock_config_entry_data_zone, reverse
-):
-    advice = card(tier="Advice")
-    advice["alertLevelInfoPrepared"]["level"] = "moderate"
-    red = card()
-    feed.emergencies = [advice, red] if reverse else [red, advice]
-    entry = await setup(hass, mock_config_entry_data_zone)
-    data = hass.data["abcemergency"][entry.entry_id].data
-    assert data.feed_incomplete
-    assert data.incidents[0].alert_level == "extreme"
-
-
-@pytest.mark.parametrize("bad_last", [False, True])
-async def test_defective_duplicate_card_cannot_hide_valid(
-    hass, feed, mock_config_entry_data_zone, bad_last
-):
-    bad = card()
-    bad["geometry"] = None
-    feed.emergencies = [card(), bad] if not bad_last else [bad, card()]
-    await setup(hass, mock_config_entry_data_zone)
-    assert hass.states.get(WARNING_SENSOR).state == "on"
-
-
-@pytest.mark.parametrize("reverse", [False, True])
-async def test_cross_state_conflicting_cards_order_independent(
-    hass, feed, mock_config_entry_data_zone, reverse
-):
-    advice = card(tier="Advice")
-    advice["alertLevelInfoPrepared"]["level"] = "moderate"
-    cards = {"nsw": card(), "qld": advice}
-    if reverse:
-        cards = {"nsw": advice, "qld": card()}
-
-    async def per_state(state):
-        return {
-            "stateName": state,
-            "emergencies": [cards[state]],
-            "features": [],
-            "mapBound": [[149, -36], [153, -32]],
-            "incidentsNumber": 1,
-            "stateCount": 1,
-        }
-
-    feed.async_get_emergencies_by_state = per_state
-    entry = await setup(hass, mock_config_entry_data_zone)
-    data = hass.data["abcemergency"][entry.entry_id].data
-    assert data.feed_incomplete
-    assert data.incidents[0].alert_level == "extreme"

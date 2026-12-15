@@ -172,11 +172,6 @@ _TIER_RANK = {"advice": 1, "watch and act": 2, "emergency": 3, "emergency warnin
 _MAX_GEOMETRY_DEPTH = 4
 
 
-def _tier_rank(text: object) -> int:
-    """Rank an explicit warning tier text; unknown text ranks 0."""
-    return _TIER_RANK.get(text.strip().casefold(), 0) if isinstance(text, str) else 0
-
-
 def _geometry_proven(member: object, depth: int = 0) -> bool:
     """Return True when every part of a geometry is structurally valid."""
     kind = member.get("type") if isinstance(member, dict) else None
@@ -196,35 +191,6 @@ def _geometry_proven(member: object, depth: int = 0) -> bool:
     if kind == "MultiPolygon":
         return isinstance(coords, list) and bool(coords) and all(_valid_polygon(c) for c in coords)
     return False
-
-
-def _card_rank(card: Emergency) -> tuple[int, bool, str]:
-    """Order same-id cards without regard to feed order: tier, proven geometry, content."""
-    return (
-        _tier_rank(card["alertLevelInfoPrepared"]["text"]),
-        _geometry_proven(card.get("geometry")),
-        repr(sorted(card.items(), key=lambda item: item[0])),
-    )
-
-
-def _dedupe_cards(cards: list[Emergency]) -> tuple[list[Emergency], bool]:
-    """Collapse same-id cards without silently trusting the first one (#282).
-
-    Identical repeats collapse quietly. A conflicting repeat marks the feed
-    incomplete and the card with the higher explicit tier is kept, so the
-    result never depends on feed order.
-    """
-    chosen: dict[str, Emergency] = {}
-    conflict = False
-    for card in cards:
-        existing = chosen.get(card["id"])
-        if existing is None:
-            chosen[card["id"]] = card
-        elif existing != card:
-            conflict = True
-            if _card_rank(card) > _card_rank(existing):
-                chosen[card["id"]] = card
-    return list(chosen.values()), conflict
 
 
 def _is_number(value: object) -> bool:
@@ -303,8 +269,6 @@ def _sanitize_search_response(
                 emergencies.append(cast(Emergency, item))
             else:
                 incomplete = True
-        emergencies, conflict = _dedupe_cards(emergencies)
-        incomplete = incomplete or conflict
     else:
         incomplete = True
     if not isinstance(raw_features, list):
@@ -743,8 +707,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         category = INCIDENT_TYPE_TO_RADIUS_CATEGORY.get(event_type, "other")
         return self._radii.get(category, self._radii["other"])
 
+    @staticmethod
     def _feature_alert_metadata(
-        self,
         features: list[Feature],
     ) -> dict[str, _FeatureMetadata]:
         """Map feature fields to source incidents by matching feature ID.
@@ -758,42 +722,22 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         optional fields leaves that slot None for the caller to handle
         without error.
         """
-        groups: dict[str, list[_FeatureMetadata]] = {}
+        metadata: dict[str, _FeatureMetadata] = {}
         for feature in features:
             properties = feature.get("properties", {})
             feature_id = feature.get("id") or properties.get("id")
             if feature_id:
-                groups.setdefault(feature_id, []).append(
-                    _FeatureMetadata(
-                        alert_level=properties.get("alertLevel"),
-                        alert_type=properties.get("alertType"),
-                        alert_info=properties.get("alertLevelInfoPrepared"),
-                        area_description=properties.get("areaDesc"),
-                        summary=properties.get("textSummary"),
-                        source_name=properties.get("orgName"),
-                        source_url=properties.get("orgWeb"),
-                        affected_abc_region=properties.get("affectedAbcRegion"),
-                        repaired=bool(properties.get(_REPAIRED_KEY)),
-                    )
+                metadata[feature_id] = _FeatureMetadata(
+                    alert_level=properties.get("alertLevel"),
+                    alert_type=properties.get("alertType"),
+                    alert_info=properties.get("alertLevelInfoPrepared"),
+                    area_description=properties.get("areaDesc"),
+                    summary=properties.get("textSummary"),
+                    source_name=properties.get("orgName"),
+                    source_url=properties.get("orgWeb"),
+                    affected_abc_region=properties.get("affectedAbcRegion"),
+                    repaired=bool(properties.get(_REPAIRED_KEY)),
                 )
-        metadata: dict[str, _FeatureMetadata] = {}
-        for feature_id, candidates in groups.items():
-            if len(candidates) == 1:
-                metadata[feature_id] = candidates[0]
-                continue
-
-            def rank(item: _FeatureMetadata) -> tuple[int, int, str]:
-                text = item.alert_level or (item.alert_info["text"] if item.alert_info else "")
-                return (_tier_rank(text), 0 if item.repaired else 1, repr(item))
-
-            chosen = max(candidates, key=rank)
-            # Same-id features that disagree are never silently resolved by feed
-            # order: the highest explicit tier wins as one whole record, and the
-            # snapshot is marked incomplete (issue #282).
-            if any(item != chosen for item in candidates):
-                self._last_feed_incomplete = True
-                chosen = chosen._replace(repaired=True)
-            metadata[feature_id] = chosen
         return metadata
 
     def _filter_emergencies_by_state(
@@ -819,19 +763,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         # Build mapping from feature ID to state
         feature_state_map: dict[str, str] = {}
-        conflicting: set[str] = set()
         for feature in features:
             feature_id = feature.get("id", "")
             properties = feature.get("properties", {})
             state = properties.get("state", "")
             if feature_id and state:
-                known = feature_state_map.get(feature_id)
-                if known is not None and known != state.lower():
-                    conflicting.add(feature_id)
                 feature_state_map[feature_id] = state.lower()
-        for feature_id in conflicting:
-            # Duplicate features that disagree on the state prove nothing.
-            feature_state_map[feature_id] = ""
 
         # If no feature-to-state mapping is available, return all emergencies
         # This handles edge cases where the API response doesn't include features
@@ -1501,6 +1438,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_feed_incomplete = False
         filtered_all: list[Emergency] = []
         features_all: list[Feature] = []
+        seen_ids: set[str] = set()
         failures: list[tuple[str, Exception]] = []
 
         async def fetch(
@@ -1542,10 +1480,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 self._last_feed_incomplete = True
             features_all.extend(features)
             for emergency in self._filter_emergencies_by_state(emergencies, features, state):
+                emergency_id = emergency.get("id", "")
+                if emergency_id and emergency_id in seen_ids:
+                    continue
+                seen_ids.add(emergency_id)
                 filtered_all.append(emergency)
-        filtered_all, card_conflict = _dedupe_cards(filtered_all)
-        if card_conflict:
-            self._last_feed_incomplete = True
 
         # Partial failure keeps successful incidents (issue #122), but the snapshot is
         # incomplete: an empty result must not read as No alert (issue #149).

@@ -36,28 +36,6 @@ async def test_bad_entire_response_cannot_hide_other_state(
     assert hass.states.get(WARNING_SENSOR).state == "on"
 
 
-async def test_bad_duplicate_cannot_hide_valid_card(hass, feed, mock_config_entry_data_zone):
-    bad = card()
-    bad["eventLabelPrepared"]["icon"] = None
-    feed.emergencies = [bad, card()]
-    await setup(hass, mock_config_entry_data_zone)
-    assert markers(hass) == ["valid"]
-    assert hass.states.get(WARNING_SENSOR).state == "on"
-
-
-async def test_bad_feature_duplicate_cannot_hide_valid_card(
-    hass, feed, mock_config_entry_data_zone
-):
-    valid = card()
-    valid["alertLevelInfoPrepared"]["text"] = ""
-    bad = feature("valid")
-    bad["properties"]["alertLevel"] = []
-    feed.emergencies = [valid]
-    feed.features = [feature("valid"), bad]
-    await setup(hass, mock_config_entry_data_zone)
-    assert hass.states.get(WARNING_SENSOR).state == "on"
-
-
 async def test_unknown_state_cannot_clear_warning(hass, feed, mock_config_entry_data_zone):
     feed.emergencies = [card()]
     feed.features = [feature("valid")]

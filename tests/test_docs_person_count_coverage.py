@@ -686,7 +686,7 @@ async def test_first_automation_can_name_a_different_incident(load: Any) -> None
     person.feed.warnings = [warning, minor]
     await person.refresh()
     assert person.entity("emergency_warning", "binary_sensor").state == "on"
-    block = _example("README.md", "### 3. Create Your First Automation", "EMERGENCY WARNING")
+    block = _example("README.md", "### 3. Warning entities", "EMERGENCY WARNING")
     message = yaml.safe_load(block)["automation"][0]["action"][0]["data"]["message"]
     nearest = person.entity("nearest_incident").entity_id
     message = message.replace("sensor.abc_emergency_home_nearest_incident", nearest)
@@ -700,3 +700,123 @@ def test_notifications_guide_says_which_incident_its_messages_describe() -> None
     before = _page("docs/notifications.md").split("## Overview", 1)[0]
 
     assert "describe the nearest incident" in before
+
+
+# Text that names whichever incident is nearest. `notification_incident` is the
+# incident the integration selected for the warning, so it is not matched.
+NEAREST_TEXT = re.compile(
+    r"states\(\s*'sensor\.abc_emergency_\w*nearest_incident'"
+    r"|state_attr\(\s*'sensor\.abc_emergency_\w*nearest_incident',\s*'(?!notification_incident)"
+)
+SENDS = re.compile(r"notify\.|tts\.|message:|title:|value1|binary_sensor\.abc_emergency_")
+IMPERATIVE = re.compile(
+    r"^(Add|Create|Use|Activate|Monitor|Copy|Adjust|Announce|Handle|Notify|Get|Check|Send|In Home)\b"
+)
+
+
+def _unsafe(body: str) -> bool:
+    """Whether an example can name another incident, or announce an exit or all-clear."""
+    nearest = NEAREST_TEXT.search(body) and SENDS.search(body) and "numeric_state" not in body
+    return bool(nearest) or "You have left" in body or "for all-clear." in body
+
+
+def test_unsafe_messages_are_withdrawn_without_setup_directions() -> None:
+    missing: list[str] = []
+    directions: list[str] = []
+    for path in _markdown():
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for start, body in _blocks(lines):
+            if not _unsafe(body):
+                continue
+            where = f"{path.relative_to(ROOT)}:{start + 1}"
+            above = [text.strip() for text in lines[:start] if text.strip()]
+            if not above[-1].startswith(WITHDRAWN):
+                missing.append(where)
+            elif IMPERATIVE.match(above[-2]):
+                directions.append(f"{where} {above[-2]}")
+
+    assert missing == []
+    assert directions == []
+
+
+@pytest.mark.parametrize("document", ["docs/automations.md", "docs/containment-safety.md"])
+def test_exit_blueprint_is_not_offered_for_import(document: str) -> None:
+    row = next(line for line in _page(document).splitlines() if "**Exited Zone Alert**" in line)
+
+    assert "blueprint_import" not in row
+    assert "Withdrawn" in row
+
+
+@pytest.mark.parametrize("document", ["README.md", "docs/dashboard-maps.md", "docs/entities.md"])
+def test_companion_card_gap_is_stated(document: str) -> None:
+    assert "An empty companion card is not an all-clear" in _page(document)
+
+
+def test_counts_are_described_as_reported() -> None:
+    for document in ("README.md", "docs/entities.md", "docs/getting-started.md"):
+        text = _page(document)
+        for claim in ("Total active incidents", "count of all active", "Active bushfire"):
+            assert claim not in text, f"{document}: {claim}"
+
+
+def test_withdrawn_walkthrough_is_not_offered_as_production_ready() -> None:
+    assert "production use" not in _page("docs/dashboard-walkthrough.md")
+
+
+@pytest.mark.parametrize(
+    ("heading", "title"),
+    [
+        ("### Tiered Notifications by Warning Level", "EMERGENCY WARNING"),
+        ("### Family Member Safety Alert", "Emergency Near Dad"),
+    ],
+)
+async def test_readme_alerts_can_name_a_different_incident(
+    load: Any, heading: str, title: str
+) -> None:
+    person = await load(SYDNEY)
+    lat, lon = SYDNEY
+    warning = _covering_warning(SYDNEY)
+    ring = [(-0.05, -0.01), (0.05, -0.01), (0.05, 0.2), (-0.05, 0.2), (-0.05, -0.01)]
+    warning["geometry"]["coordinates"] = [[[lon + x, lat + y] for x, y in ring]]
+    minor = _warning((lat + 0.002, lon))
+    minor.update(
+        id="SYN-2",
+        headline="Synthetic Minor Fire",
+        eventLabelPrepared={"icon": "fire", "labelText": "Grass Fire"},
+        alertLevelInfoPrepared={"text": "", "level": "minor", "style": "minor"},
+    )
+    person.feed.warnings = [warning, minor]
+    await person.refresh()
+    assert person.entity("emergency_warning", "binary_sensor").state == "on"
+    automations = yaml.safe_load(_example("README.md", heading, title))["automation"]
+    data = next(
+        a["action"][0]["data"] for a in automations if a["action"][0]["data"]["title"] == title
+    )
+    nearest = person.entity("nearest_incident").entity_id
+    message = re.sub(r"sensor\.abc_emergency_\w+_nearest_incident", nearest, str(data["message"]))
+
+    rendered = Template(message, person.hass).async_render()
+
+    assert nearest in message
+    assert "Synthetic Bushfire" not in rendered
+    assert str(round(float(person.entity("nearest_incident").state), 1))[:3] in rendered
+
+
+async def test_relief_alert_says_left_when_the_warning_is_withdrawn(load: Any) -> None:
+    person = await load(SYDNEY)
+    person.feed.warnings = [_covering_warning(SYDNEY)]
+    await person.refresh()
+    exits: list[Event] = []
+    person.hass.bus.async_listen(
+        "abc_emergency_exited_polygon", callback(lambda event: exits.append(event))
+    )
+
+    person.feed.warnings = []
+    await person.refresh()
+    await person.hass.async_block_till_done()
+
+    block = _example("docs/containment-safety.md", "### Exited Emergency Zone", "You have left")
+    message = yaml.safe_load(block)["automation"][0]["action"][0]["data"]["message"]
+    trigger = {"event": {"data": exits[0].data}}
+    rendered = Template(message, person.hass).async_render({"trigger": trigger})
+    assert "You have left: Synthetic Bushfire" in rendered

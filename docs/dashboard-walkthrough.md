@@ -188,30 +188,5 @@ show that nothing is nearby when data is missing.
 
 ## Visual validation record
 
-The following checks are required by issue #148's acceptance criteria. This
-session has no browser or running Home Assistant frontend available (no
-`HOMEASSISTANT_URL` reachable, no headless browser in this environment), so
-none of the following could be executed, and none is claimed as done:
-
-- Visual editor setup on a supported frontend (adding the nested
-  Conditional/Tile cards through the UI as described in Part A) — **not
-  run**.
-- Desktop layout rendering — **not run**.
-- Mobile layout rendering — **not run**.
-- Reduced-motion rendering (confirming the Alert card's pulse degrades to a
-  static tint) — **not run**.
-- Two-entry dashboard showing only the chosen entry — **not run** as a live
-  screenshot; verified only by inspection that every conditional and tile
-  card in this view names a single specific `warning_state` entity, so a
-  second configured entry's entities cannot appear in this view.
-- The four top-level states, and the three inside tiers with their distinct
-  text and colour (Emergency Warning red, Watch and Act orange, Advice
-  yellow), rendering distinctly on screen — **not run** as a live
-  screenshot; verified only at the data layer by the
-  `tests/test_dashboard_state.py` unit tests, which assert the sensor's
-  state and `inside_official_warning_tier`/`nearby_official_warning_tier`
-  attributes for each case.
-
-Anyone with access to a running Home Assistant instance should complete the
-unchecked items above before treating this dashboard as fully validated for
-production use.
+The view is withdrawn. Its layout checks were not run, because no browser was available,
+and no check makes it safe to install.

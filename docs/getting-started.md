@@ -148,9 +148,9 @@ Navigate to **Developer Tools** → **States** and search for `abc_emergency`. Y
 **Sensors:**
 - `sensor.abc_emergency_[name]_incidents_total` - Total incidents in monitored area
 - `sensor.abc_emergency_[name]_highest_alert_level` - Current highest warning level
-- `sensor.abc_emergency_[name]_bushfires` - Active bushfire count
-- `sensor.abc_emergency_[name]_floods` - Active flood count
-- `sensor.abc_emergency_[name]_storms` - Active storm count
+- `sensor.abc_emergency_[name]_bushfires` - Reported bushfire count
+- `sensor.abc_emergency_[name]_floods` - Reported flood count
+- `sensor.abc_emergency_[name]_storms` - Reported storm count
 
 **For Zone/Person modes only:**
 - `sensor.abc_emergency_[name]_nearby_incidents` - Incidents within your radii

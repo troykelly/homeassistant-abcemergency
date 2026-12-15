@@ -1,6 +1,6 @@
 # Scripts Guide
 
-Ready-to-use Home Assistant scripts for emergency response with ABC Emergency.
+Home Assistant script examples for ABC Emergency. Several are withdrawn; read the notice beside an example before you use it.
 
 Scripts are reusable sequences of actions that can be triggered by automations, buttons, voice commands, or the UI.
 
@@ -134,9 +134,9 @@ script:
 
 ## Evacuation Checklist Trigger
 
-Activate a checklist and notification sequence when evacuation might be needed.
+This example sent a checklist when an alert became active.
 
-> **Note:** The headline and distance in this message are those of the nearest incident, which can be a different incident from the one that raised the warning.
+> **Withdrawn: do not install or copy this.** Its message names the nearest incident, which can be a different and less serious incident than the one that raised the alert. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 script:
@@ -545,9 +545,9 @@ script:
 
 ## Shelter in Place Mode
 
-For situations where evacuation is not possible or advised.
+This script started shelter-in-place actions.
 
-> **Caution:** Do not rely on this example to show that you are safe. This script does not tell you when it is safe to leave shelter. Do not wait for this integration to show an all-clear; follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
+> **Withdrawn: do not install or copy this.** Its message tells people to wait for an all-clear from ABC Emergency, which this integration cannot give. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 script:

@@ -84,11 +84,11 @@ These sensors are created for State, Zone, and Person modes.
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_incidents_total` |
-| **State** | Integer count of total active incidents |
+| **State** | Integer count of reported incidents |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Total count of all active emergency incidents in the monitored area. For State mode, this is the entire state. For Zone/Person modes, this is all incidents in the state (not filtered by radius).
+**Description:** Count of the incidents that the last check reported for the monitored area; it can be incomplete. For State mode, this is the entire state. For Zone/Person modes, this is all incidents in the state (not filtered by radius).
 
 **Example state:** `42`
 
@@ -100,6 +100,8 @@ These sensors are created for State, Zone, and Person modes.
 | `entity_ids` | list | Array of geo_location entity IDs for map card filtering |
 
 The `entity_ids` attribute contains the entity IDs of all geo_location entities represented by this sensor. Use this for dynamic filtering in the [ABC Emergency Map Card](https://github.com/troykelly/lovelace-abc-emergency-map):
+
+> **Note:** An empty companion card is not an all-clear. The [ABC Emergency Map Card](https://github.com/troykelly/lovelace-abc-emergency-map) is a separate project. It can show no incidents when the data is partial or missing, and this repository has not changed or checked that. Act on any warning that is shown, and follow your state or territory emergency service. In a life-threatening emergency, call 000.
 
 ```yaml
 type: custom:abc-emergency-map-card
@@ -198,7 +200,7 @@ A failed complete feed (or no initial snapshot) makes the Home Assistant entity 
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of active bushfire/grass fire incidents.
+**Description:** Count of reported bushfire/grass fire incidents.
 
 **Example state:** `7`
 
@@ -232,7 +234,7 @@ incidents:
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of active flood incidents.
+**Description:** Count of reported flood incidents.
 
 **Example state:** `3`
 
@@ -256,7 +258,7 @@ Each incident contains: `headline`, `alert_level`, `event_type`, `distance_km`, 
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of active storm/severe weather incidents.
+**Description:** Count of reported storm/severe weather incidents.
 
 **Example state:** `12`
 
@@ -657,6 +659,8 @@ The `containing_entity_ids` attribute contains entity IDs of incidents that cont
 
 `entity_ids` (sensors) and `containing_entity_ids` use the entity ID that Home Assistant assigned to each marker, including a collision suffix or your rename. An incident with no live marker (disabled or deleted) is listed in `incidents` only, so do not match the two lists by position.
 
+> **Note:** An empty companion card is not an all-clear. The [ABC Emergency Map Card](https://github.com/troykelly/lovelace-abc-emergency-map) is a separate project. It can show no incidents when the data is partial or missing, and this repository has not changed or checked that. Act on any warning that is shown, and follow your state or territory emergency service. In a life-threatening emergency, call 000.
+
 ```yaml
 type: custom:abc-emergency-map-card
 geo_location_sources:
@@ -1024,6 +1028,8 @@ trigger:
 ```
 
 ### Using Attributes in Messages
+
+> **Withdrawn: do not install or copy this.** Its message names the nearest incident, which can be a different and less serious incident than the one that raised the alert. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 action:

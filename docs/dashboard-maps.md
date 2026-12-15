@@ -397,6 +397,8 @@ For advanced mapping with **polygon rendering**, use the companion [ABC Emergenc
 
 ### Basic Configuration
 
+> **Note:** An empty companion card is not an all-clear. The [ABC Emergency Map Card](https://github.com/troykelly/lovelace-abc-emergency-map) is a separate project. It can show no incidents when the data is partial or missing, and this repository has not changed or checked that. Act on any warning that is shown, and follow your state or territory emergency service. In a life-threatening emergency, call 000.
+
 ```yaml
 type: custom:abc-emergency-map-card
 geo_location_sources:

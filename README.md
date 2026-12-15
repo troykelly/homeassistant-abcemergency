@@ -129,6 +129,8 @@ For advanced dashboard mapping with **polygon rendering**, use the companion [AB
 
 The native Home Assistant map card shows incidents as points only. The ABC Emergency Map Card renders actual emergency zone boundaries using the GeoJSON data exposed by this integration.
 
+> **Note:** An empty companion card is not an all-clear. The [ABC Emergency Map Card](https://github.com/troykelly/lovelace-abc-emergency-map) is a separate project. It can show no incidents when the data is partial or missing, and this repository has not changed or checked that. Act on any warning that is shown, and follow your state or territory emergency service. In a life-threatening emergency, call 000.
+
 ```yaml
 # Example: Show bushfire polygons on map
 type: custom:abc-emergency-map-card
@@ -171,9 +173,15 @@ Click the button above to add the integration, or manually:
 3. Search for **ABC Emergency**
 4. Follow the setup wizard
 
-### 3. Create Your First Automation
+### 3. Warning entities
 
-> **Note:** The headline and distance in this message are those of the nearest incident, which can be a different incident from the one that raised the warning.
+`binary_sensor.abc_emergency_<name>_emergency_warning`, `_watch_and_act` and `_advice`
+turn on when a warning of that level is found. Act on a warning that is shown. An
+`off` sensor does not confirm safety.
+
+The first automation that was here is withdrawn:
+
+> **Withdrawn: do not install or copy this.** Its message names the nearest incident, which can be a different and less serious incident than the one that raised the alert. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](docs/entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 automation:
@@ -205,7 +213,7 @@ automation:
 | [Getting Started](docs/getting-started.md) | Detailed installation and first-time setup |
 | [Configuration](docs/configuration.md) | All configuration options explained |
 | [Entities Reference](docs/entities.md) | Complete list of sensors and their attributes |
-| [Automations](docs/automations.md) | Ready-to-use automation examples |
+| [Automations](docs/automations.md) | Automation examples and their limits; several are withdrawn |
 | [**Containment Safety Guide**](docs/containment-safety.md) | **Critical:** Alerts when inside emergency zones |
 | [**Activity Timeline**](docs/activity-timeline.md) | Warning entry, level changes and exit in Home Assistant Activity |
 | [Dashboard Walkthrough](docs/dashboard-walkthrough.md) | Warning-state dashboard view; its examples are withdrawn |
@@ -224,7 +232,7 @@ automation:
 
 ### Tiered Notifications by Warning Level
 
-> **Caution:** Do not rely on this example to show that you are safe. A missing notification, or an `off`, `none` or `0` reading, can come from missing data, an old location or conflicting records. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](docs/entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000. The headline and distance in this message are those of the nearest incident, which can be a different incident from the one that raised the warning.
+> **Withdrawn: do not install or copy this.** Its message names the nearest incident, which can be a different and less serious incident than the one that raised the alert. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](docs/entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 automation:
@@ -282,7 +290,7 @@ automation:
 
 ### Family Member Safety Alert
 
-> **Note:** The headline and distance in this message are those of the nearest incident, which can be a different incident from the one that raised the warning.
+> **Withdrawn: do not install or copy this.** Its message names the nearest incident, which can be a different and less serious incident than the one that raised the alert. It is kept only so that existing users can recognise it. Act on any warning that is shown, and follow your state or territory emergency service. See [what these values mean](docs/entities.md#a-zero-count-or-none-does-not-confirm-safety). Known gaps: [#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282) and [#293](https://github.com/troykelly/homeassistant-abcemergency/issues/293). In a life-threatening emergency, call 000.
 
 ```yaml
 automation:
@@ -338,13 +346,13 @@ Each instance creates a device with these entities:
 
 | Entity | Description |
 |--------|-------------|
-| `sensor.abc_emergency_*_incidents_total` | Total active incidents |
+| `sensor.abc_emergency_*_incidents_total` | Incidents reported by the last check |
 | `sensor.abc_emergency_*_nearby_incidents` | Incidents within your configured radii |
 | `sensor.abc_emergency_*_nearest_incident` | Distance (km) to nearest incident |
 | `sensor.abc_emergency_*_highest_alert_level` | Highest warning level active |
-| `sensor.abc_emergency_*_bushfires` | Active bushfire count |
-| `sensor.abc_emergency_*_floods` | Active flood count |
-| `sensor.abc_emergency_*_storms` | Active storm count |
+| `sensor.abc_emergency_*_bushfires` | Reported bushfires |
+| `sensor.abc_emergency_*_floods` | Reported floods |
+| `sensor.abc_emergency_*_storms` | Reported storms |
 
 ### Binary Sensors
 

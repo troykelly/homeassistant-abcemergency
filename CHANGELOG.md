@@ -30,7 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
-- **The entity guide shows when a person's zero count is not a clear result** - Count sensors are unchanged and can still read `0` outside the supported states or with a missing state feed. The guide says to use `warning_state` `none` as the clear result instead; see [A person's zero count is not always a clear result](docs/entities.md#a-persons-zero-count-is-not-always-a-clear-result) (#287)
+- **The entity guide no longer presents `none` or a zero count as proof of safety** - These values report what the last check found, and can look clear with missing data, an old location or conflicting records. Sensors are unchanged; see [A zero count or `none` does not confirm safety](docs/entities.md#a-zero-count-or-none-does-not-confirm-safety) (#287)
 
 - **Restore repair asks Home Assistant to redact its area names** - The diagnostics file of one entry can hold the "setup needs restoring" repair of another entry. The integration now asks Home Assistant to redact the area names there. This has no effect on Home Assistant 2026.12.2 or earlier, and the other entry's ID stays in the file. Share only the `data` section. Your repair does not change (#288)
 

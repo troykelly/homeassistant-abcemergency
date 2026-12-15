@@ -1,7 +1,8 @@
-"""The documented clear signal for a person, on a loaded entry (issue #287).
+"""A zero count or `none` must not be documented as an all-clear (issue #287).
 
-Every test drives a synthetic person and feed. Entity states are those of the
-integration as it is; only the documented trigger is under test.
+The behaviour tests drive a loaded person entry and record readings that look
+clear and complete although they cannot show that the person is safe. They are the reason for
+the wording; if one of these gaps is closed, revise the guide with it.
 """
 
 from __future__ import annotations
@@ -12,11 +13,9 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
-import yaml
-from homeassistant.const import STATE_UNKNOWN
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
-from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency.const import (
@@ -164,82 +163,147 @@ async def load(hass: HomeAssistant) -> AsyncIterator[Any]:
 
 
 DOC = Path(__file__).parents[1] / "docs" / "entities.md"
-HEADING = "### A person's zero count is not always a clear result"
+HEADING = "### A zero count or `none` does not confirm safety"
+CLEAR = ("0", "none", "off")
 
 
-def _documented_trigger() -> list[dict[str, Any]]:
-    section = DOC.read_text(encoding="utf-8").split(HEADING, 1)[1]
-    block = section.split("```yaml\n", 1)[1].split("```", 1)[0]
-    return yaml.safe_load(block)["trigger"]
+def _section(heading: str, end: str) -> str:
+    return DOC.read_text(encoding="utf-8").split(heading, 1)[1].split(end, 1)[0]
 
 
-async def _watch(person: _Person) -> list[object]:
-    """Run an automation with the documented trigger; return its runs."""
-    triggers = _documented_trigger()
-    for part in triggers:
-        assert part["entity_id"] == "sensor.abc_emergency_dad_warning_state"
-        part["entity_id"] = person.entity("warning_state").entity_id
-    ran: list[object] = []
-    person.hass.bus.async_listen("synthetic_clear", callback(lambda event: ran.append(event)))
-    assert await async_setup_component(
-        person.hass,
-        "automation",
-        {"automation": {"trigger": triggers, "action": {"event": "synthetic_clear"}}},
+def _readings(person: _Person) -> tuple[str, str, str]:
+    return (
+        person.entity("incidents_total").state,
+        person.entity("warning_state").state,
+        person.entity("emergency_warning", "binary_sensor").state,
     )
-    await person.hass.async_block_till_done()
-    return ran
 
 
-async def _warned(person: _Person, point: tuple[float, float]) -> None:
-    person.feed.warnings = [_warning(point)]
-    await person.move(point)
+def _claims_complete_and_located(person: _Person) -> bool:
+    attributes = person.entity("warning_state").attributes
+    return attributes["location_available"] is True and attributes["feed_complete"] is True
 
 
-async def test_trigger_fires_for_a_proven_clear(load: Any) -> None:
+def _covering_warning(point: tuple[float, float]) -> dict[str, Any]:
+    warning = _warning(point)
+    lat, lon = point
+    ring = [(-0.05, -0.05), (0.05, -0.05), (0.05, 0.05), (-0.05, 0.05), (-0.05, -0.05)]
+    warning["geometry"] = {
+        "type": "Polygon",
+        "coordinates": [[[lon + x, lat + y] for x, y in ring]],
+    }
+    return warning
+
+
+def test_guide_offers_no_all_clear() -> None:
+    section = _section(HEADING, "\n### ")
+
+    assert "```" not in section
+    for statement in (
+        "None of these confirms that the person is safe",
+        "`location_available` and `feed_complete` do not rule out these cases",
+        "Do not build an all-clear",
+        "Act on a warning when one is shown",
+        "follow your state or territory emergency service",
+    ):
+        assert statement in section
+
+
+def test_warning_state_table_does_not_promise_safety() -> None:
+    section = _section("#### warning_state", "### Alert-Level Count Sensors")
+
+    assert "not an all-clear" in section
+    assert "never shows a false" not in section
+    assert "**Never** reported as `none`" not in section
+
+
+@pytest.mark.parametrize("state", [STATE_UNKNOWN, STATE_UNAVAILABLE])
+async def test_old_coordinates_can_read_clear(load: Any, state: str) -> None:
+    """The person's old position is checked and reported as complete."""
     person = await load(SYDNEY)
-    await _warned(person, SYDNEY)
-    ran = await _watch(person)
 
-    person.feed.warnings = []
+    await person.move(SYDNEY, state)
+
+    assert _readings(person) == CLEAR
+    assert _claims_complete_and_located(person)
+
+
+async def test_gps_lost_during_a_check_can_read_clear(load: Any) -> None:
+    person = await load(ALBURY)
+    mock = person.hass.data[DOMAIN][person.entry.entry_id]._client
+    fetch = mock.async_get_emergencies_by_state.side_effect
+
+    async def lose_gps(state: str) -> dict[str, Any]:
+        person.place(None, STATE_UNAVAILABLE)
+        return await fetch(state)
+
+    mock.async_get_emergencies_by_state.side_effect = lose_gps
     await person.refresh()
 
-    assert len(ran) == 1
+    assert _readings(person) == CLEAR
+    assert _claims_complete_and_located(person)
 
 
-@pytest.mark.parametrize("gap", ["outside", "partial", "no_coordinates"])
-async def test_trigger_ignores_a_zero_that_proves_nothing(load: Any, gap: str) -> None:
-    point = ALBURY if gap == "partial" else SYDNEY
-    person = await load(point)
-    await _warned(person, point)
-    ran = await _watch(person)
+async def test_conflicting_records_can_read_clear(load: Any) -> None:
+    """One ID, two places: the record kept does not cover the person (#282)."""
+    person = await load(ALBURY)
+    records = {"nsw": _covering_warning(SYDNEY), "vic": _covering_warning(ALBURY)}
+    mock = person.hass.data[DOMAIN][person.entry.entry_id]._client
 
-    person.feed.warnings = []
+    async def fetch(state: str) -> dict[str, Any]:
+        return {"emergencies": [records[state]], "features": []}
+
+    mock.async_get_emergencies_by_state.side_effect = fetch
+    await person.refresh()
+
+    assert _readings(person)[1:] == CLEAR[1:]
+    assert _claims_complete_and_located(person)
+
+
+@pytest.mark.parametrize("gap", ["outside", "partial"])
+async def test_missing_coverage_reads_a_zero_count(load: Any, gap: str) -> None:
+    person = await load(ALBURY)
+
     if gap == "outside":
         await person.move(AUCKLAND)
-    elif gap == "partial":
+    else:
         person.feed.failing = {"vic"}
         await person.refresh()
-    else:
-        await person.move(None, STATE_UNKNOWN)
 
-    assert ran == []
+    assert person.entity("incidents_total").state == "0"
 
 
-async def test_attributes_lag_behind_a_count_change(load: Any) -> None:
-    """Why the guide forbids mixing the two: record what a count trigger sees."""
+async def test_move_during_a_check_can_read_clear(load: Any) -> None:
+    """The result describes the point the person has already left."""
+    person = await load(ALBURY)
+    person.feed.warnings = [_covering_warning(SYDNEY)]
+    mock = person.hass.data[DOMAIN][person.entry.entry_id]._client
+    fetch = mock.async_get_emergencies_by_state.side_effect
+
+    async def move(state: str) -> dict[str, Any]:
+        person.place(SYDNEY)
+        return await fetch(state)
+
+    mock.async_get_emergencies_by_state.side_effect = move
+    await person.refresh()
+
+    assert _readings(person)[1:] == CLEAR[1:]
+    assert _claims_complete_and_located(person)
+
+
+async def test_listener_can_read_an_older_clear_value(load: Any) -> None:
+    """Sensors update one at a time, and a listener runs between them."""
     person = await load(SYDNEY)
-    await _warned(person, SYDNEY)
+    person.feed.warnings = [_covering_warning(SYDNEY)]
     total = person.entity("incidents_total").entity_id
-    seen: list[tuple[str, bool]] = []
+    seen: list[tuple[str, str, str]] = []
 
     @callback
     def read(event: Event) -> None:
         if event.data["entity_id"] == total:
-            complete = person.entity("warning_state").attributes["feed_complete"]
-            seen.append((event.data["new_state"].state, complete))
+            seen.append(_readings(person))
 
     person.hass.bus.async_listen("state_changed", read)
-    await person.move(AUCKLAND)
+    await person.refresh()
 
-    assert seen == [("0", True)]
-    assert person.entity("warning_state").attributes["feed_complete"] is False
+    assert seen == [("1", "none", "off")]

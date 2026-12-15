@@ -61,20 +61,19 @@ Binary sensors are ideal for automation triggers because the state change from `
 
 ## Sensors
 
-### A person's zero count is not always a clear result
+### A zero count or `none` does not confirm safety
 
-A person entry's count sensors can read `0` when nothing was checked: the person is outside the supported states, or part of a feed is missing. Do not use a `0` count as "no incidents". Use the entry's `warning_state` sensor, which reads `none` only when the location is known, the feeds are complete and no incident is inside or nearby:
+A count of `0`, a `warning_state` of `none` and a binary sensor that is `off` report what the last check found. None of these confirms that the person is safe, that the feeds were complete or that the location is current. For example, they can look clear when:
 
-```yaml
-trigger:
-  - platform: state
-    entity_id: sensor.abc_emergency_dad_warning_state
-    to: "none"
-```
+- the person is outside the supported states, or part of a feed is missing (counts can read `0`);
+- the person is `unknown` or `unavailable` but keeps old coordinates, which are then checked;
+- the location is lost, or the person moves, while a check is running;
+- the source gives conflicting or undated records;
+- an automation reads one sensor while another has not yet updated.
 
-Do not combine a count trigger with `warning_state` or its attributes. The sensors update one at a time, so when a count changes, `warning_state` can still show the previous check.
+`location_available` and `feed_complete` do not rule out these cases.
 
-This does not cover a person whose state is `unknown` or `unavailable` but who keeps old coordinates. The integration checks those coordinates, so `warning_state` can read `none` for an old position.
+Do not build an all-clear notification, or switch a warning light off, from these values. Act on a warning when one is shown, even if other data is missing. To decide whether it is safe, follow your state or territory emergency service and its official warnings.
 
 ### All Instance Types
 
@@ -399,14 +398,14 @@ notification_incident:
 | **Entity ID** | `sensor.abc_emergency_*_warning_state` |
 | **State** | `inside`, `nearby`, `none`, or `unknown` |
 
-**Description:** A single dashboard-friendly state for a monitored point (zone or person). It separates four distinct outcomes so a dashboard never shows a false "safe" reading:
+**Description:** A single dashboard-friendly state for a monitored point (zone or person). It separates four outcomes. `none` is not an all-clear; see [A zero count or `none` does not confirm safety](#a-zero-count-or-none-does-not-confirm-safety).
 
 | State | Meaning |
 |-------|---------|
 | `inside` | The monitored point is inside at least one incident polygon. Takes precedence over `nearby`. |
 | `nearby` | No containing incident, but at least one incident centroid is within the configured radius. |
-| `none` | Location is known and no incident qualifies as inside or nearby. |
-| `unknown` | The location or feed is unavailable (for example, a tracked person has lost GPS), or this is a state/region instance with no single monitored point. **Never** reported as `none`. |
+| `none` | The last check found no incident inside or nearby. This is not an all-clear. |
+| `unknown` | The location or feed is unavailable (for example, a tracked person has lost GPS), or this is a state/region instance with no single monitored point. A gap that the check does not detect can still read `none`. |
 
 **Example state:** `inside`
 

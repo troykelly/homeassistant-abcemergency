@@ -2444,6 +2444,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     was_containing=True,
                     alert_level=inc.alert_level,
                     alert_text=inc.alert_text,
+                    official_warning_tier=inc.official_warning_tier,
+                    # First observation establishes a baseline; it does not
+                    # break continuity with any warning previously observed.
+                    tier_continuity_unknown=False,
                 )
                 for inc in data.containing_incidents
             }
@@ -2502,8 +2506,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         for incident in self._in_event_order(data.containing_incidents):
             self._fire_inside_polygon_event(incident, data, monitored_lat, monitored_lon)
 
-        # Check for severity changes while inside polygon (Issue #92)
-        # Fire severity_changed event when alert level changes for containing incidents
+        # The native severity event is exclusively an AWS tier transition.
         for incident_id in sorted(current_containing_ids - skip_transitions):
             incident = current_incident_map.get(incident_id)
             if not incident:  # pragma: no cover - defensive guard for impossible state
@@ -2515,11 +2518,32 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 continue
 
             # Check if alert level changed
-            if prev_state["alert_level"] != incident.alert_level:
+            previous_tier = prev_state.get("official_warning_tier")
+            current_tier = incident.official_warning_tier
+            previous_priority = ALERT_LEVEL_PRIORITY.get(prev_state["alert_level"], 0)
+            current_priority = ALERT_LEVEL_PRIORITY.get(incident.alert_level, 0)
+            # An explicit official warning replacing an unclassified/minor
+            # snapshot is positive evidence; don't infer a transition from
+            # a known AWS tier that has merely gone untiered.
+            newly_official = (
+                previous_tier is None
+                and current_tier is not None
+                and not prev_state.get("tier_continuity_unknown", False)
+                and previous_priority < ALERT_LEVEL_PRIORITY[AlertLevel.ADVICE]
+            )
+            known_tier_change = (
+                previous_tier is not None
+                and current_tier is not None
+                and previous_tier != current_tier
+                and previous_priority != current_priority
+                and not prev_state.get("tier_continuity_unknown", False)
+            )
+            if newly_official or known_tier_change:
                 self._fire_severity_changed_event(
                     incident=incident,
                     previous_alert_level=prev_state["alert_level"],
                     previous_alert_text=prev_state["alert_text"],
+                    previous_official_warning_tier=previous_tier,
                     data=data,
                     monitored_lat=monitored_lat,
                     monitored_lon=monitored_lon,
@@ -2543,6 +2567,23 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 was_containing=is_containing,
                 alert_level=incident.alert_level,
                 alert_text=incident.alert_text,
+                official_warning_tier=(
+                    incident.official_warning_tier
+                    if incident.official_warning_tier is not None
+                    else previous_state.get("official_warning_tier")
+                    if previous_state is not None
+                    else None
+                ),
+                tier_continuity_unknown=(
+                    incident.official_warning_tier is None
+                    and (
+                        previous_state is not None
+                        and (
+                            previous_state.get("tier_continuity_unknown", False)
+                            or previous_state.get("official_warning_tier") is not None
+                        )
+                    )
+                ),
             )
 
         if data.feed_incomplete:
@@ -2677,20 +2718,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         incident: EmergencyIncident,
         previous_alert_level: str,
         previous_alert_text: str,
+        previous_official_warning_tier: str | None,
         data: CoordinatorData,
         monitored_lat: float | None,
         monitored_lon: float | None,
     ) -> None:
-        """Fire event when alert level changes while inside a polygon.
+        """Fire event for a proven official warning tier transition.
 
-        This event fires when the severity of an incident changes while the
-        monitored point remains inside its polygon. This enables automations
-        to respond to escalation (e.g., Advice -> Emergency Warning) or
-        de-escalation events.
+        The event is directional and consumed by notification automations and
+        Logbook. It must only carry explicit, ranked official warning tiers.
 
         Args:
             incident: The incident whose severity changed.
-            previous_alert_level: The previous alert level (extreme, severe, moderate, minor).
+            previous_alert_level: Previous ranked warning compatibility level.
             previous_alert_text: The previous human-readable alert text.
             data: The coordinator data.
             monitored_lat: The monitored point latitude.
@@ -2712,9 +2752,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 "new_alert_level": incident.alert_level,
                 "new_alert_text": incident.alert_text,
                 "escalated": escalated,
+                "previous_official_warning_tier": previous_official_warning_tier,
+                "new_official_warning_tier": incident.official_warning_tier,
             }
         )
 
+        # Callers only reach this method for an official-tier transition with
+        # distinct, ranked compatibility priorities.
         self.hass.bus.async_fire("abc_emergency_containment_severity_changed", event_data)
 
         direction = "escalated" if escalated else "de-escalated"

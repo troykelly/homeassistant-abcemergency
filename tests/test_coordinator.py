@@ -45,6 +45,7 @@ from custom_components.abcemergency.const import (
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
     AlertLevel,
+    ContainmentState,
     Emergency,
     Feature,
     GeometryCollectionGeometry,
@@ -4749,6 +4750,305 @@ class TestContainmentEventEdgeCases:
             "features": [],
         }
 
+    async def test_untiered_hazard_transition_does_not_claim_false_deescalation(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+    ) -> None:
+        """Unknown AWS tier cannot be ranked as a severity downgrade or upgrade."""
+        baseline = self._create_api_response(
+            "untiered-transition", polygon_containing_sydney, "extreme", "Emergency Warning"
+        )
+        emergency = self._create_api_response(
+            "untiered-transition", polygon_containing_sydney, "extreme", ""
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=[baseline, emergency])
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert events == []
+
+    async def test_first_official_warning_after_untiered_observation_emits_positive(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+    ) -> None:
+        """A genuinely new official warning stays visible after untiered data."""
+        untiered = self._create_api_response(
+            "new-official-warning", polygon_containing_sydney, "extreme", ""
+        )
+        warning = self._create_api_response(
+            "new-official-warning", polygon_containing_sydney, "extreme", "Emergency Warning"
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=[untiered, warning])
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert len(events) == 1
+        assert events[0].data["escalated"] is True
+        assert events[0].data["previous_official_warning_tier"] is None
+        assert events[0].data["new_official_warning_tier"] == "Emergency Warning"
+
+    @pytest.mark.parametrize(
+        ("warning_level", "warning_text"),
+        [
+            ("moderate", "Advice"),
+            ("extreme", "Emergency Warning"),
+        ],
+    )
+    async def test_new_tier_after_high_rank_untiered_observation_is_not_deescalation(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+        warning_level: str,
+        warning_text: str,
+    ) -> None:
+        """Unclassified high feature rank cannot imply a warning reduction."""
+        warning = self._create_api_response(
+            "high-untiered", polygon_containing_sydney, warning_level, warning_text
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(return_value=warning)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        coordinator._first_containment_check = False
+        coordinator._previous_containment_state = {
+            "high-untiered": ContainmentState(
+                was_containing=True,
+                alert_level=AlertLevel.EMERGENCY,
+                alert_text="",
+                official_warning_tier=None,
+                tier_continuity_unknown=False,
+            )
+        }
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert events == []
+
+    async def test_initial_official_tier_after_high_hazard_only_is_positive(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+    ) -> None:
+        """A first known official tier remains a positive issuance."""
+        untiered = self._create_api_response(
+            "initial-high-hazard", polygon_containing_sydney, "extreme", ""
+        )
+        warning = self._create_api_response(
+            "initial-high-hazard", polygon_containing_sydney, "extreme", "Emergency Warning"
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=[untiered, warning])
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        for _ in range(2):
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert len(events) == 1
+        assert events[0].data["escalated"] is True
+
+    @pytest.mark.parametrize(
+        ("first_tier", "last_tier"),
+        [
+            ("Emergency Warning", "Emergency Warning"),
+            ("Advice", "Advice"),
+            ("Emergency Warning", "Advice"),
+        ],
+    )
+    async def test_unclassified_poll_breaks_tier_transition_continuity(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+        first_tier: str,
+        last_tier: str,
+    ) -> None:
+        """An unclassified poll prevents an assumed transition on recovery."""
+        api_level = {
+            "Emergency Warning": "extreme",
+            "Advice": "moderate",
+        }
+        first = self._create_api_response(
+            "tier-gap", polygon_containing_sydney, api_level[first_tier], first_tier
+        )
+        missing = self._create_api_response("tier-gap", polygon_containing_sydney, "extreme", "")
+        recovered = self._create_api_response(
+            "tier-gap", polygon_containing_sydney, api_level[last_tier], last_tier
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=[first, missing, missing, recovered]
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        for _ in range(4):
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert events == []
+
+    async def test_minor_to_untiered_extreme_does_not_emit_directional_event(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+    ) -> None:
+        """An official minor bucket is not a proven AWS tier."""
+        advice = self._create_api_response(
+            "unknown-axis", polygon_containing_sydney, "minor", "Advice"
+        )
+        extreme_hazard = self._create_api_response(
+            "unknown-axis", polygon_containing_sydney, "extreme", ""
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=[advice, extreme_hazard])
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert events == []
+
+    async def test_hazard_change_without_official_tier_change_is_suppressed(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+    ) -> None:
+        """Same-tier source hazard changes do not use the directional event."""
+        advice_minor = self._create_api_response(
+            "hazard-only-change", polygon_containing_sydney, "minor", "Advice"
+        )
+        advice_extreme = self._create_api_response(
+            "hazard-only-change", polygon_containing_sydney, "extreme", "Advice"
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=[advice_minor, advice_extreme]
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert events == []
+
+    async def test_equal_official_tier_does_not_emit_deescalation_for_hazard_rise(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+    ) -> None:
+        """Equal warning tier cannot mean de-escalation even if hazard changes."""
+        first = self._create_api_response(
+            "equal-tier-hazard-rise", polygon_containing_sydney, "minor", "Advice"
+        )
+        second = self._create_api_response(
+            "equal-tier-hazard-rise", polygon_containing_sydney, "extreme", "Advice"
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=[first, second])
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert events == []
+
     async def test_entered_event_fires_when_polygon_expands(
         self,
         hass: HomeAssistant,
@@ -4923,6 +5223,8 @@ class TestContainmentEventEdgeCases:
         assert event_data["new_alert_level"] == "extreme"
         assert event_data["new_alert_text"] == "Emergency Warning"
         assert event_data["escalated"] is True
+        assert event_data["previous_official_warning_tier"] == "Advice"
+        assert event_data["new_official_warning_tier"] == "Emergency Warning"
         assert event_data["warning_url"].endswith("/emergency/warning/incident-escalate")
 
     async def test_severity_changed_event_fires_on_deescalation(
@@ -7919,7 +8221,7 @@ class TestIssue247BoundedStateFetch:
         mock_client: MagicMock,
         mock_config_entry_zone: MockConfigEntry,
     ) -> None:
-        """Partial outside escalation must be reported after positive return."""
+        """A partial outside escalation preserves the previous tier until return."""
         from custom_components.abcemergency.const import ContainmentState
 
         incident = EmergencyIncident(
@@ -7949,12 +8251,16 @@ class TestIssue247BoundedStateFetch:
         coordinator._first_containment_check = False
         coordinator._previous_containment_state = {
             incident.id: ContainmentState(
-                was_containing=True, alert_level=AlertLevel.ADVICE, alert_text="Advice"
+                was_containing=True,
+                alert_level=AlertLevel.ADVICE,
+                alert_text="Advice",
+                official_warning_tier="Advice",
+                tier_continuity_unknown=False,
             )
         }
         coordinator._previously_containing_incidents = {incident.id: incident}
         outside_partial = CoordinatorData(
-            incidents=[incident],
+            incidents=[replace(incident, alert_level=AlertLevel.ADVICE, alert_text="Advice")],
             feed_incomplete=True,
             instance_type=INSTANCE_TYPE_ZONE,
             location_available=True,
@@ -7975,6 +8281,7 @@ class TestIssue247BoundedStateFetch:
             coordinator._fire_containment_events(returned)
         changed.assert_called_once()
         assert changed.call_args.kwargs["previous_alert_level"] == AlertLevel.ADVICE
+        assert changed.call_args.kwargs["previous_official_warning_tier"] == "Advice"
 
     async def test_partial_outside_upgrade_keeps_containment_tiers_consistent(
         self,
@@ -8025,6 +8332,8 @@ class TestIssue247BoundedStateFetch:
                 was_containing=True,
                 alert_level=prior.alert_level,
                 alert_text=prior.alert_text,
+                official_warning_tier=prior.official_warning_tier,
+                tier_continuity_unknown=False,
             )
         }
         coordinator._previously_containing_incidents = {prior.id: prior}
@@ -8071,6 +8380,8 @@ class TestIssue247BoundedStateFetch:
         assert retained.containing_incidents[0].distance_km == 3
         assert retained.incidents[0].distance_km == 157.8
         assert retained.unmatched_containment_marker_ids == {prior.id}
+        assert not severity_events
+        assert coordinator._previous_containment_state[prior.id]["alert_level"] == AlertLevel.ADVICE
         current_containing_emergency = replace(observed, distance_km=277)
         moved_out = replace(current_containing_emergency, alert_level=AlertLevel.ADVICE)
         current_by_id_emergency = replace(current_containing_emergency, distance_km=180)
@@ -8122,7 +8433,7 @@ class TestIssue247BoundedStateFetch:
         mock_client: MagicMock,
         mock_config_entry_zone: MockConfigEntry,
     ) -> None:
-        """Partial outside escalation must be reported after positive return."""
+        """A partial outside downgrade must not replace known Emergency tier."""
         from custom_components.abcemergency.const import ContainmentState
 
         incident = EmergencyIncident(
@@ -8155,6 +8466,8 @@ class TestIssue247BoundedStateFetch:
                 was_containing=True,
                 alert_level=AlertLevel.EMERGENCY,
                 alert_text="Emergency Warning",
+                official_warning_tier="Emergency Warning",
+                tier_continuity_unknown=False,
             )
         }
         coordinator._previously_containing_incidents = {incident.id: incident}

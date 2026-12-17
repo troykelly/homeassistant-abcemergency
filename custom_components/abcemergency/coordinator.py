@@ -2362,6 +2362,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 previous_tier is None
                 and current_tier is not None
                 and not prev_state.get("tier_continuity_unknown", False)
+                and previous_priority < ALERT_LEVEL_PRIORITY[AlertLevel.ADVICE]
             )
             known_tier_change = (
                 previous_tier is not None

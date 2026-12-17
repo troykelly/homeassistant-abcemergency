@@ -116,6 +116,21 @@ def test_events_and_outputs_match_expectations(report: BenchmarkResult) -> None:
     assert report["parity"] == dict.fromkeys(report["parity"], True)
 
 
+def test_unique_id_control_reuses_every_geometry(report: BenchmarkResult) -> None:
+    control = _report("--sizes", "10", "--repeats", "2", "--unique-ids")
+    assert control["fixture"] == "unique_ids"
+    assert report["fixture"] == "border_conflict"
+    case = control["cases"]["10"]
+    assert all(control["parity"].values())
+    assert case["entries"]["bench_home"]["containing"] == [BORDER]
+    assert case["entries"]["bench_cabin"]["containing"] == []
+    assert case["entries"]["bench_home"]["incident_count"] == 10
+    assert case["counts"]["initial"]["geometry_preparations"] == 20
+    assert case["counts"]["unchanged"]["geometry_preparations"] == 0
+    assert case["counts"]["changed"]["geometry_preparations"] == 0
+    assert case["counts"]["changed"]["events"]["abc_emergency_containment_severity_changed"] == 1
+
+
 def test_setup_costs_are_distinct_from_poll_timings(report: BenchmarkResult) -> None:
     timing = report["cases"]["10"]["timing"]
     costs = timing["setup_entry_ms"]

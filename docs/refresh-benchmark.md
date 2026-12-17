@@ -7,6 +7,7 @@ Run it from the repository root, with the test requirements installed:
 ```bash
 python scripts/refresh_benchmark.py                            # 10 and 1,000 incidents
 python scripts/refresh_benchmark.py --sizes 10 --repeats 2     # quick check
+python scripts/refresh_benchmark.py --sizes 1000 --repeats 2 --unique-ids
 ```
 
 The default run takes a few minutes. It prints one JSON report to stdout.
@@ -22,6 +23,28 @@ The synthetic feed covers:
 - Border duplicates: one incident is returned by both the NSW and ACT queries. The NSW response also has an ACT card that the state filter must drop.
 - Polygons with holes: "Home" is inside the large warning polygon. "Cabin" is inside its hole.
 - Phases: `initial` setup, `unchanged` polls (`--repeats`, default 5), and one `changed` poll where the large warning rises from Watch and Act to Emergency.
+
+## Geometry reuse control (#294)
+
+The report identifies the input in `fixture`. Compare outputs **within the same fixture**, not across fixtures:
+
+- `border_conflict` (default): two observations for the border ID disagree on state. Each zone prepares both on every poll. Four preparations per repeat are intentional. Do not cache one version as authoritative or infer escalation from that conflict.
+- `unique_ids` (`--unique-ids`): omit the extra ACT card in NSW and the extra NSW incident in ACT. Keep both zones, the same distinct incidents, the hole and the level change. For 1,000 incidents expect 2,000 initial preparations and zero on both unchanged and level-only refreshes. Home still receives a containment severity change. Run this **as well as** the default, not instead of it.
+
+### Why keep the cold setup cost?
+
+Keep preparation off the event loop, with independent cache copies and batches of eight. Paying the cost on first load avoids rebuilding every unambiguous polygon on every later poll. The loop can run other tasks between batches. Larger batches risk longer stalls, and reusing mutable rings as cache keys risks stale containment. This is a trade-off, not a setup speedup or a latency guarantee.
+
+With the identical historical script on `17909f0` and `b9b5108` (before and after #263), four alternating pairs per series gave these medians of per-run measurements. Each process used Python 3.13, Core 2026.2.3, local SQLite, 1,000 incidents and two unchanged polls (`--sizes 1000 --repeats 2`). These revisions predate the current border-conflict handling.
+
+| Series | Setup (ms) | Unchanged loop delay p50 (ms) | Unchanged loop delay p95 (ms) |
+| --- | ---: | ---: | ---: |
+| [First](https://github.com/troykelly/homeassistant-abcemergency/issues/294#issuecomment-7820748803) | 1,692 → 2,849 | 43 → 38 | 264 → 172 |
+| [Second](https://github.com/troykelly/homeassistant-abcemergency/issues/294#issuecomment-7822444931) | 1,446 → 2,083 | 46 → 38 | 179 → 237 |
+
+All eight pairs took longer to set up, saved 4,000 preparations across the two repeat polls, and kept identical output digests. Median timer delay improved in both series but tail latency did not reliably improve. Six CPUs were selected on a shared 56-CPU host; they were not reserved. Do not use these figures to predict household timing.
+
+A [separate executor profile](https://github.com/troykelly/homeassistant-abcemergency/issues/294#issuecomment-7817481223) on `59ac21a` measured 252 initial batches per run. Across three setups (2,370–2,875 ms), summed submit-to-start time was 77–351 ms, worker wall time 622–813 ms and return to the loop 143–252 ms. These include scheduling and instrumentation overhead. They do not isolate a single cause. Recheck on a quiet host before tuning batch size.
 
 ## Counts
 

@@ -9,17 +9,21 @@ title and message templates.
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import yaml
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.components.trace.util import async_get_trace, async_list_traces
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.json import ExtendedJSONEncoder
 from homeassistant.setup import async_setup_component
 from homeassistant.util import yaml as yaml_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
@@ -833,3 +837,55 @@ async def test_slow_sensor_platform_still_publishes_before_binary_sensors(
     assert len(seen) == 1
     assert isinstance(seen[0], dict)
     assert seen[0]["headline"] == "Storm hazard Hornsby"
+
+
+async def test_trace_control_keeps_the_same_person_alert(
+    hass: HomeAssistant,
+    person_entry: MockConfigEntry,
+) -> None:
+    """Two copies receive one trigger; only the default copy should keep the trace."""
+    guide = Path(__file__).parents[1] / "docs/recorder-history.md"
+    text = guide.read_text(encoding="utf-8")
+    assert "## Automation traces" in text
+    section = text.split("## Automation traces", 1)[1].split("\n## ", 1)[0]
+    fragment = yaml.safe_load(section.split("```yaml", 1)[1].split("```", 1)[0])
+    assert fragment == {"trace": {"stored_traces": 0}}
+    entry = person_entry
+    hass.states.async_set("person.dad", "home", {"latitude": HOME_LAT, "longitude": HOME_LON})
+    calls = async_mock_service(hass, "test", "notify")
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client:
+        feed = await _start(hass, entry, client.return_value, _response())
+        config = _automation_from_blueprint(
+            "abc_emergency_tiered_notifications.yaml",
+            {
+                "advice_sensor": _entity(hass, entry, "binary_sensor", "advice"),
+                "watch_and_act_sensor": _entity(hass, entry, "binary_sensor", "watch_and_act"),
+                "emergency_warning_sensor": _entity(
+                    hass, entry, "binary_sensor", "emergency_warning"
+                ),
+                "nearest_incident_sensor": _entity(hass, entry, "sensor", "nearest_incident"),
+                "notify_device": "test-device",
+            },
+            None,
+        )
+        ordinary = {**config, "id": "ordinary", "alias": "Ordinary"}
+        private = {**config, "id": "private", "alias": "Private", **fragment}
+        assert await async_setup_component(hass, "automation", {"automation": [ordinary, private]})
+        await hass.async_block_till_done()
+        await feed.poll(_response(EXTREME_FLOOD))
+    assert len(calls) == 2
+    assert {call.context.id for call in calls} == {
+        state.context.id
+        for state in hass.states.async_all("automation")
+        if state.entity_id in {"automation.ordinary", "automation.private"}
+    }
+    assert calls[0].context.id != calls[1].context.id
+    assert calls[0].data == calls[1].data
+    assert "Chatswood" in calls[0].data["message"]
+    assert not await async_list_traces(hass, "automation", "automation.private")
+    traces = await async_list_traces(hass, "automation", "automation.ordinary")
+    assert traces
+    record = await async_get_trace(hass, "automation.ordinary", traces[0]["run_id"])
+    steps = json.loads(json.dumps(record["trace"], cls=ExtendedJSONEncoder))
+    state = steps["trigger/0"][0]["changed_variables"]["trigger"]["to_state"]
+    assert state["attributes"]["notification_incident"]["distance_km"] > 0

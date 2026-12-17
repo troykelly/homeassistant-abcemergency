@@ -537,11 +537,13 @@ class ContainmentState(TypedDict):
         was_containing: Whether the incident polygon contained the point.
         alert_level: The alert level of the incident (extreme, severe, moderate, minor).
         alert_text: Human-readable alert text (Emergency, Watch and Act, Advice, "").
+        official_warning_tier: Recognized AWS tier or None when unclassified.
     """
 
     was_containing: bool
     alert_level: str
     alert_text: str
+    official_warning_tier: str | None
 
 
 # GeoJSON output TypedDicts for entity attributes

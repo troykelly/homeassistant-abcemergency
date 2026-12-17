@@ -1346,7 +1346,7 @@ the [containment event data](containment-safety.md#event-data-fields).
 | `status` | string \| null | Incident status (e.g., "Out of control") |
 | `size` | string \| null | Incident size (e.g., "500 ha") |
 | `source` | string \| null | Data source agency (e.g., "NSW Rural Fire Service") |
-| `updated` | string | ISO 8601 timestamp of last update |
+| `updated` | string \| null | ISO 8601 timestamp of the source's last update, or null when the source gave no usable time (missing, malformed, without a time zone, or implausibly far in the future). Null means the age is unknown, not current; guard templates, for example `as_timestamp(trigger.event.data.updated, default=none)` |
 | `warning_url` | string \| null | Exact, validated ABC warning link for this incident, or null when the source carried no safe link (issue #140) |
 
 #### Severity Changed Event Additional Fields

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -59,6 +60,7 @@ from .const import (
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
     MARKER_MANAGER_CONTEXT,
+    STATES,
     AffectedAbcRegion,
     AlertLevel,
     AlertLevelInfo,
@@ -76,7 +78,11 @@ from .const import (
     TopLevelPolygonGeometry,
 )
 from .entity_ids import MarkerEntityIds
-from .exceptions import ABCEmergencyAPIError, ABCEmergencyConnectionError
+from .exceptions import (
+    ABCEmergencyAPIError,
+    ABCEmergencyConnectionError,
+    PersonEntityNotFoundError,
+)
 from .helpers import (
     bearing_to_direction,
     calculate_distance,
@@ -87,16 +93,19 @@ from .helpers import (
 )
 from .helpers_geo import point_in_incident, prepare_incident_geometry
 from .models import Coordinate, CoordinatorData, EmergencyIncident
-from .notification import select_notification_incident
+from .notification import AnnouncedWarnings, select_notification_incident
 from .warning_levels import (
     abc_local_radio_url,
     highest_hazard_severity,
     official_warning_url,
+    parse_source_updated,
     resolve_warning_levels,
     warning_freshness,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from aiohttp import ClientSession
     from homeassistant.config_entries import ConfigEntry
 
@@ -157,6 +166,60 @@ def _copy_response(response: EmergencySearchResponse) -> EmergencySearchResponse
     except TypeError:
         # orjson rejects some text the response parser accepts, such as lone surrogates
         return deepcopy(response)
+
+
+# The documented source IDs are ``AUREMER-`` and 32 hex digits. This grammar is wider
+# than that but ASCII only: letters, digits and ``-._~``, 1 to 128 characters. It is
+# a safety limit for diagnostics, not a claim about what the source may send. An ID
+# outside it only withholds a count; the warning itself is handled as before.
+_SAFE_SOURCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._~-]{0,127}")
+
+
+def _has_ambiguous_ids(response: Mapping[str, object]) -> bool:
+    """Return whether the raw lists repeat an ID or hold one outside the safe grammar.
+
+    Run on both raw lists before any state filter, so a copy that the filter drops is
+    still seen. The filter keeps the last state row of a feature ID, so a repeated or
+    unreadable feature row makes the filtered list depend on row order. A feature
+    state must be one of the known state codes, and a nested ID must equal the row ID.
+    Known rows of another state are filtered on purpose, so a count that passes this
+    check still describes only the records that the filter kept. Any Unicode, format, invisible, control or non-text ID is treated
+    as one that cannot be attributed to one warning (#282, #298).
+    """
+    # A present container must be a list. A missing ``features`` key, or an empty
+    # list, is the plain baseline; any other present value (``{}``, ``""``, ``None``)
+    # hides rows from the loops below and so is treated as unreadable.
+    emergencies = response.get("emergencies")
+    features = response.get("features", [])
+    if not isinstance(emergencies, list) or not isinstance(features, list):
+        return True
+    seen: set[str] = set()
+    for emergency in emergencies:
+        emergency_id = emergency.get("id") if isinstance(emergency, dict) else None
+        if not isinstance(emergency_id, str) or _SAFE_SOURCE_ID.fullmatch(emergency_id) is None:
+            return True
+        if emergency_id in seen:
+            return True
+        seen.add(emergency_id)
+    seen_features: set[str] = set()
+    for feature in features:
+        properties = feature.get("properties") if isinstance(feature, dict) else None
+        feature_id = feature.get("id") if isinstance(feature, dict) else None
+        state = properties.get("state") if isinstance(properties, dict) else None
+        if (
+            not isinstance(properties, dict)
+            or not isinstance(feature_id, str)
+            or _SAFE_SOURCE_ID.fullmatch(feature_id) is None
+            # The same fold that the state filter applies; an unknown code is unplaced
+            or not isinstance(state, str)
+            or state.lower() not in STATES
+            # A nested ID, when present, must be the same literal as the row ID
+            or ("id" in properties and properties["id"] != feature_id)
+            or feature_id in seen_features
+        ):
+            return True
+        seen_features.add(feature_id)
+    return False
 
 
 async def _async_fetch_state(
@@ -428,6 +491,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
+        self._announced_warnings = AnnouncedWarnings()
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
         self._geometry_work_generation = 0
         self._geometry_cache_valid = True
@@ -450,6 +514,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Last time an ABC response was fetched and processed successfully (UTC).
         # Not advanced by failed requests, parse failures, or skipped GPS polls.
         self._last_successful_feed_check: datetime | None = None
+        # Last snapshot that listed warnings, for diagnostics only (#253)
+        self.seen_snapshot: CoordinatorData | None = None
 
         # Containment tracking for enter/exit events
         # Maps incident ID to its previous containment state (was_containing, alert_level)
@@ -500,6 +566,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             The state/territory code used for state mode, otherwise None.
         """
         return self._state
+
+    @property
+    def largest_radius_km(self) -> int:
+        """Return the largest configured alert radius."""
+        return max(self._radii.values())
 
     def _load_radii(self) -> dict[str, int]:
         """Load radius configuration from entry data/options."""
@@ -820,6 +891,22 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 ):
                     self.async_update_listeners()
                 raise
+            finally:
+                # Only a failed refresh publishes unavailable. Core 2024.12 keeps
+                # the state on a cancel, so its number must stay too (#286).
+                if not self.last_update_success:
+                    self._announced_warnings.interrupt()
+            self._remember_seen_warnings()
+
+    def _remember_seen_warnings(self) -> None:
+        """Keep listed warnings until a later check without a gap lists none."""
+        data = self.data
+        if not self.last_update_success or data is None or not data.location_available:
+            return
+        if data.total_count or data.containing_incidents:
+            self.seen_snapshot = data
+        elif not data.feed_incomplete:
+            self.seen_snapshot = None
 
     async def _async_update_data(self) -> CoordinatorData:
         """Serialize each fetch and processing transaction for HA refreshes."""
@@ -832,7 +919,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     current_latitude=self._latitude,
                     current_longitude=self._longitude,
                 )
-            return await self._async_update_data_serialized()
+            # Marked last, so only a snapshot that is returned is remembered.
+            return self._announced_warnings.mark(await self._async_update_data_serialized())
 
     async def _async_update_data_serialized(self) -> CoordinatorData:
         """Fetch and process data while holding the refresh lock.
@@ -1157,7 +1245,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             response["emergencies"], response.get("features", []), self._state
         )
         data = self._process_state_emergencies(filtered_emergencies, response.get("features", []))
-        data = replace(data, feed_incomplete=data.feed_incomplete or self._last_feed_incomplete)
+        data = replace(
+            data,
+            feed_incomplete=data.feed_incomplete or self._last_feed_incomplete,
+            ambiguous_ids=_has_ambiguous_ids(response),
+        )
         if not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)
         self._single_mode_error_key = None
@@ -1316,7 +1408,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Get person's current location
         person_state = self.hass.states.get(self._person_entity_id)
         if person_state is None:
-            raise UpdateFailed("Configured person entity was not found")
+            raise PersonEntityNotFoundError("Configured person entity was not found")
 
         latitude = person_state.attributes.get("latitude")
         longitude = person_state.attributes.get("longitude")
@@ -1773,10 +1865,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             direction = bearing_to_direction(bearing)
 
         # Parse timestamp
-        try:
-            updated = datetime.fromisoformat(emergency["emergencyTimestampPrepared"]["updatedTime"])
-        except (ValueError, KeyError):
-            updated = datetime.now()
+        # A missing or malformed source time stays unknown: substituting the
+        # poll time would present an undated warning as freshly updated (#282).
+        timestamp_block = emergency.get("emergencyTimestampPrepared")
+        raw_updated = (
+            timestamp_block.get("updatedTime") if isinstance(timestamp_block, dict) else None
+        )
+        updated = parse_source_updated(raw_updated)
 
         # cardBody fields may be missing in some incidents
         card_body = emergency.get("cardBody", {})
@@ -1788,7 +1883,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             feature_alert_type,
             feature_alert_info,
         )
-        freshness, age_seconds = warning_freshness(updated)
+        freshness: str
+        age_seconds: int | None
+        if updated is None:
+            freshness, age_seconds = "unknown", None
+        else:
+            freshness, age_seconds = warning_freshness(updated)
 
         # Affected ABC local radio station: a plain brand name plus a verified
         # user-initiated link, built only from feed data already present on
@@ -2117,7 +2217,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 "status": incident.status,
                 "size": incident.size,
                 "source": incident.source,
-                "updated": incident.updated.isoformat(),
+                "updated": incident.updated.isoformat() if incident.updated else None,
                 "warning_url": incident.warning_url,
             }
 

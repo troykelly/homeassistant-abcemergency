@@ -1,31 +1,100 @@
 """Redacted diagnostics download for the ABC Emergency integration.
 
-The download is an allowlist. It reports integration status, the selected
-state code, refresh health and counts only. It never includes config entry
-data, coordinates, zone or person names, person entity IDs, incident IDs,
-headlines or upstream payloads.
+What this module returns is an allowlist, served in the ``data`` section of
+the file. It reports integration status, the selected state code, refresh
+health, coverage codes and counts only. It holds no config entry data,
+coordinates, zone or person names, person entity IDs, incident IDs, headlines
+or upstream payloads.
+
+These statements do not cover the whole file. Home Assistant adds other
+sections, and on some versions every repair of this integration, with another
+entry's area names and ID (#288). ``ISSUE_KEYS_TO_REDACT`` removes the area
+names only on a Core that reads it. It never removes the entry ID.
 """
 
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Final, get_args
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 from homeassistant.util import slugify
 
-from .const import DOMAIN, INSTANCE_TYPE_STATE, SOURCE
+from .const import (
+    DOMAIN,
+    INSTANCE_TYPE_STATE,
+    SETUP_FAILURES,
+    SOURCE,
+    EventLabelLiteral,
+)
+from .coverage_status import assess_coverage
 from .entity import entity_source_for_entry
+from .warning_levels import MAX_FUTURE_SKEW, warning_freshness
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
 
     from .coordinator import ABCEmergencyCoordinator
+    from .models import CoordinatorData
+
+# Public Core hook: Core redacts these placeholders in its copy of each repair
+# that it adds to the file. The stored repair does not change. Core 2026.12.2 and
+# earlier releases do not read it (#288). List each placeholder in strings.json.
+ISSUE_KEYS_TO_REDACT: Final[tuple[str, ...]] = ("restore",)
+
+_EVENT_TYPES: frozenset[str] = frozenset(get_args(EventLabelLiteral))
+
+# Snapshot fields whose empty value would read as "no warnings".
+_NEGATIVE_UNPROVEN_KEYS = (
+    "total_count",
+    "nearby_count",
+    "containing_count",
+    "inside_polygon",
+    "incidents_by_type",
+    "source_freshness",
+    "source_freshness_population",
+)
 
 # Settings domains where Home Assistant itself stores a "should_expose" flag.
 _ASSISTANTS = frozenset({"conversation", "cloud.alexa", "cloud.google_assistant"})
+
+
+def _known_types(counts: dict[str, int]) -> dict[str, int]:
+    """Count by known event type, so that no upstream text reaches the file."""
+    known: dict[str, int] = {}
+    for label, count in counts.items():
+        key = label if label in _EVENT_TYPES else "unrecognised"
+        known[key] = known.get(key, 0) + count
+    return known
+
+
+def _freshness_counts(data: CoordinatorData) -> dict[str, int] | None:
+    """Count the warnings listed for a state by source age at this report.
+
+    Only state entries use this: the feed is public and not tied to a place. A
+    zone or person count of nearby warnings would show which public warnings are
+    near the monitored point, so it is never exported. No time or ID leaves here.
+    Age is read from each validated source time against one UTC time for the
+    report. A missing time, or one later than the allowed skew, is ``unknown``.
+    The counts say nothing about how many warnings exist, and a recent time proves
+    neither complete coverage nor which of several duplicates won (#282).
+    """
+    if data.ambiguous_ids:
+        return None
+    now = datetime.now(UTC)
+    counts: dict[str, int] = {}
+    for incident in data.incidents:
+        updated = incident.updated
+        if updated is None or updated.tzinfo is None or updated - now > MAX_FUTURE_SKEW:
+            key = "unknown"
+        else:
+            key, _ = warning_freshness(updated, now)
+        counts[key] = counts.get(key, 0) + 1
+    return counts
 
 
 def _is_customised(row: er.RegistryEntry) -> bool:
@@ -139,16 +208,30 @@ async def async_get_config_entry_diagnostics(
         "instance_type": None,
         "selected_state": None,
         "last_refresh_succeeded": None,
+        "coverage_status": None,
+        "coverage_reason": None,
+        "feed_incomplete": None,
+        "counts_basis": None,
         "location_available": None,
         "total_count": None,
         "nearby_count": None,
         "containing_count": None,
         "inside_polygon": None,
         "incidents_by_type": None,
+        "source_freshness": None,
+        "source_freshness_population": None,
         "marker_registry": _marker_registry_report(hass, entry, coordinator),
     }
 
     if coordinator is None:
+        # A disabled or unloaded entry is not retrying, whatever failed before
+        failure: str | None = (
+            None
+            if entry.state is ConfigEntryState.NOT_LOADED
+            else hass.data.get(SETUP_FAILURES, {}).get(entry.entry_id)
+        )
+        diagnostics["coverage_status"] = "not_loaded" if failure is None else "setup_failed"
+        diagnostics["coverage_reason"] = failure or "not_loaded"
         return diagnostics
 
     data = coordinator.data
@@ -157,13 +240,38 @@ async def async_get_config_entry_diagnostics(
         coordinator.selected_state if coordinator.instance_type == INSTANCE_TYPE_STATE else None
     )
     diagnostics["last_refresh_succeeded"] = coordinator.last_update_success
+    coverage = assess_coverage(coordinator)
+    diagnostics["coverage_status"] = coverage.status
+    diagnostics["coverage_reason"] = coverage.reason
+    # Never False: completeness cannot be proven while #282 is open
+    diagnostics["feed_incomplete"] = None if coverage.counts_basis == "latest_check" else True
 
+    basis = coverage.counts_basis
     if data is not None:
         diagnostics["location_available"] = data.location_available
+        seen = coordinator.seen_snapshot
+        if seen is not None and not (data.total_count or data.containing_incidents):
+            # This snapshot lists none: keep reporting the earlier warnings
+            data, basis = seen, "earlier_check"
         diagnostics["total_count"] = data.total_count
         diagnostics["nearby_count"] = data.nearby_count
         diagnostics["containing_count"] = len(data.containing_incidents)
         diagnostics["inside_polygon"] = data.inside_polygon
-        diagnostics["incidents_by_type"] = dict(data.incidents_by_type)
+        diagnostics["incidents_by_type"] = _known_types(data.incidents_by_type)
+        # Only the latest successful check has tracked provenance. A retained,
+        # merged or earlier snapshot, or one with a gap, is withheld.
+        if (
+            coverage.counts_basis == "latest_check"
+            and basis == "latest_check"
+            and coordinator.instance_type == INSTANCE_TYPE_STATE
+        ):
+            counts = _freshness_counts(data)
+            if counts:
+                diagnostics["source_freshness"] = counts
+                diagnostics["source_freshness_population"] = "listed_records_after_state_filter"
+        # A zero or "not inside" proves nothing
+        for key in _NEGATIVE_UNPROVEN_KEYS:
+            diagnostics[key] = diagnostics[key] or None
+    diagnostics["counts_basis"] = basis
 
     return diagnostics

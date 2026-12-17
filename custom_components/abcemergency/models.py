@@ -82,7 +82,7 @@ class EmergencyIncident:
     size: str | None
     source: str
     location: Coordinate
-    updated: datetime
+    updated: datetime | None
     hazard_severity: str = ""
     official_warning_tier: str | None = None
     warning_freshness: str = "current"
@@ -130,6 +130,10 @@ class NotificationIncident:
         warning_url: Validated absolute ABC warning link copied from the
             selected incident, or None when the source path was empty or
             unsafe (issue #140). Never a synthesized or guessed link.
+        notice_id: Selection number of this feed record (issue #286),
+            constant while it stays selected. A new number means a tiered record,
+            level or covering area newly selected here, not a newly issued
+            warning. None when untiered, or selected again after it had one.
     """
 
     id: str
@@ -140,6 +144,7 @@ class NotificationIncident:
     event_type: str
     hazard_severity: str
     warning_url: str | None = None
+    notice_id: int | None = None
 
 
 @dataclass
@@ -200,6 +205,10 @@ class CoordinatorData:
     last_successful_feed_check: datetime | None = None
     alert_unclassified: bool = False
     feed_incomplete: bool = False
+    # State mode only: the raw feed list held a repeated or unidentifiable ID before
+    # filtering. Which copy is kept depends on feed order (#282, #298). Set with the
+    # snapshot by the one function that builds it; diagnostics read it.
+    ambiguous_ids: bool = False
     geometry_generation: int | None = None
     _sensor_projection: object | None = field(default=None, init=False, repr=False, compare=False)
     _binary_projection: object | None = field(default=None, init=False, repr=False, compare=False)

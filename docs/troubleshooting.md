@@ -356,14 +356,50 @@ Navigate to ABC Emergency, or manually:
 2. Click on your instance
 3. Click "Download Diagnostics"
 
-This file contains only status information:
+The `data` section of this file contains only status information:
 - Integration version
 - Instance mode (state, zone, or person) and the selected state code
 - Whether the instance is loaded and whether the last refresh succeeded
+- Coverage codes (see below)
 - Whether a person's location is available (person mode)
 - Incident counts: total, nearby, containing, inside a polygon, and by type
 
-It does not contain coordinates, zone or person names, person entity IDs, incident IDs, headlines, or raw upstream data.
+The `data` section does not contain coordinates, zone or person names, person entity IDs, incident IDs, headlines, or raw upstream data.
+
+**The statements above are about the `data` section only, not the whole file. Share only the `data` section.** Home Assistant adds other sections. On some versions, an `issues` section holds every ABC Emergency repair in the file of every entry. A "setup needs restoring" repair there can name the areas of another entry and holds its entry ID ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288)).
+
+This integration asks Home Assistant to redact the area names in that section. Home Assistant 2026.12.2 and earlier releases ignore the request. The change that reads it is in the Home Assistant development code ([home-assistant/core#196585](https://github.com/home-assistant/core/pull/196585)). The entry ID stays in the section even then.
+
+Before you share anything from a diagnostics file, delete everything except the `data` section. Your repair in Home Assistant does not change.
+
+### Coverage codes
+
+`coverage_status` and `coverage_reason` say how far the data can be trusted. They are not a warning level. No code proves that there are no warnings. `completeness_unverified` is the best result: the integration found no gap, but conflicting or undated source records can still hide a warning.
+
+| `coverage_status` | `coverage_reason` | What to do |
+|---|---|---|
+| `completeness_unverified` | `completeness_unverified` | Nothing to repair. Still follow official warnings. |
+| `incomplete` | `data_incomplete` | A state request or some records could not be read. Check your local emergency service. |
+| `failed`, `setup_failed` | `connection_failed` | Check the internet connection of Home Assistant. Check your local emergency service until it recovers. |
+| `failed`, `setup_failed` | `api_error` | ABC Emergency returned an error. Check your local emergency service until it recovers. |
+| `failed`, `setup_failed` | `rate_limited` | ABC Emergency asked for fewer requests. Wait. Do not reload repeatedly. |
+| `failed`, `setup_failed` | `processing_error`, `update_failed` | Check your local emergency service. If it continues, report it with the `data` section of this file only. |
+| `failed`, `setup_failed` | `location_source_missing` | The configured person entity is missing. Restore it or reconfigure the entry. |
+| `location_unavailable` | `location_unavailable` | The person has no GPS position. Turn on location for that person. |
+| `outside_coverage` | `outside_supported_area` | The person is outside Australia. Use a local warning service. |
+| `no_data` | `no_data` | The entry has no result. Reload it. |
+| `not_loaded` | `not_loaded` | The entry is disabled or not loaded. |
+
+`feed_incomplete` is `true` when a gap or failure is known, and `null` when completeness is unknown or the entry is not loaded. It is never `false`. `counts_basis` says what the reported counts stand for:
+
+| `counts_basis` | Meaning |
+|---|---|
+| `latest_check` | From the latest check. Completeness is not verified. |
+| `unconfirmed` | Warnings seen or retained. There can be more, and a retained one may no longer be active. |
+| `earlier_check` | From an earlier check: the latest one failed or lists none here. Kept until a later check without a gap lists none, or a restart. |
+| `null` | No data. |
+
+A zero or "not inside" value is always reported as `null`, because it proves nothing. Event types that the integration does not know are counted as `unrecognised`.
 
 ### Marker registry counts
 
@@ -383,7 +419,7 @@ Only `total` appears when the entry is not loaded, the last refresh failed, the 
 
 `unmatched_restored` does not mean that an incident has ended. The incident can be outside your radius, or ABC can omit it from a response. Check official emergency sources.
 
-**Include this when reporting issues.**
+**When you report an issue, include this as part of the `data` section. Do not share the whole file.**
 
 ---
 
@@ -420,7 +456,7 @@ If you can't resolve an issue:
    - Home Assistant version
    - Integration version
    - Debug logs
-   - Diagnostics download
+   - The `data` section of the diagnostics download only. Do not attach the whole file ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288))
    - Steps to reproduce
 
 3. **Create New Issue**

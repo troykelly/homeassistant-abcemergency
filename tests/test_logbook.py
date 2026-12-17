@@ -976,13 +976,16 @@ async def test_queued_example_is_not_lossless(
     assert len(sent) == expected
 
 
-def _documented_recorder_filter(index: int = 0, keep_anchor: bool = True) -> dict[str, object]:
-    """Test each published filter with and without the Person anchor."""
+def _documented_recorder_filter(index: int = 0) -> dict[str, object]:
+    """Read a Recorder example exactly as published."""
     text = (Path(__file__).parents[1] / "docs" / "activity-timeline.md").read_text()
     blocks = [b for b in re.findall(r"```yaml\n(.*?)```", text, re.S) if b.startswith("recorder:")]
-    if len(blocks) <= index:
-        return {}
-    config: dict[str, object] = yaml.safe_load(blocks[index])["recorder"]
+    return yaml.safe_load(blocks[index])["recorder"]
+
+
+def _custom_recorder_filter(index: int, keep_anchor: bool) -> dict[str, object]:
+    """Adapt the examples to test custom anchor and unrelated-entity choices."""
+    config = _documented_recorder_filter(index)
     anchor = "sensor.abc_emergency_alex_warning_activity"
     entities = config["include"]["entities"]
     if index == 1:
@@ -1008,17 +1011,29 @@ def _recorded_entity_ids(hass: HomeAssistant) -> set[str]:
 
 
 @pytest.mark.parametrize(
-    ("recorder_config", "rows_survive"),
+    ("recorder_config", "rows_survive", "as_published_zone_allowlist"),
     [
-        (_documented_recorder_filter(), True),
-        (_documented_recorder_filter(keep_anchor=False), False),
-        (_documented_recorder_filter(1), True),
-        (_documented_recorder_filter(1, keep_anchor=False), False),
+        (_documented_recorder_filter(), True, False),
+        (_custom_recorder_filter(0, keep_anchor=False), False, False),
+        (_custom_recorder_filter(1, keep_anchor=True), True, False),
+        (_custom_recorder_filter(1, keep_anchor=False), False, False),
+        (_documented_recorder_filter(1), False, True),
     ],
-    ids=["exclude-keeps-anchor", "exclude-anchor", "allowlist-anchor", "allowlist-no-anchor"],
+    ids=[
+        "published-exclude-keeps-anchor",
+        "custom-exclude-anchor",
+        "custom-allowlist-keeps-anchor",
+        "custom-allowlist-no-person-anchor",
+        "published-zone-only-allowlist",
+    ],
 )
 async def test_documented_recorder_filter_keeps_activity_only_with_the_anchor(
-    hass: HomeAssistant, recorder_mock: Recorder, feed: Feed, rows: Rows, rows_survive: bool
+    hass: HomeAssistant,
+    recorder_mock: Recorder,
+    feed: Feed,
+    rows: Rows,
+    rows_survive: bool,
+    as_published_zone_allowlist: bool,
 ) -> None:
     """Recorder drops an event whose entity_id it does not record."""
     hass.states.async_set(
@@ -1037,10 +1052,12 @@ async def test_documented_recorder_filter_keeps_activity_only_with_the_anchor(
         },
     )
     entry.add_to_hass(hass)
-    await _setup(hass, entry)
+    zone = _zone_entry(hass)
+    await _setup(hass, entry, zone)
     hass.states.async_set("sensor.unrelated", "2")
     feed.incidents = [_nearby(_incident("A", ADVICE, "Lane Cove Road"))]
     await _poll(hass, entry)
+    await _poll(hass, zone)
     anchor = "sensor.abc_emergency_alex_warning_activity"
 
     found = await rows(anchor)
@@ -1051,7 +1068,28 @@ async def test_documented_recorder_filter_keeps_activity_only_with_the_anchor(
     live = {e for e in hass.states.async_entity_ids() if "alex" in e and e != anchor}
     assert {e.split(".")[0] for e in live} >= {"person", "sensor", "binary_sensor", "geo_location"}
     assert {e for e in recorded if "alex" in e} == ({anchor} if rows_survive else set())
-    assert "sensor.unrelated" in recorded
+    zone_nearest = "sensor.abc_emergency_home_nearest_incident"
+    assert ("sensor.unrelated" in recorded) is not as_published_zone_allowlist
+    if as_published_zone_allowlist:
+        assert hass.states.get(anchor).state == "Event log"
+        assert {entity_id for entity_id in recorded if ".abc_emergency_home_" in entity_id} == {
+            zone_nearest,
+            HOME_ROWS,
+        }
+        assert len(await rows(HOME_ROWS)) == 1
+        persisted = await recorder_mock.async_add_executor_job(_stored_events, hass)
+        observations = {
+            event_type: payload
+            for event_type, data in persisted
+            if (payload := json.loads(data)).get("instance_type") == "person"
+        }
+        assert set(observations) == {"abc_emergency_new_incident", "abc_emergency_new_bushfire"}
+        assert all("entity_id" not in payload for payload in observations.values())
+        assert len({payload["incident_id"] for payload in observations.values()}) == 1
+
+        guide = (Path(__file__).parents[1] / "docs" / "activity-timeline.md").read_text()
+        privacy_guide = guide.split("### Keep a person's history out of the Recorder", 1)[1]
+        assert all(f"`{event_type}`" in privacy_guide for event_type in observations)
     hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
     for number in range(12):
         do_adhoc_statistics(hass, start=hour + timedelta(minutes=5 * number))
@@ -1061,6 +1099,10 @@ async def test_documented_recorder_filter_keeps_activity_only_with_the_anchor(
             await recorder_mock.async_add_executor_job(_statistic_rows, hass, hour, period, live)
             == set()
         )
+        if as_published_zone_allowlist:
+            assert await recorder_mock.async_add_executor_job(
+                _statistic_rows, hass, hour, period, {zone_nearest}
+            ) == {zone_nearest}
 
 
 def test_privacy_guidance_discloses_long_term_statistics() -> None:

@@ -63,8 +63,8 @@ establish identical behavior for other Core versions.
 
 ### Keep a person's history out of the Recorder
 
-Choose whether to keep this person's Activity. Keeping the `warning_activity` anchor stores its
-`Event log` state and associated warning events, which can still reveal containment or proximity.
+Choose whether to keep this person's linked Activity. Keeping the `warning_activity` anchor stores
+its `Event log` state and associated containment events, which can still reveal where the person was.
 For stronger privacy, leave that anchor enabled in Home Assistant but exclude it from Recorder:
 remove the `include` exception in the first example if you use the shown globs, or omit the anchor
 from an existing allowlist. Do not disable the entity as a substitute: events without an `entity_id`
@@ -126,7 +126,11 @@ What these filters change and do not change:
   rows or backups. The `recorder.purge_entities` action can delete selected past state rows; neither
   it nor normal retention deletes long-term statistics. Verify the old and current IDs before any cleanup.
 - The filters do not change live event payloads. Events without an entity link are not filtered by
-  these examples; excluding event types applies to all entries, including zones.
+  these examples. In particular, `abc_emergency_new_incident` and type-specific events such as
+  `abc_emergency_new_bushfire` have no `entity_id`, even with the anchor enabled. Either example can
+  still record them, revealing that a warning was nearby. To stop that, use `exclude.event_types`
+  with the generic event name **and** each relevant type-specific event name. This applies to all
+  entries, including zones, and doesn't remove previously recorded events or stop live automations.
 
 ### Long-term statistics stay until you delete them
 

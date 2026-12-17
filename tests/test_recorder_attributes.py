@@ -528,7 +528,7 @@ async def test_documented_person_recorder_filters(
         ),
     )
 
-    def stored_activity_anchors() -> set[str]:
+    def stored_activity_anchors() -> set[str | None]:
         with get_instance(hass).get_session() as session:
             payloads = session.scalars(
                 select(EventData.shared_data)
@@ -537,7 +537,7 @@ async def test_documented_person_recorder_filters(
                 .join(EventTypes, Events.event_type_id == EventTypes.event_type_id)
                 .where(EventTypes.event_type == "abc_emergency_inside_polygon")
             ).all()
-        return {json.loads(payload)["entity_id"] for payload in payloads}
+        return {json.loads(payload).get("entity_id") for payload in payloads}
 
     async with async_test_recorder(hass, config):
         with patch("custom_components.abcemergency.ABCEmergencyClient") as client_cls:
@@ -582,6 +582,22 @@ async def test_documented_person_recorder_filters(
             assert (
                 await get_instance(hass).async_add_executor_job(stored_activity_anchors) == expected
             )
+
+            if not keep_activity:
+                # Excluding a live anchor is not the same as disabling it.
+                registry.async_update_entity(
+                    person_anchor, disabled_by=er.RegistryEntryDisabler.USER
+                )
+                await _commit(hass)
+                assert hass.states.get(person_anchor) is None
+                freezer.tick(timedelta(minutes=5))
+                fetch.return_value = _feed(datetime.now(UTC).isoformat(), "extreme")
+                await hass.data[DOMAIN][entries[0].entry_id].async_refresh()
+                await _commit(hass)
+                assert await get_instance(hass).async_add_executor_job(stored_activity_anchors) == {
+                    zone_anchor,
+                    None,
+                }
 
 
 @pytest.mark.parametrize("exclusions", [False, True], ids=["before", "after"])

@@ -187,6 +187,7 @@ class BenchmarkResult(TypedDict):
     environment: dict[str, str]
     recorder_measurement: str
     repeats: int
+    fixture: str
     cases: dict[str, CaseResult]
     parity: dict[str, bool]
 
@@ -283,10 +284,10 @@ def _response(cards: list[tuple[int, str]], *, escalated: bool) -> bytes:
     ).encode()
 
 
-def _feeds(size: int, *, escalated: bool) -> dict[str, bytes]:
+def _feeds(size: int, *, escalated: bool, unique_ids: bool = False) -> dict[str, bytes]:
     """Split ``size`` distinct incidents between the NSW and ACT responses.
 
-    Every fifth incident belongs to the ACT. Incident 0 is also returned by the
+    Every fifth incident belongs to the ACT. By default incident 0 is also returned by the
     ACT query tagged ``act``. This conflicts with the NSW state tag, so it
     supplies a second observation for the same legacy marker ID. The NSW
     response also carries one ACT-tagged incident (which the NSW filter drops).
@@ -295,8 +296,10 @@ def _feeds(size: int, *, escalated: bool) -> dict[str, bytes]:
     if not act and size > 1:
         act = [size - 1]
     nsw_cards = [(index, "nsw") for index in range(size) if index not in act]
-    nsw_cards += [(index, "act") for index in act[:1]]
-    act_cards = [(0, "act"), *((index, "act") for index in act)]
+    act_cards = [(index, "act") for index in act]
+    if not unique_ids:
+        nsw_cards += [(index, "act") for index in act[:1]]
+        act_cards.insert(0, (0, "act"))
     return {
         "nsw": _response(nsw_cards, escalated=escalated),
         "act": _response(act_cards, escalated=escalated),
@@ -310,6 +313,7 @@ def _feeds(size: int, *, escalated: bool) -> dict[str, bytes]:
 class _Observer:
     """Counts the work the running integration really performs."""
 
+    unique_ids: bool = False
     counts: Counter[str] = field(default_factory=Counter)
     events: list[tuple[str, dict[str, object]]] = field(default_factory=list)
     update_started: float | None = None
@@ -598,7 +602,7 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
     recorder = get_instance(hass)
 
     for phase in ("initial", *["unchanged"] * repeats, "changed"):
-        observer.feeds = _feeds(size, escalated=phase == "changed")
+        observer.feeds = _feeds(size, escalated=phase == "changed", unique_ids=observer.unique_ids)
         observer.counts.clear()
         observer.reported_writes = 0
         observer.events.clear()
@@ -708,9 +712,9 @@ async def _run_in_home_assistant(
         await hass.async_stop(force=True)
 
 
-def _run_case(size: int, repeats: int) -> _CaseRun:
+def _run_case(size: int, repeats: int, *, unique_ids: bool) -> _CaseRun:
     """Run one case with the transport faked and the costly calls counted."""
-    observer = _Observer()
+    observer = _Observer(unique_ids=unique_ids)
 
     async def fake_request(
         _client: ABCEmergencyClient, _endpoint: str, params: dict[str, str] | None = None
@@ -800,7 +804,9 @@ def _environment() -> dict[str, str]:
     }
 
 
-def run_benchmark(*, sizes: Sequence[int] = (10, 1000), repeats: int = 5) -> BenchmarkResult:
+def run_benchmark(
+    *, sizes: Sequence[int] = (10, 1000), repeats: int = 5, unique_ids: bool = False
+) -> BenchmarkResult:
     """Run every size twice: once for timing, once for memory and repeat parity."""
     if not sizes or any(size <= 0 for size in sizes) or repeats <= 0:
         raise ValueError("sizes and repeats must be positive")
@@ -809,11 +815,11 @@ def run_benchmark(*, sizes: Sequence[int] = (10, 1000), repeats: int = 5) -> Ben
     unchanged = dict.fromkeys(("warnings", "containment", "ordering", "events", "states"), True)
     escalation_seen = True
     for size in sizes:
-        timed = _run_case(size, repeats)
+        timed = _run_case(size, repeats, unique_ids=unique_ids)
         # Tracing slows Python down, so memory is measured apart from timing.
         tracemalloc.start()
         try:
-            traced = _run_case(size, repeats)
+            traced = _run_case(size, repeats, unique_ids=unique_ids)
             _, peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()
@@ -856,6 +862,7 @@ def run_benchmark(*, sizes: Sequence[int] = (10, 1000), repeats: int = 5) -> Ben
         "environment": _environment(),
         "recorder_measurement": "local_sqlite_recorder",
         "repeats": repeats,
+        "fixture": "unique_ids" if unique_ids else "border_conflict",
         "cases": cases,
         "parity": {
             "repeat_runs": repeat_runs,
@@ -870,11 +877,18 @@ def main(argv: Sequence[str] | None = None) -> str:
     parser = argparse.ArgumentParser(description="Offline ABC Emergency refresh benchmark")
     parser.add_argument("--sizes", type=int, nargs="+", default=[10, 1000])
     parser.add_argument("--repeats", type=int, default=5, help="unchanged polls per case")
+    parser.add_argument(
+        "--unique-ids",
+        action="store_true",
+        help="omit cross-state duplicate cards to measure full geometry reuse",
+    )
     args = parser.parse_args(argv)
     # Keep stdout to the JSON report. Oversized attributes are counted, not logged.
     logging.basicConfig(level=logging.ERROR)
     report = json.dumps(
-        run_benchmark(sizes=args.sizes, repeats=args.repeats), indent=2, sort_keys=True
+        run_benchmark(sizes=args.sizes, repeats=args.repeats, unique_ids=args.unique_ids),
+        indent=2,
+        sort_keys=True,
     )
     print(report)
     return report

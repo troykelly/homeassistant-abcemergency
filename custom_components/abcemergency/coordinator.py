@@ -2579,6 +2579,30 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 # New containment or wasn't containing - no severity comparison
                 continue
 
+            previous_incident = self._previously_containing_incidents.get(incident_id)
+            if previous_incident is not None:
+                previous_issuer = previous_incident.source_name or previous_incident.source
+                current_issuer = incident.source_name or incident.source
+                issuer_changed = (
+                    previous_issuer not in ("", "Unknown")
+                    and current_issuer not in ("", "Unknown")
+                    and previous_issuer.casefold() != current_issuer.casefold()
+                )
+                event_type_changed = bool(
+                    previous_incident.event_type
+                    and incident.event_type
+                    and previous_incident.event_type.casefold() != incident.event_type.casefold()
+                )
+                timestamp_regressed = (
+                    previous_incident.updated is not None
+                    and incident.updated is not None
+                    and incident.updated < previous_incident.updated
+                )
+                if issuer_changed or event_type_changed or timestamp_regressed:
+                    # A reused source ID is not enough to establish continuity
+                    # when explicit issuer/type changed or its feed moved backward.
+                    continue
+
             # Check if alert level changed
             previous_tier = prev_state.get("official_warning_tier")
             current_tier = incident.official_warning_tier

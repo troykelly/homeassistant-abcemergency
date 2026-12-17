@@ -5093,6 +5093,53 @@ class TestContainmentEventEdgeCases:
         assert events[0].data["previous_official_warning_tier"] is None
         assert events[0].data["new_official_warning_tier"] == "Emergency Warning"
 
+    @pytest.mark.parametrize("identity_change", ["issuer", "event_type", "older_timestamp"])
+    async def test_severity_transition_requires_continuous_incident_identity(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+        identity_change: str,
+    ) -> None:
+        """Changed issuer/type or older update cannot inherit prior tier direction."""
+        previous = self._create_api_response(
+            "identity-transition", polygon_containing_sydney, "moderate", "Advice"
+        )
+        current = self._create_api_response(
+            "identity-transition", polygon_containing_sydney, "extreme", "Emergency Warning"
+        )
+        if identity_change == "issuer":
+            current["emergencies"][0]["cardBody"]["source"] = "Different Agency"
+        elif identity_change == "event_type":
+            current["emergencies"][0]["eventLabelPrepared"]["labelText"] = "Flood"
+            current["emergencies"][0]["cardBody"]["type"] = "Flood"
+        else:
+            current["emergencies"][0]["emergencyTimestampPrepared"]["updatedTime"] = (
+                "2024-01-14T01:00:00+00:00"
+            )
+            current["emergencies"][0]["emergencyTimestampPrepared"]["date"] = (
+                "2024-01-14T01:00:00+00:00"
+            )
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=[previous, current])
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert events == []
+
     @pytest.mark.parametrize(
         ("warning_level", "warning_text"),
         [

@@ -30,7 +30,9 @@ Import these ready-to-use blueprints with one click:
 
 ### Containment Safety Blueprints
 
-**Critical for life-safety.** These blueprints detect when you're actually **inside** emergency zones.
+These blueprints use containment sensors. Keep official warnings enabled.
+
+> **Inside Emergency Warning:** Do not rely on its button to identify the warning. If the feed link is missing or rejected, this blueprint can build a link from the incident ID or open the ABC Emergency homepage. Check official warnings directly for your location. This also applies to existing imports, even if you renamed the automation.
 
 See the **[Containment Safety Guide](containment-safety.md)** for comprehensive documentation.
 
@@ -81,7 +83,7 @@ Keep your other warnings enabled and follow official emergency warnings. This bl
 
 The messages render `notification_incident`, the single incident the integration selected for this location (official tier first). They do not use the nearest incident's headline, which may belong to an unrelated, lower-severity incident. The shipped Tiered Notifications blueprint triggers directly on that record's tier.
 
-`notification_incident` also carries `warning_url`: the exact ABC warning link for that incident, already validated (only `/emergency/` paths or `https://www.abc.net.au/` links; see [issue #140](https://github.com/troykelly/homeassistant-abcemergency/issues/140)). The shipped blueprint adds an `Open ABC warning` notification action with that link and omits the action entirely when the source carried no safe link, so a missing link never produces a misleading button:
+`notification_incident` also carries `warning_url` from the selected record. The integration checks the ABC host and `/emergency/warning/<id>` path format. It does not verify that the page matches the incident or that the warning is current. Check the area, headline and issuing authority before acting. Tiered Notifications omits `Open ABC warning` when `warning_url` is missing or rejected. This differs from the Inside Emergency Warning blueprint ([#140](https://github.com/troykelly/homeassistant-abcemergency/issues/140)):
 
 ```yaml
 variables:
@@ -828,6 +830,8 @@ When you're not just *near* an emergency, but actually **inside** the warning zo
 
 ### Critical Alert: Inside Emergency Warning Zone
 
+Unlike the imported blueprint, this YAML example omits the button when `warning_url` is empty. The alert still fires. Updating the integration does not replace an imported blueprint or a copied automation.
+
 This automation fires when the Emergency Warning containment sensor turns on. Check the official warning for protective actions; the automation does not infer evacuation or shelter instructions.
 
 ```yaml
@@ -1430,7 +1434,7 @@ the [containment event data](containment-safety.md#event-data-fields).
 | `size` | string \| null | Incident size (e.g., "500 ha") |
 | `source` | string \| null | Data source agency (e.g., "NSW Rural Fire Service") |
 | `updated` | string \| null | ISO 8601 timestamp of the source's last update, or null when the source gave no usable time (missing, malformed, without a time zone, or implausibly far in the future). Null means the age is unknown, not current; guard templates, for example `as_timestamp(trigger.event.data.updated, default=none)` |
-| `warning_url` | string \| null | Exact, validated ABC warning link for this incident, or null when the source carried no safe link (issue #140) |
+| `warning_url` | string \| null | ABC link from the record, checked for host and path format only, or null when missing or rejected (issue #140) |
 
 #### Severity Changed Event Additional Fields
 

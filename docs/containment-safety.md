@@ -45,6 +45,8 @@ This matters because:
 
 One-click import these safety blueprints into your Home Assistant:
 
+> **Inside Emergency Warning:** The button can open a link built from the incident ID if the feed link is missing or rejected. It can also open the ABC Emergency homepage. Do not assume the page matches the alert. Keep official warnings enabled and check your location directly with the issuing authority. This applies to existing imports too.
+
 | Blueprint | Description | Import |
 |-----------|-------------|--------|
 | **Entered Zone Alert** | Notify when entering any emergency zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_entered_zone.yaml) |
@@ -162,6 +164,8 @@ Events are NOT fired on the first data load after startup. This prevents false "
 ## Safety Automations
 
 ### Maximum Urgency: Inside Emergency Warning Zone
+
+Unlike the imported blueprint, this YAML example omits the button when `warning_url` is empty. The alert still fires. A link that passes the format check can still lead to a different warning. Check the location and headline. Updating the integration does not replace an imported blueprint or a copied automation.
 
 This is the most critical alert automation. It reports an Emergency Warning (red level) containment sensor and directs you to the issuing authority for protective actions. It does not infer evacuation or shelter instructions.
 

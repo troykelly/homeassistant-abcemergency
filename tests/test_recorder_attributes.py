@@ -9,18 +9,22 @@ integration's Recorder exclusions switched off ("before") and once as shipped
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Protocol
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import yaml
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant import loader
 from homeassistant.components.recorder import Recorder, get_instance, history
 from homeassistant.components.recorder.db_schema import (
+    EventData,
+    Events,
+    EventTypes,
     StateAttributes,
     States,
     StatesMeta,
@@ -40,14 +44,23 @@ from custom_components.abcemergency.binary_sensor import (
     ABCEmergencyBinarySensor,
     ABCEmergencyPersonBinarySensor,
 )
-from custom_components.abcemergency.const import CONF_ENTITY_SOURCE, CONF_PERSON_NAME, DOMAIN
+from custom_components.abcemergency.const import (
+    CONF_ENTITY_SOURCE,
+    CONF_PERSON_ENTITY_ID,
+    CONF_PERSON_NAME,
+    DOMAIN,
+)
 from custom_components.abcemergency.geo_location import (
     ABCEmergencyGeolocationEvent,
     ABCEmergencyPersonGeolocationEvent,
 )
 from custom_components.abcemergency.sensor import ABCEmergencyPersonSensor, ABCEmergencySensor
 
-RecorderContext = Callable[[HomeAssistant], AbstractAsyncContextManager[Recorder]]
+
+class RecorderContext(Protocol):
+    def __call__(
+        self, hass: HomeAssistant, config: dict[str, object] | None = None
+    ) -> AbstractAsyncContextManager[Recorder]: ...
 
 
 def test_person_recorder_documentation_matches_exclusions_and_remaining_risk() -> None:
@@ -319,8 +332,6 @@ async def test_person_mode_recorder_exposes_location_derived_states(
     mock_config_entry_data_person: dict[str, object],
 ) -> None:
     """Record synthetic two-position samples and characterize retained exposure."""
-    from custom_components.abcemergency.const import CONF_PERSON_ENTITY_ID
-
     freezer.move_to("2026-01-10 00:00:00+00:00")
     start = datetime.now(UTC)
     sample_times = (start, start + timedelta(minutes=5))
@@ -469,6 +480,124 @@ async def test_person_mode_recorder_exposes_location_derived_states(
             for state, _ in marker_rows
             if state not in {"unknown", "unavailable"}
         )
+
+
+@pytest.mark.parametrize("keep_activity", [True, False], ids=["keep-activity", "include-only"])
+async def test_documented_person_recorder_filters(
+    async_test_recorder: RecorderContext,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    mock_config_entry_data_person: dict[str, object],
+    mock_config_entry_data_zone: dict[str, object],
+    keep_activity: bool,
+) -> None:
+    """Apply the published YAML to real, loaded entries and read on-disk rows."""
+    guide = (Path(__file__).parents[1] / "docs" / "activity-timeline.md").read_text()
+    privacy = guide.split("### Keep a person's history out of the Recorder", 1)[1]
+    example = privacy.split("```yaml")[1 if keep_activity else 2].split("```", 1)[0]
+    config = yaml.safe_load(example)["recorder"]
+    person_id = "person.alex"
+    tracker_id = "device_tracker.alex_phone"
+    nearest = "sensor.abc_emergency_alex_nearest_incident"
+    marker = "geo_location.abc_emergency_alex_synthetic_small"
+    renamed_nearest = "sensor.alex_warning_distance"
+    renamed_marker = "geo_location.alex_warning_marker"
+    person_anchor = "sensor.abc_emergency_alex_warning_activity"
+    zone_anchor = "sensor.abc_emergency_home_warning_activity"
+    zone_nearest = "sensor.abc_emergency_home_nearest_incident"
+    freezer.move_to("2026-01-10 00:00:00+00:00")
+    entries = (
+        MockConfigEntry(
+            domain=DOMAIN,
+            data={
+                **mock_config_entry_data_person,
+                CONF_PERSON_ENTITY_ID: person_id,
+                CONF_PERSON_NAME: "Alex",
+                CONF_ENTITY_SOURCE: "abc_emergency_alex",
+            },
+            title="Alex",
+            unique_id="privacy-alex",
+            version=3,
+        ),
+        MockConfigEntry(
+            domain=DOMAIN,
+            data={**mock_config_entry_data_zone, CONF_ENTITY_SOURCE: SOURCE},
+            title="Home",
+            unique_id="privacy-home",
+            version=3,
+        ),
+    )
+
+    def stored_activity_anchors() -> set[str | None]:
+        with get_instance(hass).get_session() as session:
+            payloads = session.scalars(
+                select(EventData.shared_data)
+                .select_from(Events)
+                .join(EventData, Events.data_id == EventData.data_id)
+                .join(EventTypes, Events.event_type_id == EventTypes.event_type_id)
+                .where(EventTypes.event_type == "abc_emergency_inside_polygon")
+            ).all()
+        return {json.loads(payload).get("entity_id") for payload in payloads}
+
+    async with async_test_recorder(hass, config):
+        with patch("custom_components.abcemergency.ABCEmergencyClient") as client_cls:
+            fetch = AsyncMock(return_value=_feed(datetime.now(UTC).isoformat(), "extreme"))
+            client_cls.return_value.async_get_emergencies_by_state = fetch
+            for entity_id in (person_id, tracker_id):
+                hass.states.async_set(
+                    entity_id, "home", {"latitude": -33.8688, "longitude": 151.2093}
+                )
+            for entry in entries:
+                entry.add_to_hass(hass)
+                assert await hass.config_entries.async_setup(entry.entry_id)
+            await _commit(hass)
+
+            registry = er.async_get(hass)
+            registry.async_update_entity(nearest, new_entity_id=renamed_nearest)
+            registry.async_update_entity(marker, new_entity_id=renamed_marker)
+            await _commit(hass)
+            freezer.tick(timedelta(minutes=5))
+            hass.states.async_set(person_id, "not_home", {"latitude": -33.9, "longitude": 151.25})
+            fetch.return_value = _feed(datetime.now(UTC).isoformat(), "severe")
+            for entry in entries:
+                await hass.data[DOMAIN][entry.entry_id].async_refresh()
+            await _commit(hass)
+
+            assert float(hass.states.get(renamed_nearest).state) > 0
+            assert float(hass.states.get(renamed_marker).state) > 0
+            private_ids = [person_id, tracker_id, nearest, marker, renamed_nearest, renamed_marker]
+            private_ids += [
+                state.entity_id
+                for state in hass.states.async_all()
+                if ".abc_emergency_alex_" in state.entity_id and state.entity_id != person_anchor
+            ]
+            stored = await get_instance(hass).async_add_executor_job(
+                _stored_states, hass, [*private_ids, person_anchor, zone_anchor, zone_nearest]
+            )
+            assert {entity_id for entity_id in private_ids if stored[entity_id]} == set()
+            assert bool(stored[person_anchor]) is keep_activity
+            assert stored[zone_anchor]
+            assert stored[zone_nearest]
+            expected = {zone_anchor, person_anchor} if keep_activity else {zone_anchor}
+            assert (
+                await get_instance(hass).async_add_executor_job(stored_activity_anchors) == expected
+            )
+
+            if not keep_activity:
+                # Excluding a live anchor is not the same as disabling it.
+                registry.async_update_entity(
+                    person_anchor, disabled_by=er.RegistryEntryDisabler.USER
+                )
+                await _commit(hass)
+                assert hass.states.get(person_anchor) is None
+                freezer.tick(timedelta(minutes=5))
+                fetch.return_value = _feed(datetime.now(UTC).isoformat(), "extreme")
+                await hass.data[DOMAIN][entries[0].entry_id].async_refresh()
+                await _commit(hass)
+                assert await get_instance(hass).async_add_executor_job(stored_activity_anchors) == {
+                    zone_anchor,
+                    None,
+                }
 
 
 @pytest.mark.parametrize("exclusions", [False, True], ids=["before", "after"])

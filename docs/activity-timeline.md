@@ -37,18 +37,18 @@ Zone entries describe a configured place, so their events keep all these fields.
 What person events still show: the warning's ID, headline and type, and the time. A containment event
 means that the person was inside that warning's area. A new-incident event means that the warning was
 within the alert radius. Anyone with the database and the public warning areas can infer that much.
-To store none of it, list the `abc_emergency_*` event types under
+To stop recording these event types across all entries, list their exact names under
 [`recorder: exclude: event_types`](https://www.home-assistant.io/integrations/recorder/#exclude).
-That also removes the Activity rows, for all entries.
+That also stops new Activity rows of those types for zone entries.
 
-Events that an earlier version stored keep the exact values until the normal retention period
-removes them. To remove them sooner, run `recorder.purge` with `keep_days: 0`. This deletes all
-recorder states and events, not only this integration's. It keeps
-[long-term statistics](#long-term-statistics-stay-until-you-delete-them).
+These settings do not erase earlier events or redact their coordinates. Let normal retention remove
+them if you need to preserve other history. A global `recorder.purge` with `keep_days: 0` deletes
+other entries' and integrations' states and events too; it is not a selective cleanup and does not
+delete [long-term statistics](#long-term-statistics-stay-until-you-delete-them).
 
-**This privacy rule covers events only. State history still records location-related values.** The person
-entity records exact coordinates. A person entry's own entities also record location-derived native
-states and some attributes:
+**This privacy rule covers events only. State history still records location-related values by default.**
+Recorder can store exact coordinates from the tracked `person.*` entity. A person entry's own entities
+also record location-derived native states and some attributes:
 
 - the nearest incident sensor's native state is distance; other sensor states can vary with location,
 - binary-sensor states and remaining attributes may reveal alert/containment changes and associations,
@@ -63,18 +63,26 @@ establish identical behavior for other Core versions.
 
 ### Keep a person's history out of the Recorder
 
-**Do not exclude the `warning_activity` entity.** The Recorder drops every event whose `entity_id`
-it does not record, so excluding that entity removes the entry's Activity rows and stored events.
-Its own state history is only the text `Event log`.
+Choose whether to keep this person's linked Activity. Keeping the `warning_activity` anchor stores
+its `Event log` state and associated containment events, which can still reveal where the person was.
+For stronger privacy, leave that anchor enabled in Home Assistant but exclude it from Recorder:
+remove the `include` exception in the first example if you use the shown globs, or omit the anchor
+from an existing allowlist. Do not disable the entity as a substitute: events without an `entity_id`
+can still be recorded even with entity filters. If the anchor is renamed, update the filters to match.
 
 This [`recorder`](https://www.home-assistant.io/integrations/recorder/#exclude) example is for a
-person entry named `Alex`. It excludes the person and the entry's entities, and keeps the anchor:
+person entry named `Alex`. It excludes the person, their location source, and the entry's state
+history except the anchor. The last two explicit IDs are examples of renamed entities that would
+otherwise fall outside the globs. Replace the IDs and globs with those on your installation:
 
 ```yaml
 recorder:
   exclude:
     entities:
       - person.alex
+      - device_tracker.alex_phone
+      - sensor.alex_warning_distance
+      - geo_location.alex_warning_marker
     entity_globs:
       - sensor.abc_emergency_alex_*
       - binary_sensor.abc_emergency_alex_*
@@ -88,15 +96,19 @@ An entity listed under `include` `entities` is recorded even when an exclude glo
 these lines into your own `recorder` settings. Do not add the `include` part without the
 `entity_globs`: on its own, `include` records only what it lists.
 
-If you record an allowlist, with `include` and no exclusions, list the anchor in it and leave the
-person and the other entries' entities out:
+An exact, include-only entity allowlist is stronger against future renames: an unlisted ID won't
+start recording just because it changes. This separate example keeps only two example entities
+from the **zone** entry, including its Activity anchor. It does not keep the **person** anchor.
+Use this approach only if you want to maintain a global allowlist: all unlisted entity states and
+entity-linked activity across Home Assistant stop recording. Events with no `entity_id` are not
+filtered by an entity allowlist. Don't append this example to the earlier exclusion configuration.
 
 ```yaml
 recorder:
   include:
     entities:
-      - sensor.abc_emergency_alex_warning_activity
-      - sensor.unrelated  # replace with the entities that you want to keep
+      - sensor.abc_emergency_home_nearest_incident
+      - sensor.abc_emergency_home_warning_activity
 ```
 
 What these filters change and do not change:
@@ -105,11 +117,25 @@ What these filters change and do not change:
   live state, dashboards and automations are not affected. Statistics already kept stay: see below.
 - The person entity is not the only record of a position. Also exclude the `device_tracker` entities
   and any other sensor that reports the person's location.
-- The globs match entity IDs. A renamed entity, or a second person entry, needs its own line. Check
-  the History page after a restart.
-- Past states stay until the normal retention period removes them. The `recorder.purge_entities`
-  action deletes them sooner. Neither deletes long-term statistics.
-- The filters do not change what events contain.
+- The globs match entity IDs, not names, devices, or config entries. The marker prefix can differ from
+  the sensor prefix. Check actual IDs (including markers) in Developer Tools > States. Add any
+  planned renamed ID to the exclusions and restart Home Assistant before renaming, or recording can
+  resume. Check each person entry separately and verify History and Activity after generating a new
+  sample.
+- Back up before changing Recorder settings. An exclusion changes **future writes**, not existing
+  rows or backups. The `recorder.purge_entities` action can delete selected past state rows; neither
+  it nor normal retention deletes long-term statistics. Verify the old and current IDs before any cleanup.
+- The filters do not change live event payloads. Events without an entity link are not filtered by
+  these examples. In particular, `abc_emergency_new_incident` and every type-specific companion have
+  no `entity_id`, even with the anchor enabled. Either example can still record them, revealing
+  that a warning was nearby. To stop recording known types, use Recorder `exclude.event_types` with
+  the exact generic event name **and** each exact companion name, not a wildcard. A companion name
+  is `abc_emergency_new_` plus the feed label (`eventLabelPrepared.labelText`, not `cardBody.type`)
+  converted to lowercase with each space replaced by `_`. For example, `Bushfire` produces
+  `abc_emergency_new_bushfire`, and `Bush Fire` produces `abc_emergency_new_bush_fire`. If the feed
+  adds or changes a label, the new companion can be recorded until its exact name is excluded.
+  These exclusions apply to all entries, including zones, and don't remove previously recorded events
+  or stop live automations.
 
 ### Long-term statistics stay until you delete them
 

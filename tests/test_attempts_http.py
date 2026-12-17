@@ -18,6 +18,7 @@ from homeassistant.components.http.auth import async_sign_path
 from homeassistant.core import HomeAssistant
 from homeassistant.loader import async_get_integration
 from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency import _attempts as attempts
 from custom_components.abcemergency import _attempts_http as transport
@@ -88,6 +89,7 @@ async def http(hass: HomeAssistant) -> None:
 async def bound_journal(
     hass: HomeAssistant, http: None, hass_read_only_user: User
 ) -> AsyncIterator[BoundJournal]:
+    MockConfigEntry(domain=DOMAIN, entry_id=ENTRY).add_to_hass(hass)
     ctx = BoundJournal(
         hass_read_only_user.id,
         attempts.Snapshot("synthetic-generation", monotonic() + 600, (NORTH, SOUTH)),

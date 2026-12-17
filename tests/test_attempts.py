@@ -6,14 +6,20 @@ import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from pathlib import Path
 from stat import S_IMODE
 from time import monotonic
 
 import pytest
+from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.core import HomeAssistant
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components import abcemergency
 from custom_components.abcemergency import _attempts as attempts
+from custom_components.abcemergency.const import DOMAIN
+from custom_components.abcemergency.coordinator import STORAGE_KEY_PREFIX
 
 ENTRY = "synthetic-entry"
 ALICE = "synthetic-alice"
@@ -78,6 +84,25 @@ class Context:
 @pytest.fixture(autouse=True)
 def isolate_storage(hass: HomeAssistant, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
+    for entry_id in (ENTRY, "synthetic-other-entry"):
+        add_entry(hass, entry_id)
+
+
+def add_entry(
+    hass: HomeAssistant, entry_id: str, *, disabled: bool = False, domain: str = DOMAIN
+) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=domain,
+        entry_id=entry_id,
+        disabled_by=ConfigEntryDisabler.USER if disabled else None,
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+def journal_path(hass: HomeAssistant, entry_id: str) -> Path:
+    key = sha256(entry_id.encode()).hexdigest()
+    return Path(hass.config.path(".storage", f"abcemergency.attempts.{key}"))
 
 
 @pytest.fixture
@@ -611,3 +636,218 @@ async def test_unverified_handoff_stays_unknown(backend: tuple[Context, attempts
         is attempts.Outcome.UNKNOWN
     )
     assert await store.async_attempt(NORTH, ALICE, CHANNEL, send()) is None
+
+
+@pytest.mark.parametrize("kind", ["valid", "unreadable", "corrupt", "absent"])
+async def test_ha_deletion_only_unlinks_the_target_journal(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """HA deletes even a disabled entry without opening or initializing a journal."""
+    entry = add_entry(hass, "synthetic-disabled", disabled=True)
+    target = journal_path(hass, entry.entry_id)
+    ctx = Context()
+    neighbor = await ctx.open(hass, entry="synthetic-other-entry")
+    assert neighbor is not None
+    ctx.set(SOUTH)
+    assert await neighbor.async_refresh()
+    if kind == "valid":
+        # Create a structurally valid synthetic fixture without enabling the disabled entry.
+        target.write_bytes(journal_path(hass, "synthetic-other-entry").read_bytes())
+        target.chmod(0o600)
+    elif kind in {"unreadable", "corrupt"}:
+        target.write_bytes(b"invalid synthetic bytes")
+        target.chmod(0o000 if kind == "unreadable" else 0o600)
+
+    def no_load(_disk: attempts._Disk, _initialize: bool) -> attempts._State:
+        pytest.fail("entry deletion must not load or create an attempts store")
+
+    monkeypatch.setattr(attempts._Disk, "load", no_load)
+    assert await hass.config_entries.async_remove(entry.entry_id) == {"require_restart": False}
+    assert hass.config_entries.async_get_entry(entry.entry_id) is None
+    assert not target.exists()
+    assert files(hass) == [journal_path(hass, "synthetic-other-entry")]
+    assert await neighbor.async_refresh()
+
+
+@pytest.mark.parametrize("boundary", ["open", "reservation"])
+async def test_ha_deletion_drains_pending_owner_before_unlink(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    """Remove cannot return before I/O drains or permit output from a stale owner."""
+    ctx = Context()
+    ctx.set(NORTH)
+    target = journal_path(hass, ENTRY)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    hook_started = asyncio.Event()
+    orig = hass.async_add_executor_job
+    store = await ctx.open(hass) if boundary == "reservation" else None
+    if store is not None:
+        assert await store.async_refresh()
+
+    async def gated(func: Callable[..., object], *args: object) -> object:
+        entered.set()
+        await release.wait()
+        return await orig(func, *args)
+
+    with monkeypatch.context() as patch:
+        # Gate only the owner invocation, not HA's actual config-entry deletion.
+        patch.setattr(hass, "async_add_executor_job", gated)
+        operation = asyncio.create_task(
+            store.async_attempt(NORTH, ALICE, CHANNEL, lambda: pytest.fail("handoff after removal"))
+            if store is not None
+            else ctx.open(hass)
+        )
+        await asyncio.wait_for(entered.wait(), 5)
+    original_hook = abcemergency.async_remove_entry
+
+    async def observed_hook(owner: HomeAssistant, entry: MockConfigEntry) -> None:
+        hook_started.set()
+        await original_hook(owner, entry)
+
+    monkeypatch.setattr(abcemergency, "async_remove_entry", observed_hook)
+    removal = asyncio.create_task(hass.config_entries.async_remove(ENTRY))
+    try:
+        await asyncio.wait_for(hook_started.wait(), 5)
+        assert not removal.done()
+        with pytest.raises(attempts.AttemptsUnavailable):
+            await ctx.open(hass)
+    finally:
+        release.set()
+        results = await asyncio.gather(operation, removal, return_exceptions=True)
+    assert results[1] == {"require_restart": False}
+    if store is not None:
+        assert results[0] is None
+        assert not await store.async_refresh()
+    else:
+        assert isinstance(results[0], attempts.AttemptsUnavailable)
+    assert hass.config_entries.async_get_entry(ENTRY) is None
+    assert not target.exists()
+    with pytest.raises(attempts.AttemptsUnavailable):
+        await ctx.open(hass)
+
+
+async def test_enabled_open_rejects_missing_or_foreign_config_entry(hass: HomeAssistant) -> None:
+    ctx = Context()
+    add_entry(hass, "synthetic-foreign", domain="fake_domain")
+    for entry_id in ("synthetic-unregistered", "synthetic-foreign"):
+        assert await ctx.open(hass, entry=entry_id, enabled=False) is None
+        with pytest.raises(attempts.AttemptsUnavailable):
+            await ctx.open(hass, entry=entry_id)
+    assert not files(hass)
+
+
+async def test_ha_deletion_logs_sanitized_unlink_failure_and_blocks_reopen(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    ctx = Context()
+    store = await ctx.open(hass)
+    assert store is not None
+    journal = journal_path(hass, ENTRY)
+
+    def failed(_disk: attempts._Disk) -> None:
+        raise PermissionError("private synthetic path")
+
+    monkeypatch.setattr(attempts._Disk, "remove", failed)
+    assert await hass.config_entries.async_remove(ENTRY) == {"require_restart": False}
+    assert journal.exists()
+    assert "Could not remove the private ABC Emergency attempts journal" in caplog.text
+    assert "private synthetic path" not in caplog.text
+    assert not await store.async_refresh()
+    with pytest.raises(attempts.AttemptsUnavailable):
+        await ctx.open(hass)
+
+
+async def test_cancelled_removal_hook_keeps_single_unlink_and_retirement(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancellation cannot reopen a registered but retired entry or drop cleanup."""
+    entry = hass.config_entries.async_get_entry(ENTRY)
+    assert entry is not None
+    ctx = Context()
+    store = await ctx.open(hass)
+    assert store is not None
+    expected = journal_path(hass, ENTRY)
+    unlink_started = asyncio.Event()
+    release = asyncio.Event()
+    count = 0
+    original = hass.async_add_executor_job
+
+    async def gated(func: Callable[..., None], *args: object) -> None:
+        nonlocal count
+        count += 1
+        unlink_started.set()
+        await release.wait()
+        await original(func, *args)
+
+    monkeypatch.setattr(hass, "async_add_executor_job", gated)
+    removal = asyncio.create_task(attempts.async_remove_entry_journal(hass, entry))
+    await asyncio.wait_for(unlink_started.wait(), 5)
+    removal.cancel()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await removal
+        with pytest.raises(attempts.AttemptsUnavailable):
+            await ctx.open(hass)
+        assert not await store.async_refresh()
+        repeated = asyncio.create_task(attempts.async_remove_entry_journal(hass, entry))
+        await asyncio.sleep(0)
+        assert not repeated.done()
+    finally:
+        release.set()
+    await repeated
+    assert count == 1
+    assert not expected.exists()
+    assert hass.config_entries.async_get_entry(ENTRY) is entry
+    with pytest.raises(attempts.AttemptsUnavailable):
+        await ctx.open(hass)
+
+
+@pytest.mark.parametrize("history_fails", [False, True])
+async def test_ha_removal_cancellation_does_not_strand_history(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    hass_storage: dict[str, object],
+    caplog: pytest.LogCaptureFixture,
+    history_fails: bool,
+) -> None:
+    """The actual removal hook must finish both cleanups after cancellation."""
+    ctx = Context()
+    store = await ctx.open(hass)
+    assert store is not None
+    journal = journal_path(hass, ENTRY)
+    history_key = f"{STORAGE_KEY_PREFIX}_{ENTRY}"
+    hass_storage[history_key] = {"synthetic": "history"}
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    original = hass.async_add_executor_job
+
+    if history_fails:
+
+        async def failed_history(_hass: HomeAssistant, _entry_id: str) -> None:
+            raise PermissionError("private history failure")
+
+        monkeypatch.setattr(
+            abcemergency.ABCEmergencyCoordinator, "async_remove_entry_storage", failed_history
+        )
+
+    async def gated(func: Callable[..., object], *args: object) -> object:
+        if getattr(func, "__name__", "") == "remove":
+            entered.set()
+            await release.wait()
+        return await original(func, *args)
+
+    monkeypatch.setattr(hass, "async_add_executor_job", gated)
+    removal = asyncio.create_task(hass.config_entries.async_remove(ENTRY))
+    await asyncio.wait_for(entered.wait(), 5)
+    removal.cancel()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await removal
+    finally:
+        release.set()
+    await hass.async_block_till_done()
+    assert not journal.exists()
+    assert (history_key in hass_storage) is history_fails
+    assert ("Could not finish ABC Emergency storage removal" in caplog.text) is history_fails
+    assert "private history failure" not in caplog.text

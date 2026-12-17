@@ -64,11 +64,20 @@ establish identical behavior for other Core versions.
 ### Keep a person's history out of the Recorder
 
 Choose whether to keep this person's linked Activity. Keeping the `warning_activity` anchor stores
-its `Event log` state and associated containment events, which can still reveal where the person was.
+its `Event log` state and associated containment and new-incident events, which can reveal where the person was.
 For stronger privacy, leave that anchor enabled in Home Assistant but exclude it from Recorder:
 remove the `include` exception in the first example if you use the shown globs, or omit the anchor
 from an existing allowlist. Do not disable the entity as a substitute: events without an `entity_id`
 can still be recorded even with entity filters. If the anchor is renamed, update the filters to match.
+
+On versions after 0.4.70, both the generic and type-specific new-incident events for a person carry
+the enabled anchor's `entity_id`. This is the warning activity sensor, not the tracked person.
+Recorder checks it just as it does for containment. Existing filters that omit the anchor will now
+lose these new records. The live events still fire; check custom consumers that require an exact
+set of keys or rely on `entity_id` being absent. Event triggers that filter on that ID can now match.
+Both events for one sighting use the ID at first dispatch. The next sighting uses the current ID.
+A renamed ID can itself reveal personal information.
+This adds no new Activity rows and does not change zone or state events.
 
 This [`recorder`](https://www.home-assistant.io/integrations/recorder/#exclude) example is for a
 person entry named `Alex`. It excludes the person, their location source, and the entry's state
@@ -126,8 +135,9 @@ What these filters change and do not change:
   rows or backups. The `recorder.purge_entities` action can delete selected past state rows; neither
   it nor normal retention deletes long-term statistics. Verify the old and current IDs before any cleanup.
 - The filters do not change live event payloads. Events without an entity link are not filtered by
-  these examples. In particular, `abc_emergency_new_incident` and every type-specific companion have
-  no `entity_id`, even with the anchor enabled. Either example can still record them, revealing
+  these examples. On 0.4.70 and earlier, or if the person anchor is disabled or missing,
+  `abc_emergency_new_incident` and its type-specific companions have no `entity_id`.
+  Either example can then still record them, revealing
   that a warning was nearby. To stop recording known types, use Recorder `exclude.event_types` with
   the exact generic event name **and** each exact companion name, not a wildcard. A companion name
   is `abc_emergency_new_` plus the feed label (`eventLabelPrepared.labelText`, not `cardBody.type`)

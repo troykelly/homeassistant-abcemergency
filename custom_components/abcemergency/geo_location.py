@@ -303,10 +303,10 @@ class ABCEmergencyGeolocationEvent(
 
 
 class ABCEmergencyPersonGeolocationEvent(ABCEmergencyGeolocationEvent):
-    """Person-mode marker with direction excluded from Recorder history."""
+    """Avoid recording the incident point alongside a person's distance."""
 
     _unrecorded_attributes = ABCEmergencyGeolocationEvent._unrecorded_attributes | frozenset(
-        {"direction"}
+        {"direction", "latitude", "longitude"}
     )
 
 

@@ -475,6 +475,11 @@ async def test_person_mode_recorder_exposes_location_derived_states(
         assert len(marker_rows) >= 2
         assert all("direction" not in attrs for _, attrs in marker_rows)
         assert "direction" in live_marker_attrs
+        # A single history row must not pair the person's distance with
+        # the public incident point. Keep coordinates on the live map.
+        assert {"latitude", "longitude"} <= live_marker_attrs.keys()
+        assert all({"latitude", "longitude"}.isdisjoint(attrs) for _, attrs in marker_rows)
+        assert any("alert_level" in attrs for _, attrs in marker_rows)
         assert all(
             float(state) == round(float(state), 1)
             for state, _ in marker_rows
@@ -664,6 +669,7 @@ async def test_recorder_rows_across_polls_and_restart(
             assert "direction" in zone_history[live_zone_nearest.entity_id][0][1]
             assert "nearest_distance_km" in zone_history[live_zone_binary.entity_id][0][1]
             assert "direction" in zone_history[SMALL_GEO][0][1]
+            assert {"latitude", "longitude"} <= zone_history[SMALL_GEO][0][1].keys()
 
             # The same warnings age across polls; the last poll downgrades one.
             for level in ("extreme", "extreme", "extreme", "severe"):

@@ -8,15 +8,19 @@ ABC Emergency entities publish their full attributes in the live state, for map 
 
 | Entities | Attributes not recorded |
 |----------|-------------------------|
-| `geo_location` markers | `geojson`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction` |
+| `geo_location` markers | `geojson`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction`, `latitude`, `longitude` |
 | Sensors | `incidents`, `notification_incident`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction`, `distance_km`, `nearest_distance_km`, `nearest_direction` |
 | Binary sensors | `incidents` (including nested `instructions` and `warning_age_text`); person-mode also excludes `nearest_distance_km`, `nearest_direction` |
 
 These attributes remain available in live states but are omitted from Recorder history for the applicable entry types. The additional position-derived attribute exclusions apply only to person-mode entities; zone Recorder attributes and all entity native states remain unchanged.
 
-Other attributes remain in Recorder unless covered by the broad Home Assistant size limit. In particular, applicable binary sensor `count`, `nearest_headline`, `containing_count`, warning level/tier fields, sensor `inside_count`/`nearby_count` and warning-tier summary fields, marker incident latitude/longitude, and published `entity_ids`/`containing_entity_ids` can remain recorded. Availability and incident presence affect which attributes exist on an individual row. Existing native entity state values are also retained normally.
+Other attributes remain in Recorder unless covered by the broad Home Assistant size limit. In particular, applicable binary sensor `count`, `nearest_headline`, `containing_count`, warning level/tier fields, sensor `inside_count`/`nearby_count` and warning-tier summary fields, zone and state marker incident latitude/longitude, and published `entity_ids`/`containing_entity_ids` can remain recorded. Availability and incident presence affect which attributes exist on an individual row. Existing native entity state values are also retained normally.
 
 ## Person-location privacy limitation
+
+New Person marker history omits the incident's `latitude` and `longitude` attributes. This removes the map point from the row that stores the person's distance to it. Live maps and automations still receive both coordinates. History tools that plot past Person markers from these attributes may no longer show them. Old rows, backups and traces are not changed.
+
+This does **not** make the distance anonymous. A marker ID, warning link, headline, public report or another entry's history may identify the same point. Removing attributes can also bring a row below Recorder's 16 KiB limit, so other details such as the incident summary may now be saved. Exclude the whole entity if you do not want its history.
 
 Person-mode live entities include values derived from the tracked person's current location. Recorder stores native entity states even when an entity excludes attributes. In particular, `sensor.*_nearest_incident` stores its numeric distance as its state, and each person-mode `geo_location.*` marker stores a distance state rounded to one decimal place (km). A marker's `latitude` and `longitude` identify the public incident, not the tracked person. Person-only direction and nearest-distance attributes are omitted from Recorder rows, but native marker states and nearest-distance sensor states remain recorded. Excluding a whole entity is required to keep native state values out of future history. Zone attribute and state history is preserved.
 

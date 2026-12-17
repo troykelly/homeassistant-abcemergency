@@ -678,14 +678,22 @@ async def test_tied_stale_cancellation_does_not_replace_nearest_positive(
 
 
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("separate", [False, True])
 async def test_partial_duplicate_reorder_keeps_retained_area_and_its_own_source(
     hass: HomeAssistant,
     fetch: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
     mock_config_entry_data_zone: dict[str, object],
     reverse: bool,
+    separate: bool,
 ) -> None:
     """Malformed event metadata and an old cancellation cannot borrow a retained area."""
     area_feature = _feature("same", orgName="Synthetic area agency")
+    states = ["nsw", "qld", "vic"]
+    monkeypatch.setattr(
+        "custom_components.abcemergency.coordinator.get_states_for_radius",
+        lambda *_: states[::-1] if reverse else states,
+    )
     _respond(fetch, _feed(_card("same", "Advice"), features=[area_feature]))
     coordinator = await _load(hass, mock_config_entry_data_zone)
     cancellation = _card(
@@ -697,14 +705,27 @@ async def test_partial_duplicate_reorder_keeps_retained_area_and_its_own_source(
     )
     active = _card("same", geometry=_point(), cardBody={"status": "Active"})
     malformed_label = _card("same", eventLabelPrepared={"labelText": []})
-    rows = [cancellation, malformed_label, active]
-    _respond(
-        fetch,
-        _feed(
-            *(rows[::-1] if reverse else rows), features=[_feature("same", orgName="Point agency")]
-        ),
-        outage=True,
-    )
+    rows = [cancellation, malformed_label]
+
+    async def partial(state: str) -> object:
+        if state == "nsw":
+            return _feed(active, features=[_feature("same", orgName="Point agency")])
+        if state == "qld":
+            return _feed(*(rows[::-1] if reverse else rows))
+        raise ABCEmergencyConnectionError("Synthetic outage")
+
+    if separate:
+        fetch.side_effect = partial
+    else:
+        rows.append(active)
+        _respond(
+            fetch,
+            _feed(
+                *(rows[::-1] if reverse else rows),
+                features=[_feature("same", orgName="Point agency")],
+            ),
+            outage=True,
+        )
     await _poll(hass, coordinator)
     assert coordinator.data.feed_incomplete and coordinator.data.ambiguous_ids
     assert _sensor(hass, NEARBY) == "on" and _sensor(hass, INSIDE) != "on"
@@ -714,11 +735,13 @@ async def test_partial_duplicate_reorder_keeps_retained_area_and_its_own_source(
     assert [
         (i.source_name, i.official_warning_tier) for i in coordinator.data.containing_incidents
     ] == [("Synthetic area agency", "Advice")]
-    assert _marker(hass, "same")["source_name"] == "Point agency"
+    # The original one-response fixture cannot prove which card owns the
+    # feature's issuer. Assert its absence, not a guessed Point attribution.
+    assert _marker(hass, "same").get("source_name") == ("Point agency" if separate else None)
     assert _marker(hass, "same")["status"] == "Active"
     nearest = hass.states.get("sensor.abc_emergency_home_nearest_incident")
     assert nearest is not None
-    assert nearest.attributes["source_name"] == "Point agency"
+    assert nearest.attributes.get("source_name") == ("Point agency" if separate else None)
     assert nearest.attributes["official_warning_tier"] == "Emergency Warning"
     assert not nearest.attributes["notification_incident"]["contains_point"]
 

@@ -22,6 +22,7 @@ class ValidatedFeed:
     blocked: set[str] = field(default_factory=set)
     conflicting: set[str] = field(default_factory=set)
     unreadable: set[str] = field(default_factory=set)
+    unreadable_cards: set[str] = field(default_factory=set)
     malformed: bool = False
 
     def reject(self, incident_id: str | None) -> None:
@@ -62,6 +63,8 @@ def validate_search_feed(response: object) -> ValidatedFeed:
             cleaned = _safe_card(raw, feed)
             if cleaned is None:
                 feed.malformed = True
+                # A feature for this ID might describe this omitted card.
+                feed.unreadable_cards.add(incident_id)
                 continue
             feed.emergencies.append(cleaned)
 

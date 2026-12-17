@@ -1533,20 +1533,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
-        valid_feeds = []
-        blocked: set[str] = set()
         for state, response, err in results:
             if err is not None:
                 failures.append((state, err))
                 continue
             feed = self._validated_observation_feed(response)
-            # A local conflict cannot discredit a separately paired observation.
-            blocked.update(feed.blocked)
-            valid_feeds.append((state, feed))
-
-        for state, feed in valid_feeds:
-            feed.blocked.update(blocked)
-            feed.discard_blocked()
             observations.extend(self._state_observations(feed, state))
 
         # Partial failure keeps successful incidents (issue #122), but the snapshot is
@@ -1602,15 +1593,51 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         feed = validate_search_feed(response)
         if feed.malformed:
             self._note_malformed_feed()
-        self._identity_conflicts.update(feed.conflicting)
+        self._identity_conflicts.update(feed.conflicting | feed.blocked)
         self._raw_identity_uncertain |= not isinstance(response, dict) or _has_ambiguous_ids(
             response
         )
         return feed
 
     def _state_observations(self, feed: ValidatedFeed, state: str) -> list[_SourceObservation]:
-        cards = self._filter_emergencies_by_state(feed.emergencies, feed.features, state)
-        return self._pair_observations(cards, feed.features)
+        first_card: dict[str, Emergency] = {}
+        disputed: set[str] = set()
+        for card in feed.emergencies:
+            incident_id = card["id"]
+            if (
+                first_card.setdefault(incident_id, card) != card
+                or incident_id in feed.unreadable_cards
+            ):
+                disputed.add(incident_id)
+        if not disputed:
+            cards = self._filter_emergencies_by_state(feed.emergencies, feed.features, state)
+            return self._pair_observations(cards, feed.features)
+
+        self._identity_conflicts.update(disputed)
+        self._last_feed_incomplete = True
+        # A shared feature cannot supply issuer or tier to any one of these
+        # cards. Preserve the existing state filter and negative authority
+        # conservatively: neither may become positive evidence on detachment.
+        quarantined = {
+            feature["id"]
+            for feature in feed.features
+            if feature["id"] in disputed
+            and (
+                (
+                    (feature_state := feature["properties"].get("state"))
+                    and feature_state.lower() != state.lower()
+                )
+                or (
+                    (alert_type := feature["properties"].get("alertType"))
+                    and alert_type.casefold() not in {"warning", "watch", "advice"}
+                )
+            )
+        }
+        features = [feature for feature in feed.features if feature["id"] not in disputed]
+        cards = self._filter_emergencies_by_state(
+            [card for card in feed.emergencies if card["id"] not in quarantined], features, state
+        )
+        return self._pair_observations(cards, features)
 
     @staticmethod
     def _pair_observations(

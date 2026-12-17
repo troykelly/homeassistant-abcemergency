@@ -1056,6 +1056,11 @@ async def test_documented_recorder_filter_keeps_activity_only_with_the_anchor(
     await _setup(hass, entry, zone)
     hass.states.async_set("sensor.unrelated", "2")
     feed.incidents = [_nearby(_incident("A", ADVICE, "Lane Cove Road"))]
+    if as_published_zone_allowlist:
+        spaced_label = _nearby(_incident("B", ADVICE, "Second Road"))
+        # Only the feed label differs; cardBody.type is unchanged.
+        spaced_label["eventLabelPrepared"] = {"icon": "fire", "labelText": "Bush Fire"}
+        feed.incidents.append(spaced_label)
     await _poll(hass, entry)
     await _poll(hass, zone)
     anchor = "sensor.abc_emergency_alex_warning_activity"
@@ -1076,20 +1081,25 @@ async def test_documented_recorder_filter_keeps_activity_only_with_the_anchor(
             zone_nearest,
             HOME_ROWS,
         }
-        assert len(await rows(HOME_ROWS)) == 1
+        assert len(await rows(HOME_ROWS)) == 2
         persisted = await recorder_mock.async_add_executor_job(_stored_events, hass)
-        observations = {
-            event_type: payload
+        observations = [
+            (event_type, payload)
             for event_type, data in persisted
             if (payload := json.loads(data)).get("instance_type") == "person"
+        ]
+        assert len(observations) == 4
+        assert {(event_type, payload["event_type"]) for event_type, payload in observations} == {
+            ("abc_emergency_new_incident", "Bushfire"),
+            ("abc_emergency_new_bushfire", "Bushfire"),
+            ("abc_emergency_new_incident", "Bush Fire"),
+            ("abc_emergency_new_bush_fire", "Bush Fire"),
         }
-        assert set(observations) == {"abc_emergency_new_incident", "abc_emergency_new_bushfire"}
-        assert all("entity_id" not in payload for payload in observations.values())
-        assert len({payload["incident_id"] for payload in observations.values()}) == 1
+        assert all("entity_id" not in payload for _, payload in observations)
 
         guide = (Path(__file__).parents[1] / "docs" / "activity-timeline.md").read_text()
         privacy_guide = guide.split("### Keep a person's history out of the Recorder", 1)[1]
-        assert all(f"`{event_type}`" in privacy_guide for event_type in observations)
+        assert all(f"`{event_type}`" in privacy_guide for event_type, _ in observations)
     hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
     for number in range(12):
         do_adhoc_statistics(hass, start=hour + timedelta(minutes=5 * number))

@@ -126,11 +126,16 @@ What these filters change and do not change:
   rows or backups. The `recorder.purge_entities` action can delete selected past state rows; neither
   it nor normal retention deletes long-term statistics. Verify the old and current IDs before any cleanup.
 - The filters do not change live event payloads. Events without an entity link are not filtered by
-  these examples. In particular, `abc_emergency_new_incident` and type-specific events such as
-  `abc_emergency_new_bushfire` have no `entity_id`, even with the anchor enabled. Either example can
-  still record them, revealing that a warning was nearby. To stop that, use `exclude.event_types`
-  with the generic event name **and** each relevant type-specific event name. This applies to all
-  entries, including zones, and doesn't remove previously recorded events or stop live automations.
+  these examples. In particular, `abc_emergency_new_incident` and every type-specific companion have
+  no `entity_id`, even with the anchor enabled. Either example can still record them, revealing
+  that a warning was nearby. To stop recording known types, use Recorder `exclude.event_types` with
+  the exact generic event name **and** each exact companion name, not a wildcard. A companion name
+  is `abc_emergency_new_` plus the feed label (`eventLabelPrepared.labelText`, not `cardBody.type`)
+  converted to lowercase with each space replaced by `_`. For example, `Bushfire` produces
+  `abc_emergency_new_bushfire`, and `Bush Fire` produces `abc_emergency_new_bush_fire`. If the feed
+  adds or changes a label, the new companion can be recorded until its exact name is excluded.
+  These exclusions apply to all entries, including zones, and don't remove previously recorded events
+  or stop live automations.
 
 ### Long-term statistics stay until you delete them
 

@@ -322,10 +322,15 @@ def test_summary_fails_closed(
 
 
 @pytest.mark.parametrize("incomplete", [None, True, False])
+@pytest.mark.parametrize("code", ["not_loaded", "location_unverified"])
 def test_summary_preserves_only_allowlisted_booleans(
-    incomplete: bool | None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    incomplete: bool | None,
+    code: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     payload = json.loads(_SUMMARY_INPUT)
+    payload["data"].update(coverage_status=code, coverage_reason=code)
     payload["data"]["feed_incomplete"] = incomplete
     raw = json.dumps(payload).encode()
     result = _run_summary(raw)
@@ -336,8 +341,8 @@ def test_summary_preserves_only_allowlisted_booleans(
     assert exit_info.value.code == 0
     stdout, stderr = capsys.readouterr()
     expected: dict[str, str | bool] = {
-        "coverage_status": "not_loaded",
-        "coverage_reason": "not_loaded",
+        "coverage_status": code,
+        "coverage_reason": code,
         "loaded": False,
     }
     if incomplete is not None:

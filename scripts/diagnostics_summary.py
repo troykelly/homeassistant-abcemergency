@@ -23,6 +23,7 @@ _REASONS = {
     "failed": _FAILURE_REASONS,
     "no_data": {"no_data"},
     "location_unavailable": {"location_unavailable"},
+    "location_unverified": {"location_unverified"},
     "outside_coverage": {"outside_supported_area"},
     "incomplete": {"data_incomplete"},
     "completeness_unverified": {"completeness_unverified"},

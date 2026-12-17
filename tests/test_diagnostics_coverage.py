@@ -15,7 +15,9 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import HomeAssistant
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
 
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
@@ -154,6 +156,122 @@ def _coverage(report: dict[str, object]) -> tuple[object, object, object, object
         report["feed_incomplete"],
         report["counts_basis"],
     )
+
+
+@pytest.mark.parametrize(
+    ("change", "available"),
+    [
+        ("unavailable", False),
+        ("missing", False),
+        ("moved", True),
+        ("replacement", True),
+        ("gps-aba", True),
+        ("identical", True),
+    ],
+)
+async def test_http_diagnostics_after_live_person_change_without_poll(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    change: str,
+    available: bool,
+) -> None:
+    assert await async_setup_component(hass, "diagnostics", {})
+    fetch.return_value = _response(_emergency())
+    attributes = {
+        "latitude": LATITUDE,
+        "longitude": LONGITUDE,
+        "id": "private-person-id",
+        "source": "device_tracker.private_source",
+    }
+    # Freeze just the State revision clock, not HTTP auth or scheduler time.
+    timestamp = 1769490000.0
+    hass.states.async_set(PERSON, "not_home", attributes, timestamp=timestamp)
+    entry = _person_entry()
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    snapshot = coordinator.data
+    requests = fetch.await_count
+    client = await hass_client()
+    url = f"/api/diagnostics/config_entry/{entry.entry_id}"
+    before = await client.get(url)
+    assert before.status == 200
+    previous = (await before.json())["data"]
+    assert previous["counts_basis"] == "latest_check"
+    assert previous["nearby_count"] == 1
+    assert previous["location_available"] is True
+
+    if change == "unavailable":
+        hass.states.async_set(PERSON, "unavailable", attributes, timestamp=timestamp)
+    elif change == "missing":
+        hass.states.async_remove(PERSON)
+    elif change == "moved":
+        hass.states.async_set(
+            PERSON, "not_home", {**attributes, "latitude": 51.5}, timestamp=timestamp
+        )
+    elif change == "replacement":
+        hass.states.async_remove(PERSON)
+        hass.states.async_set(
+            PERSON, "not_home", {**attributes, "id": "private-replacement"}, timestamp=timestamp
+        )
+    elif change == "gps-aba":
+        hass.states.async_set(
+            PERSON, "not_home", {**attributes, "latitude": 51.5}, timestamp=timestamp
+        )
+        hass.states.async_set(PERSON, "not_home", attributes, timestamp=timestamp)
+    else:
+        hass.states.async_set(PERSON, "not_home", attributes, timestamp=timestamp)
+    response = await client.get(url)
+    assert response.status == 200
+    report = (await response.json())["data"]
+    assert report["last_refresh_succeeded"] is True
+    assert report["location_available"] is available
+    if change == "identical":
+        assert report["counts_basis"] == "latest_check"
+        assert report["coverage_status"] == "completeness_unverified"
+    else:
+        assert report["counts_basis"] == "earlier_check"
+        expected = "location_unverified" if available else "location_unavailable"
+        assert report["coverage_status"] == report["coverage_reason"] == expected
+        assert report["marker_registry"] == {"total": previous["marker_registry"]["total"]}
+    assert report["nearby_count"] == 1
+    assert fetch.await_count == requests
+    assert coordinator.data is snapshot
+    for secret in (PERSON, "private", "Wallaby", "AUREMER", "151.2", "51.5"):
+        assert secret not in json.dumps(report)
+
+    if available:
+        # Recovery here is a poll at the original supported location.
+        hass.states.async_set(PERSON, "not_home", attributes, timestamp=timestamp)
+        await _refresh(hass, entry)
+        recovered_response = await client.get(url)
+        recovered = (await recovered_response.json())["data"]
+        assert recovered["counts_basis"] == "latest_check"
+
+
+async def test_live_diagnostics_does_not_match_a_changed_target(
+    hass: HomeAssistant, fetch: AsyncMock
+) -> None:
+    """Check the synchronous boundary before HA reloads the updated entry."""
+    _place_person(hass, LATITUDE, LONGITUDE)
+    entry = _person_entry()
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    original = hass.states.get(PERSON)
+    assert original is not None
+    replacement = "person.private_other_target"
+    hass.states.async_set(
+        replacement,
+        original.state,
+        original.attributes,
+        context=original.context,
+        timestamp=original.last_updated.timestamp(),
+    )
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_PERSON_ENTITY_ID: replacement}
+    )
+    assert coordinator.person_diagnostics_location() == (True, False)
+    await hass.async_block_till_done()
 
 
 async def test_clean_empty_check_reports_no_absence(hass: HomeAssistant, fetch: AsyncMock) -> None:

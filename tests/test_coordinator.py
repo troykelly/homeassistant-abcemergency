@@ -5057,6 +5057,50 @@ class TestContainmentEventEdgeCases:
         await hass.async_block_till_done()
         assert events == []
 
+    async def test_issuer_candidate_must_repeat_same_identity(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+    ) -> None:
+        """A→B→C→C confirms only C and does not create cross-issuer events."""
+
+        def response(issuer: str, text: str, timestamp: str) -> dict:
+            result = self._create_api_response(
+                "issuer-sequence",
+                polygon_containing_sydney,
+                "extreme" if text == "Emergency Warning" else "moderate",
+                text,
+            )
+            result["emergencies"][0]["cardBody"]["source"] = issuer
+            result["emergencies"][0]["emergencyTimestampPrepared"]["updatedTime"] = timestamp
+            return result
+
+        snapshots = [
+            response("Agency A", "Advice", "2024-01-15T01:00:00+00:00"),
+            response("Agency B", "Emergency Warning", "2024-01-15T02:00:00+00:00"),
+            response("Agency C", "Advice", "2024-01-15T03:00:00+00:00"),
+            response("Agency C", "Emergency Warning", "2024-01-15T04:00:00+00:00"),
+        ]
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=snapshots)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        for _ in snapshots:
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert events == []
+
     async def test_first_official_warning_after_untiered_observation_emits_positive(
         self,
         hass: HomeAssistant,
@@ -5138,6 +5182,272 @@ class TestContainmentEventEdgeCases:
         await hass.async_block_till_done()
         await coordinator.async_refresh()
         await hass.async_block_till_done()
+        assert events == []
+
+    @pytest.mark.parametrize(
+        ("start_text", "stale_text", "fresh_text", "recovery_text", "direction"),
+        [
+            (
+                "Emergency Warning",
+                "Advice",
+                "Emergency Warning",
+                "Advice",
+                False,
+            ),
+            (
+                "Advice",
+                "Emergency Warning",
+                "Advice",
+                "Emergency Warning",
+                True,
+            ),
+        ],
+    )
+    async def test_timestamp_rollback_stays_quarantined_until_fresh_baseline(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+        start_text: str,
+        stale_text: str,
+        fresh_text: str,
+        recovery_text: str,
+        direction: bool,
+    ) -> None:
+        """Repeated rollback cannot regain a false direction; fresh baseline recovers."""
+
+        def response(text: str, timestamp: str) -> dict:
+            result = self._create_api_response(
+                "timestamp-watermark",
+                polygon_containing_sydney,
+                "extreme" if text == "Emergency Warning" else "moderate",
+                text,
+            )
+            result["emergencies"][0]["emergencyTimestampPrepared"]["date"] = timestamp
+            result["emergencies"][0]["emergencyTimestampPrepared"]["updatedTime"] = timestamp
+            return result
+
+        snapshots = [
+            response(start_text, "2024-01-15T05:00:00+00:00"),
+            response(stale_text, "2024-01-15T03:00:00+00:00"),
+            response(recovery_text, "2024-01-15T01:00:00+00:00"),
+            response(fresh_text, "2024-01-15T04:00:00+00:00"),
+            response(recovery_text, "2024-01-15T05:00:00+00:00"),
+            response(fresh_text, "2024-01-15T06:00:00+00:00"),
+            response(recovery_text, "2024-01-15T07:00:00+00:00"),
+        ]
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=snapshots)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        for _ in snapshots:
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert len(events) == 1
+        assert events[0].data["updated"] == "2024-01-15T07:00:00+00:00"
+        assert events[0].data["escalated"] is direction
+
+    async def test_untiered_fresh_timestamp_keeps_tier_gap_semantics(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+    ) -> None:
+        """A fresh untiered snapshot must not erase a previous known-tier gap."""
+
+        def response(level: str, text: str, timestamp: str) -> dict:
+            result = self._create_api_response(
+                "untiered-fresh", polygon_containing_sydney, level, text
+            )
+            result["emergencies"][0]["emergencyTimestampPrepared"]["updatedTime"] = timestamp
+            return result
+
+        warning = response("extreme", "Emergency Warning", "2024-01-15T05:00:00+00:00")
+        rollback = response("moderate", "Advice", "2024-01-15T01:00:00+00:00")
+        untiered = response("minor", "", "2024-01-15T06:00:00+00:00")
+        restored = response("extreme", "Emergency Warning", "2024-01-15T07:00:00+00:00")
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=[warning, rollback, untiered, restored]
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        for _ in range(4):
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert events == []
+
+    @pytest.mark.parametrize("timestamp", ["2024-01-15T03:00:00+00:00", None])
+    async def test_rollback_quarantine_requires_strictly_newer_timestamp(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+        timestamp: str | None,
+    ) -> None:
+        """Equal or absent timestamps cannot clear a poisoned direction baseline."""
+
+        def response(text: str, value: str | None) -> dict:
+            result = self._create_api_response(
+                "rollback-equal",
+                polygon_containing_sydney,
+                "extreme" if text == "Emergency Warning" else "moderate",
+                text,
+            )
+            if value is not None:
+                result["emergencies"][0]["emergencyTimestampPrepared"]["updatedTime"] = value
+            else:
+                result["emergencies"][0]["emergencyTimestampPrepared"].pop("updatedTime")
+            return result
+
+        snapshots = [
+            response("Emergency Warning", "2024-01-15T04:00:00+00:00"),
+            response("Advice", "2024-01-15T02:00:00+00:00"),
+            response("Advice", "2024-01-15T02:00:00+00:00"),
+            response("Advice", timestamp),
+        ]
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=snapshots)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        for _ in snapshots:
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert events == []
+
+    async def test_issuer_mismatch_does_not_replace_previous_tier_before_next_poll(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+    ) -> None:
+        """One rejected issuer observation does not become the event baseline."""
+        advice = self._create_api_response(
+            "issuer-watermark", polygon_containing_sydney, "moderate", "Advice"
+        )
+        changed_issuer = self._create_api_response(
+            "issuer-watermark", polygon_containing_sydney, "extreme", "Emergency Warning"
+        )
+        changed_issuer["emergencies"][0]["cardBody"]["source"] = "Different Agency"
+        emergency = self._create_api_response(
+            "issuer-watermark", polygon_containing_sydney, "extreme", "Emergency Warning"
+        )
+        emergency["emergencies"][0]["cardBody"]["source"] = "Different Agency"
+        emergency["emergencies"][0]["emergencyTimestampPrepared"]["date"] = (
+            "2024-01-15T02:00:00+00:00"
+        )
+        emergency["emergencies"][0]["emergencyTimestampPrepared"]["updatedTime"] = (
+            "2024-01-15T02:00:00+00:00"
+        )
+        emergency_again = self._create_api_response(
+            "issuer-watermark", polygon_containing_sydney, "extreme", "Emergency Warning"
+        )
+        emergency_again["emergencies"][0]["cardBody"]["source"] = "Different Agency"
+        emergency_again["emergencies"][0]["emergencyTimestampPrepared"]["updatedTime"] = (
+            "2024-01-15T03:00:00+00:00"
+        )
+        emergency_later = self._create_api_response(
+            "issuer-watermark", polygon_containing_sydney, "moderate", "Advice"
+        )
+        emergency_later["emergencies"][0]["cardBody"]["source"] = "Different Agency"
+        emergency_later["emergencies"][0]["emergencyTimestampPrepared"]["updatedTime"] = (
+            "2024-01-15T04:00:00+00:00"
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=[advice, changed_issuer, emergency, emergency_again, emergency_later]
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        for _ in range(5):
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert len(events) == 1
+        assert events[0].data["previous_alert_text"] == "Emergency Warning"
+        assert events[0].data["escalated"] is False
+
+    async def test_identity_candidate_rejected_when_timestamp_regresses(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+    ) -> None:
+        """A stale snapshot cannot confirm a candidate issuer as the baseline."""
+
+        def response(issuer: str, timestamp: str, text: str) -> dict:
+            result = self._create_api_response(
+                "issuer-stale",
+                polygon_containing_sydney,
+                "extreme" if text == "Emergency Warning" else "moderate",
+                text,
+            )
+            result["emergencies"][0]["cardBody"]["source"] = issuer
+            result["emergencies"][0]["emergencyTimestampPrepared"]["updatedTime"] = timestamp
+            return result
+
+        snapshots = [
+            response("NSW RFS", "2024-01-15T03:00:00+00:00", "Advice"),
+            response("Different Agency", "2024-01-15T04:00:00+00:00", "Emergency Warning"),
+            response("Different Agency", "2024-01-15T01:00:00+00:00", "Advice"),
+            response("Different Agency", "2024-01-15T05:00:00+00:00", "Emergency Warning"),
+        ]
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=snapshots)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        for _ in snapshots:
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
         assert events == []
 
     @pytest.mark.parametrize(

@@ -1172,6 +1172,7 @@ class TestContainmentBinarySensorDescriptions:
             feed_incomplete=True, alert_unclassified=True, highest_alert_level=AlertLevel.ADVICE
         )
         coordinator.last_update_success = True
+        coordinator.setup_interrupted = False
         mock_config_entry_zone = MockConfigEntry(
             domain=DOMAIN,
             data={

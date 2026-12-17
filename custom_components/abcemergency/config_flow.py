@@ -7,6 +7,7 @@ and configure each accordingly.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
@@ -23,7 +24,7 @@ from homeassistant.const import (
     CONF_LONGITUDE,
 )
 from homeassistant.core import callback
-from homeassistant.data_entry_flow import AbortFlow
+from homeassistant.data_entry_flow import AbortFlow, InvalidData, UnknownFlow
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
@@ -123,7 +124,7 @@ _DEFAULT_SHARED_RADIUS = 50
 _ACTION_FIELDS = ("radius_action", *(f"radius_action_{number}" for number in range(2, 11)))
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Coroutine, Mapping
 
     from homeassistant.config_entries import ConfigFlowContext
     from homeassistant.data_entry_flow import FlowHandler
@@ -410,6 +411,114 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         """Initialize the config flow."""
         self._data: dict[str, Any] = {}
+        # Outcome of the running submit: a form, an error, or None.
+        self._submit: asyncio.Future[ConfigFlowResult | Exception | None] | None = None
+        self._removed = asyncio.Event()
+        # Request task and unique ID of the submit that claimed the flow.
+        self._submit_task: asyncio.Task[object] | None = None
+        self._submit_unique_id: str | None = None
+
+    @callback
+    def async_remove(self) -> None:
+        """Wake joined submits when Home Assistant removes the flow."""
+        self._removed.set()
+
+    async def _submit_once(
+        self,
+        step: Callable[[dict[str, Any] | None], Coroutine[None, None, ConfigFlowResult]],
+        user_input: dict[str, Any] | None,
+    ) -> ConfigFlowResult:
+        """Run one submit of an entry-creating step at a time; later ones join it.
+
+        The frontend can send one Enter press twice. A joined submit does not
+        read its input, fetch or create. It gets the form or error of the first
+        submit, or a silent reply if the first submit ends the flow.
+        """
+        if user_input is None:
+            return await step(None)
+        if (running := self._submit) is not None:
+            if not self._submit_was_lost(running):
+                return await self._join_submit(running)
+            self._release_submit()
+
+        # Claim before the first await, so no second submit can pass.
+        running = self._submit = asyncio.get_running_loop().create_future()
+        self._submit_task = asyncio.current_task()
+        self._submit_unique_id = self.unique_id
+        outcome: ConfigFlowResult | Exception | None = None
+        ends_flow = False
+        try:
+            result = await step(user_input)
+            # The dialog was closed during the step. Core 2024.12 would still
+            # create the entry; newer Core raises the same error itself.
+            if self._removed.is_set() and result["type"] is not _core_flow.FlowResultType.ABORT:
+                raise UnknownFlow
+            ends_flow = result["type"] is not _core_flow.FlowResultType.FORM
+            outcome = None if ends_flow else result
+            return result
+        except AbortFlow:
+            ends_flow = True
+            raise
+        except Exception as err:
+            outcome = err
+            raise
+        finally:
+            if not ends_flow:
+                # Form, error or cancellation: allow a new submit.
+                self._release_submit()
+            running.set_result(outcome)
+
+    def _release_submit(self) -> None:
+        """Drop the claim and the unique ID that the claiming submit set."""
+        self._submit = None
+        if self.unique_id != self._submit_unique_id:
+            self.context["unique_id"] = self._submit_unique_id
+
+    def _submit_was_lost(
+        self, running: asyncio.Future[ConfigFlowResult | Exception | None]
+    ) -> bool:
+        """Return True if a finishing submit ended but the flow is still open.
+
+        Home Assistant cancels a request when its client disconnects. If that
+        happens while it creates the entry, the flow is not removed.
+        """
+        task = self._submit_task
+        assert task is not None
+        # The same task can only submit again after its earlier submit ended.
+        return running.done() and (task.done() or task is asyncio.current_task())
+
+    async def _join_submit(
+        self, running: asyncio.Future[ConfigFlowResult | Exception | None]
+    ) -> ConfigFlowResult:
+        """Wait for the first submit and answer as it did."""
+        # Shield: cancelling this request must not cancel the shared future.
+        outcome = await asyncio.shield(running)
+        if isinstance(outcome, Exception):
+            raise outcome
+        if outcome is not None:
+            return outcome
+        if self._submit is running:
+            # The first submit ends the flow. Entry setup can still be running,
+            # so wait and keep the dialog busy.
+            await self._wait_for_end_of_submit()
+            if self._removed.is_set():
+                # HTTP 400 with no errors. The dialog shows nothing for it, so
+                # it cannot matter which of the two responses arrives first.
+                raise InvalidData(
+                    "Duplicate submit", path=None, error_message=None, schema_errors={}
+                )
+        # The first submit was cancelled. Show the form again; create nothing.
+        assert self.cur_step is not None
+        return self.cur_step
+
+    async def _wait_for_end_of_submit(self) -> None:
+        """Wait until the flow is removed or the request that ends it is over."""
+        assert self._submit_task is not None
+        removed = asyncio.create_task(self._removed.wait())
+        try:
+            await asyncio.wait({removed, self._submit_task}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            removed.cancel()
 
     async def async_step_user(
         self,
@@ -461,6 +570,10 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         user_input: dict[str, Any] | None = None,
     ) -> ConfigFlowResult:
         """Handle state selection for state instance."""
+        return await self._submit_once(self._state_step, user_input)
+
+    async def _state_step(self, user_input: dict[str, Any] | None) -> ConfigFlowResult:
+        """Validate the chosen state and create its entry."""
         errors: dict[str, str] = {}
 
         if user_input is not None:
@@ -488,6 +601,9 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 errors["base"] = "unknown"
 
             if not errors:
+                # Another flow can take this target during the API call. Home
+                # Assistant would then replace that entry.
+                self._abort_if_unique_id_configured()
                 self._data[CONF_STATE] = state
                 state_name = STATE_NAMES.get(state, state.upper())
                 title = f"ABC Emergency ({state_name})"
@@ -590,6 +706,8 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
 
     def _radius_save(self, values: Mapping[str, float]) -> ConfigFlowResult:
         """Create the zone or person entry with the chosen radii."""
+        if self._radius_prefix and self.unique_id is not None:
+            self._abort_if_unique_id_configured()
         self._data.update({key: values[name] for name, (key, _) in _RADII.items()})
         if self._data[CONF_INSTANCE_TYPE] == INSTANCE_TYPE_PERSON:
             name = self._data.get(CONF_PERSON_NAME, "Person")
@@ -600,9 +718,21 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(title=title, data=self._data)
 
     async_step_zone_radius_mode = _RadiusSteps._radius_mode
-    async_step_zone_radius = _RadiusSteps._radius_separate
+
+    async def async_step_zone_radius(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Set each radius of the zone separately; submit creates the entry."""
+        return await self._submit_once(self._radius_separate, user_input)
+
     async_step_zone_radius_all = _RadiusSteps._radius_all
-    async_step_zone_radius_review = _RadiusSteps._radius_act
+
+    async def async_step_zone_radius_review(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Run the zone review action; confirm creates the entry."""
+        return await self._submit_once(self._radius_act, user_input)
+
     async_step_zone_radius_edit = _RadiusSteps._radius_edit
 
     async def async_step_person(
@@ -658,9 +788,21 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         )
 
     async_step_person_radius_mode = _RadiusSteps._radius_mode
-    async_step_person_radius = _RadiusSteps._radius_separate
+
+    async def async_step_person_radius(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Set each radius of the person separately; submit creates the entry."""
+        return await self._submit_once(self._radius_separate, user_input)
+
     async_step_person_radius_all = _RadiusSteps._radius_all
-    async_step_person_radius_review = _RadiusSteps._radius_act
+
+    async def async_step_person_radius_review(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Run the person review action; confirm creates the entry."""
+        return await self._submit_once(self._radius_act, user_input)
+
     async_step_person_radius_edit = _RadiusSteps._radius_edit
 
     async def async_step_reconfigure(

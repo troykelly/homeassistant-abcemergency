@@ -291,6 +291,7 @@ def mock_coordinator(
     coordinator = MagicMock()
     coordinator.data = mock_coordinator_data
     coordinator.last_update_success = True
+    coordinator.setup_interrupted = False
     set_live_markers(coordinator)
     return coordinator
 
@@ -303,6 +304,7 @@ def mock_coordinator_state(
     coordinator = MagicMock()
     coordinator.data = mock_coordinator_data_state
     coordinator.last_update_success = True
+    coordinator.setup_interrupted = False
     set_live_markers(coordinator)
     return coordinator
 
@@ -315,6 +317,7 @@ def mock_coordinator_empty(
     coordinator = MagicMock()
     coordinator.data = mock_coordinator_data_empty
     coordinator.last_update_success = True
+    coordinator.setup_interrupted = False
     set_live_markers(coordinator)
     return coordinator
 
@@ -409,6 +412,7 @@ def mock_coordinator_with_containment(
     coordinator = MagicMock()
     coordinator.data = mock_coordinator_data_with_containment
     coordinator.last_update_success = True
+    coordinator.setup_interrupted = False
     set_live_markers(coordinator)
     return coordinator
 

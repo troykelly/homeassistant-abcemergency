@@ -388,6 +388,15 @@ pulse without changing color, while an on/off-only light stays steadily on.
 Device behavior and availability vary; this cannot keep a light lit through
 power loss, failed commands, or other automations changing it.
 
+The blueprint and warning-level example check that the same `none` transition
+still holds after a short pause and that the emergency warning sensor is `off`
+before turning a light off. These sensors should monitor the same location.
+A new warning or confirmed clear can supersede a running pulse; if the emergency
+binary sensor starts a pulse before the level sensor reports `extreme`, the
+level change can replace that pulse with steady red. Attribute-only updates do
+not interrupt a pulse. An automation that stops or cannot confirm a clear may
+leave the previous light setting in place. Do not use a light as proof of safety.
+
 Existing Home Assistant installations keep their local blueprint copy. Re-import
 the updated blueprint to overwrite that copy, then reload automations. For
 automations or scripts copied from the examples, update their YAML and reload
@@ -433,9 +442,11 @@ automation:
   # Set light color based on warning level
   - id: abc_emergency_lights_color
     alias: "ABC Emergency - Warning Level Light Color"
+    mode: restart
     trigger:
       - platform: state
         entity_id: sensor.abc_emergency_home_highest_alert_level
+        to: ["extreme", "severe", "moderate", "none"]
     action:
       - choose:
           - conditions:
@@ -476,6 +487,15 @@ automation:
                 entity_id: sensor.abc_emergency_home_highest_alert_level
                 state: "none"
             sequence:
+              - delay:
+                  milliseconds: 100
+              - condition: template
+                value_template: >-
+                  {{ is_state(trigger.entity_id, 'none') and
+                     states[trigger.entity_id].last_changed == trigger.to_state.last_changed }}
+              - condition: state
+                entity_id: binary_sensor.abc_emergency_home_emergency_warning
+                state: "off"
               - service: light.turn_off
                 target:
                   entity_id: light.status_lamp
@@ -566,18 +586,37 @@ automation:
 
 ## All-Clear Notification
 
-Notify when an emergency threat has passed.
+The example briefly waits and checks that the same `off` transition still
+holds, with `none` on the highest alert level and `off` on the emergency
+warning sensor, before sending a notification. Use sensors for the same location.
+Brief false clears, new warnings, and unavailable data can prevent the
+notification. This cannot recall a notification already sent, and the absence
+of alerts here is not proof of safety. Update and reload any copy of this
+example in your Home Assistant automations to use the check.
 
 ```yaml
 automation:
   - id: abc_emergency_all_clear
     alias: "ABC Emergency - All Clear"
+    mode: restart
     trigger:
       - platform: state
         entity_id: binary_sensor.abc_emergency_home_active_alert
         from: "on"
         to: "off"
     action:
+      - delay:
+          milliseconds: 100
+      - condition: template
+        value_template: >-
+          {{ is_state(trigger.entity_id, 'off') and
+             states[trigger.entity_id].last_changed == trigger.to_state.last_changed }}
+      - condition: state
+        entity_id: sensor.abc_emergency_home_highest_alert_level
+        state: "none"
+      - condition: state
+        entity_id: binary_sensor.abc_emergency_home_emergency_warning
+        state: "off"
       - service: notify.mobile_app_your_phone
         data:
           title: "All Clear"

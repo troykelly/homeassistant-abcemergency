@@ -1919,8 +1919,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         nearest_incident: EmergencyIncident | None = None
         nearest_distance: float | None = None
         if all_incidents:
-            nearest_incident = all_incidents[0]
+            ordered_incidents = iter(all_incidents)
+            nearest_incident = next(ordered_incidents)
             nearest_distance = nearest_incident.distance_km
+            # Keep the nearest ID and distance, but use the same conservative
+            # projection as markers for conflicting observations at that distance.
+            tied_observations = [nearest_incident]
+            for incident in ordered_incidents:
+                if incident.distance_km != nearest_distance:
+                    break
+                if incident.id == nearest_incident.id:
+                    tied_observations.append(incident)
+            if len(tied_observations) > 1:
+                nearest_incident = _project_incidents(tied_observations)[0]
 
         # One notification incident per update across containment OR proximity.
         notification_incident = select_notification_incident(containing_incidents, nearby_incidents)

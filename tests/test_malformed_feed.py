@@ -642,6 +642,112 @@ async def test_cancellation_cannot_clear_independently_observed_warning(
 
 
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("updated", [{"updatedTime": "2024-02-02T03:04:05Z"}, None, []])
+async def test_tied_stale_cancellation_does_not_replace_nearest_positive(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_zone: dict[str, object],
+    reverse: bool,
+    updated: object,
+) -> None:
+    """A tied same-ID cancellation cannot displace the positive on a sensor."""
+    cancellation = _card(
+        "same",
+        "",
+        headline="Synthetic cancellation",
+        cardBody={"status": "Cancelled"},
+        emergencyTimestampPrepared={"updatedTime": "2024-02-01T03:04:05Z"},
+    )
+    active = _card("same", headline="Synthetic active warning", cardBody={"status": "Active"})
+    if updated is not None:
+        active["emergencyTimestampPrepared"] = updated
+    rows = [cancellation, active]
+    _respond(fetch, _feed(*(rows[::-1] if reverse else rows)))
+    coordinator = await _load(hass, mock_config_entry_data_zone)
+    assert coordinator.data.feed_incomplete and coordinator.data.ambiguous_ids
+    assert _sensor(hass, NEARBY) == _sensor(hass, INSIDE) == "on"
+    assert _marker(hass, "same")["status"] == "Active"
+    state = hass.states.get("sensor.abc_emergency_home_nearest_incident")
+    assert state is not None
+    assert state.attributes["headline"] == "Synthetic active warning"
+    assert state.attributes["official_warning_tier"] == "Emergency Warning"
+    assert state.attributes["warning_freshness"] == (
+        "stale" if isinstance(updated, dict) else "unknown"
+    )
+    assert (state.attributes["warning_age_seconds"] is None) == (not isinstance(updated, dict))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_partial_duplicate_reorder_keeps_retained_area_and_its_own_source(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_zone: dict[str, object],
+    reverse: bool,
+) -> None:
+    """Malformed event metadata and an old cancellation cannot borrow a retained area."""
+    area_feature = _feature("same", orgName="Synthetic area agency")
+    _respond(fetch, _feed(_card("same", "Advice"), features=[area_feature]))
+    coordinator = await _load(hass, mock_config_entry_data_zone)
+    cancellation = _card(
+        "same",
+        "",
+        geometry=_point(),
+        cardBody={"status": "Cancelled"},
+        emergencyTimestampPrepared={"updatedTime": "2024-02-01T03:04:05Z"},
+    )
+    active = _card("same", geometry=_point(), cardBody={"status": "Active"})
+    malformed_label = _card("same", eventLabelPrepared={"labelText": []})
+    rows = [cancellation, malformed_label, active]
+    _respond(
+        fetch,
+        _feed(
+            *(rows[::-1] if reverse else rows), features=[_feature("same", orgName="Point agency")]
+        ),
+        outage=True,
+    )
+    await _poll(hass, coordinator)
+    assert coordinator.data.feed_incomplete and coordinator.data.ambiguous_ids
+    assert _sensor(hass, NEARBY) == "on" and _sensor(hass, INSIDE) != "on"
+    advice = hass.states.get("binary_sensor.abc_emergency_home_inside_advice_zone")
+    assert advice is not None and advice.state == "on"
+    assert not advice.attributes["containing_entity_ids"]
+    assert [
+        (i.source_name, i.official_warning_tier) for i in coordinator.data.containing_incidents
+    ] == [("Synthetic area agency", "Advice")]
+    assert _marker(hass, "same")["source_name"] == "Point agency"
+    assert _marker(hass, "same")["status"] == "Active"
+    nearest = hass.states.get("sensor.abc_emergency_home_nearest_incident")
+    assert nearest is not None
+    assert nearest.attributes["source_name"] == "Point agency"
+    assert nearest.attributes["official_warning_tier"] == "Emergency Warning"
+    assert not nearest.attributes["notification_incident"]["contains_point"]
+
+
+@pytest.mark.parametrize("other_id", ["same", "other"])
+async def test_nearest_projection_preserves_closer_or_distinct_record(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_zone: dict[str, object],
+    other_id: str,
+) -> None:
+    """Do not re-rank distinct IDs or move an actual closest observation."""
+    closer = _card("same", "Advice", headline="Synthetic nearest", geometry=_point())
+    emergency_geometry = (
+        {"type": "Point", "coordinates": [151.21, -33.87]} if other_id == "same" else _point()
+    )
+    emergency = _card(other_id, geometry=emergency_geometry)
+    _respond(fetch, _feed(closer, emergency))
+    await _load(hass, mock_config_entry_data_zone)
+    nearest = hass.states.get("sensor.abc_emergency_home_nearest_incident")
+    assert nearest is not None
+    assert nearest.attributes["headline"] == "Synthetic nearest"
+    assert nearest.attributes["official_warning_tier"] == "Advice"
+    assert (
+        nearest.attributes["notification_incident"]["official_warning_tier"] == "Emergency Warning"
+    )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
 async def test_feature_veto_stays_with_its_own_card_across_states(
     hass: HomeAssistant,
     fetch: AsyncMock,

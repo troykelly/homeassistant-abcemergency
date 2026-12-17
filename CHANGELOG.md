@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **Person marker history** - New Recorder rows omit the incident latitude and longitude on Person markers. Historical maps that use these attributes may lose points. Live maps and alerts are unchanged. Distances and incident references can still reveal location. Nothing is erased. See [Recorder history](docs/recorder-history.md#person-location-privacy-limitation) (#276).
 - **Person diagnostics detect a replacement at the same coordinates** - Counts are marked as from an earlier check when the person or their location source changes, even if Home Assistant reuses the state revision. Diagnostics still do not export the person or source identity (#253).
 - **Stop obsolete polygon work on unload** - A zone poll that finishes fetching after unload skips containment. Zone and Person polls finish the current worker batch but do not queue the remaining batches after unload (#294).
 - **Recorder filters for person entries** - Both new-incident events now include the enabled warning activity sensor's `entity_id`. Recorder filters that omit this anchor stop storing these events. Live events still fire. Check consumers that expect no `entity_id`. Disabling the sensor leaves events unlinked and can allow recording again. This does not erase history. See [Location privacy](docs/activity-timeline.md#location-privacy) (#276).

@@ -11,7 +11,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from homeassistant.components.light import DATA_COMPONENT, ColorMode, LightEntity
-from homeassistant.core import callback
+from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import Event, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.config_validation import SCRIPT_SCHEMA
 from homeassistant.helpers.script import Script, async_validate_actions_config
@@ -28,6 +29,7 @@ from custom_components.abcemergency.const import (
 from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
 
 from .test_docs_automations_scripts_unavailable_alert import _automation, _script, _yaml_blocks
+from .test_history_store_real import _record_new_incidents, _stored_ids
 from .test_notification_incident import _RADII, _emergency, _response
 
 if TYPE_CHECKING:
@@ -41,6 +43,12 @@ _ROOT = Path(__file__).resolve().parents[1]
 _PERSON = "person.synthetic_location"
 _LIGHT = "light.synthetic_warning"
 _FIX = {"latitude": -37.1036, "longitude": 144.1163}
+
+
+@pytest.fixture
+def hass_storage() -> dict[str, object]:
+    """Use the real Home Assistant Store in the scenario's temporary directory."""
+    return {}
 
 
 def _response_at_fix(level: str = "extreme", text: str = "Emergency") -> dict[str, object]:
@@ -137,9 +145,10 @@ class _Scenario:
 
 @pytest.fixture
 async def scenario(
-    hass: HomeAssistant, enable_custom_integrations: None
+    hass: HomeAssistant, enable_custom_integrations: None, tmp_path: Path
 ) -> AsyncIterator[_Scenario]:
     """Only the feed and the downstream light/notification services are synthetic."""
+    hass.config.config_dir = str(tmp_path)
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={
@@ -213,6 +222,110 @@ async def test_source_change_during_fetch_does_not_clear(scenario: _Scenario, ch
     assert scenario.state("binary_sensor", "active_alert") == "on"
     assert scenario.state("sensor", "highest_alert_level") == "extreme"
     scenario.assert_no_clear()
+
+
+def _change_person_on_write(scenario: _Scenario, *, change: str) -> list[str]:
+    changed: list[str] = []
+    entity = scenario.entity("sensor", "incidents_total")
+
+    @callback
+    def invalidate(event: Event) -> None:
+        if event.data["entity_id"] != entity or changed:
+            return
+        changed.append(event.data["new_state"].state)
+        if change == "move":
+            scenario.hass.states.async_set(_PERSON, "home", {**_FIX, "latitude": -37.10361})
+        else:
+            scenario.hass.states.async_set(_PERSON, "unknown", _FIX)
+        if change == "aba":
+            scenario.hass.states.async_set(_PERSON, "home", _FIX)
+
+    scenario.hass.bus.async_listen(EVENT_STATE_CHANGED, invalidate)
+    return changed
+
+
+@pytest.mark.parametrize("change", ["loss", "move", "aba"])
+async def test_source_change_in_state_callback_does_not_clear(
+    scenario: _Scenario, change: str
+) -> None:
+    """An earlier state callback can invalidate a would-be clear in the same stack."""
+    await scenario.load_automations()
+    await scenario.show_warning()
+    changed = _change_person_on_write(scenario, change=change)
+
+    await scenario.poll(_response())
+
+    assert changed == ["0"]
+    scenario.assert_no_clear()
+    rejected = scenario.coordinator.data
+    assert rejected.highest_alert_level == "extreme"
+    assert rejected.total_count == 1
+    assert rejected.feed_incomplete
+    assert not rejected.location_available
+
+    scenario.hass.states.async_set(_PERSON, "home", _FIX)
+    await scenario.poll(_response_at_fix())
+    assert scenario.state("sensor", "highest_alert_level") == "extreme"
+    assert scenario.state("binary_sensor", "active_alert") == "on"
+    scenario.assert_no_clear()
+
+
+async def test_source_change_in_state_callback_does_not_consume_new_incident(
+    scenario: _Scenario,
+) -> None:
+    """Neither dispatch nor real Store may accept a candidate invalidated by a write."""
+    await scenario.load_automations()
+    await scenario.show_warning()
+    fired = _record_new_incidents(scenario.hass)
+    path = Path(scenario.coordinator._store.path)
+    stored_before = _stored_ids(path)
+    warning = _response_at_fix()["emergencies"]
+    assert isinstance(warning, list)
+    lon, lat = _FIX["longitude"], _FIX["latitude"]
+    extra = {
+        **warning[0],
+        "id": "AUREMER-listener-new",
+        "geometry": {
+            "type": "GeometryCollection",
+            "geometries": [
+                warning[0]["geometry"],
+                {
+                    "type": "Polygon",
+                    "coordinates": [
+                        [
+                            [lon - 0.01, lat - 0.01],
+                            [lon + 0.01, lat - 0.01],
+                            [lon + 0.01, lat + 0.01],
+                            [lon - 0.01, lat + 0.01],
+                            [lon - 0.01, lat - 0.01],
+                        ]
+                    ],
+                },
+            ],
+        },
+    }
+    entered: list[str] = []
+
+    @callback
+    def record_entry(event: Event) -> None:
+        entered.append(event.data["incident_id"])
+
+    scenario.hass.bus.async_listen("abc_emergency_entered_polygon", record_entry)
+    changed = _change_person_on_write(scenario, change="aba")
+
+    await scenario.poll(_response(*warning, extra))
+
+    assert changed == ["2"]
+    assert (fired, entered, _stored_ids(path)) == ([], [], stored_before)
+    assert not scenario.coordinator.data.location_available
+
+    await scenario.poll(_response(*warning, extra))
+    assert fired == ["AUREMER-listener-new"]
+    assert entered == fired
+    assert scenario.coordinator.data.notification_incident is not None
+    assert scenario.coordinator.data.notification_incident.id == "AUREMER-listener-new"
+    assert scenario.coordinator.data.notification_incident.notice_id is not None
+    assert _stored_ids(path) == stored_before | {"AUREMER-listener-new"}
 
 
 async def test_partial_then_confirmed_empty_feed(scenario: _Scenario) -> None:

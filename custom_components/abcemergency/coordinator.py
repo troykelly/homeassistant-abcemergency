@@ -1043,9 +1043,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
         if data.feed_incomplete and preserve_snapshot:
             data = replace(data, malformed_feed=self._malformed_feed or self.data.malformed_feed)
-            data = self._preserve_incomplete_snapshot(
-                self.data, data, allow_unconfirmed_promotion=not data.malformed_feed
-            )
+            data = self._preserve_incomplete_snapshot(self.data, data)
             data = self._preserve_previous_aggregates(self.data, data)
         if data.feed_incomplete:
             self._last_feed_incomplete = True
@@ -1108,8 +1106,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     def _preserve_incomplete_snapshot(
         previous: CoordinatorData,
         current: CoordinatorData,
-        *,
-        allow_unconfirmed_promotion: bool = True,
     ) -> CoordinatorData:
         """Retain prior alerts and containment when coverage is incomplete."""
         observed_nearby_by_id = {incident.id: incident for incident in current.incidents}
@@ -1133,7 +1129,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
         current_by_id = {incident.id: incident for incident in incidents}
         for prior in previous.incidents:
-            if allow_unconfirmed_promotion and prior.id not in current.conflicting_source_ids:
+            if not current.malformed_feed and prior.id not in current.conflicting_source_ids:
                 continue
             observed = current_by_id.get(prior.id)
             if observed is not None and ALERT_LEVEL_PRIORITY.get(
@@ -1143,7 +1139,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 # tier onto the new geometry or promote the old marker.
                 current_by_id[prior.id] = prior
         for previous_incident in previous.containing_incidents:
-            current_incident = observed_by_id.get(previous_incident.id)
+            # Only an observation that covers the location can change the
+            # retained containment tier. A nearby report is independent evidence.
+            current_incident = observed_containing_by_id.get(previous_incident.id)
             if current_incident is None:
                 continue
             previous_priority = ALERT_LEVEL_PRIORITY.get(previous_incident.alert_level, 0)
@@ -1151,16 +1149,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if current_priority == previous_priority:
                 continue
             retained = (
-                current_incident
-                if current_priority > previous_priority
-                and (
-                    (
-                        allow_unconfirmed_promotion
-                        and previous_incident.id not in current.conflicting_source_ids
-                    )
-                    or previous_incident.id in observed_containing_by_id
-                )
-                else previous_incident
+                current_incident if current_priority > previous_priority else previous_incident
             )
             containing = [
                 retained if incident.id == previous_incident.id else incident
@@ -1205,13 +1194,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             incidents=incidents,
             total_count=max(current.total_count, previous.total_count),
             containing_incidents=containing,
-            unmatched_containment_marker_ids=frozenset(
-                incident_id
-                for incident_id in _nonmatching_containment(incidents, containing)
-                if not allow_unconfirmed_promotion
-                or incident_id in current.conflicting_source_ids
-                or incident_id in current.unmatched_containment_marker_ids
-            ),
+            unmatched_containment_marker_ids=_nonmatching_containment(incidents, containing),
             highest_alert_level=max(
                 (previous.highest_alert_level, current.highest_alert_level),
                 key=lambda level: ALERT_LEVEL_PRIORITY.get(level, 0),

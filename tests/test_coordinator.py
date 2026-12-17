@@ -8064,13 +8064,13 @@ class TestIssue247BoundedStateFetch:
         )
         coordinator._fire_containment_events(retained)
         await hass.async_block_till_done()
-        assert emergency_sensor.is_on
-        assert retained.containing_incidents[0].alert_level == AlertLevel.EMERGENCY
+        assert not emergency_sensor.is_on
+        assert retained.containing_incidents[0].alert_level == AlertLevel.ADVICE
         assert retained.incidents[0].alert_level == AlertLevel.EMERGENCY
-        assert retained.inside_emergency_warning
-        assert retained.containing_incidents[0].distance_km == 157.8
+        assert not retained.inside_emergency_warning
+        assert retained.containing_incidents[0].distance_km == 3
         assert retained.incidents[0].distance_km == 157.8
-        assert retained.containing_incidents[0].distance_km == observed.distance_km
+        assert retained.unmatched_containment_marker_ids == {prior.id}
         current_containing_emergency = replace(observed, distance_km=277)
         moved_out = replace(current_containing_emergency, alert_level=AlertLevel.ADVICE)
         current_by_id_emergency = replace(current_containing_emergency, distance_km=180)
@@ -8113,11 +8113,8 @@ class TestIssue247BoundedStateFetch:
         )
         assert moved_out_snapshot.incidents[0].distance_km == 3
         assert moved_out_snapshot.containing_incidents[0].distance_km == 277
-        assert len(severity_events) == 1
-        assert severity_events[0].data["new_alert_level"] == AlertLevel.EMERGENCY
-        assert (
-            coordinator._previous_containment_state[prior.id]["alert_level"] == AlertLevel.EMERGENCY
-        )
+        assert not severity_events
+        assert coordinator._previous_containment_state[prior.id]["alert_level"] == AlertLevel.ADVICE
 
     async def test_partial_outside_downgrade_keeps_sensor_and_events_conservative(
         self,

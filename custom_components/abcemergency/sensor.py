@@ -533,6 +533,8 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         goes unavailable while the coordinator has never completed its
         first refresh, since there is no data at all to derive a value from.
         """
+        if self.coordinator.setup_interrupted:
+            return False
         if self.entity_description.reports_own_unknown:
             return self.coordinator.data is not None
         return super().available

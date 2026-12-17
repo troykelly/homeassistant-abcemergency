@@ -16,6 +16,9 @@ from homeassistant.const import (
     CONF_LATITUDE,
     CONF_LONGITUDE,
     EVENT_HOMEASSISTANT_FINAL_WRITE,
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
     __version__,
 )
 from homeassistant.data_entry_flow import FlowResultType, InvalidData, UnknownFlow
@@ -1670,6 +1673,127 @@ def _is_open(hass: HomeAssistant, flow_id: str) -> bool:
 @pytest.mark.usefixtures("synthetic_feed", "socket_enabled")
 class TestDisconnectDuringRealSetup:
     """A lost creating request never removes or falsely reports an entry (#272)."""
+
+    @pytest.mark.parametrize("warning", [False, True])
+    async def test_partial_setup_does_not_report_clear_or_loaded(
+        self, hass: HomeAssistant, held_feed: _HeldFeed, warning: bool
+    ) -> None:
+        """Keep an observed warning, stop claims of current coverage and permit removal."""
+        for domain in (DOMAIN, *PLATFORMS):
+            assert await async_setup_component(hass, domain, {})
+        held_feed.release.set()
+        flow_id = await _state_flow(hass)
+        before_cancel = STATE_ON if warning else STATE_OFF
+        after_cancel = STATE_ON if warning else STATE_UNAVAILABLE
+        feed = _feed("nsw")
+        if warning:
+            feed["emergencies"] = [
+                {
+                    "id": "synthetic-warning",
+                    "headline": "Synthetic warning",
+                    "alertLevelInfoPrepared": {"text": "Emergency", "level": "extreme"},
+                    "eventLabelPrepared": {"icon": "fire", "labelText": "Bushfire"},
+                    "cardBody": {"type": "Bush Fire", "status": "Active"},
+                    "geometry": {"type": "Point", "coordinates": [151.2, -33.9]},
+                }
+            ]
+            feed["incidentsNumber"] = feed["stateCount"] = 1
+
+        def entity_state(entry: ConfigEntry, platform: str, key: str) -> str:
+            entity = er.async_get(hass).async_get_entity_id(
+                platform, DOMAIN, f"{entry.entry_id}_{key}"
+            )
+            assert entity is not None
+            state = hass.states.get(entity)
+            assert state is not None
+            return state.state
+
+        component = importlib.import_module(f"custom_components.{DOMAIN}.binary_sensor")
+        real_setup = component.async_setup_entry
+        reached = asyncio.Event()
+        target = f"{component.__name__}.async_setup_entry"
+        release = asyncio.Event()
+        refresh_started, finish_refresh = asyncio.Event(), asyncio.Event()
+
+        async def fetch_feed(state: str) -> dict[str, object]:
+            if not reached.is_set():
+                return feed
+            refresh_started.set()
+            await finish_refresh.wait()
+            return _feed(state)
+
+        async def stop_after_adding(*args: object) -> None:
+            await real_setup(*args)
+            reached.set()
+            await release.wait()
+
+        with (
+            patch(target, stop_after_adding),
+            patch(
+                "custom_components.abcemergency.ABCEmergencyClient.async_get_emergencies_by_state",
+                AsyncMock(side_effect=fetch_feed),
+            ) as fetch,
+        ):
+            browser = _Browser(hass, flow_id)
+            await browser.post()
+            refresh: asyncio.Task[None] | None = None
+            try:
+                async with asyncio.timeout(10):
+                    await reached.wait()
+                    (entry,) = hass.config_entries.async_entries(DOMAIN)
+                    warning_id = er.async_get(hass).async_get_entity_id(
+                        "binary_sensor", DOMAIN, f"{entry.entry_id}_emergency_warning"
+                    )
+                    while warning_id is None or hass.states.get(warning_id) is None:
+                        await asyncio.sleep(0)
+                        warning_id = er.async_get(hass).async_get_entity_id(
+                            "binary_sensor", DOMAIN, f"{entry.entry_id}_emergency_warning"
+                        )
+                assert entity_state(entry, "binary_sensor", "emergency_warning") == before_cancel
+                coordinator = hass.data[DOMAIN][entry.entry_id]
+                refresh = asyncio.create_task(coordinator.async_refresh())
+                async with asyncio.timeout(10):
+                    await refresh_started.wait()
+            finally:
+                try:
+                    await browser.disconnect()
+                    await browser.close()
+                finally:
+                    release.set()
+                    finish_refresh.set()
+                    if refresh is not None:
+                        await refresh
+            await hass.async_block_till_done()
+            assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
+            coordinator = hass.data[DOMAIN][entry.entry_id]
+            try:
+                assert entity_state(entry, "binary_sensor", "emergency_warning") == after_cancel
+                assert (
+                    entity_state(entry, "sensor", "last_successful_feed_check") == STATE_UNAVAILABLE
+                )
+                fetched = fetch.await_count
+                await coordinator.async_refresh()
+                assert fetch.await_count == fetched
+                await hass.config_entries.async_reload(entry.entry_id)
+                assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
+                assert hass.data[DOMAIN][entry.entry_id] is coordinator
+                assert entity_state(entry, "binary_sensor", "emergency_warning") == after_cancel
+                assert await hass.config_entries.async_unload(entry.entry_id)
+                if _is_open(hass, flow_id):
+                    hass.config_entries.flow.async_abort(flow_id)
+                await hass.config_entries.async_remove(entry.entry_id)
+                assert entry.entry_id not in hass.data[DOMAIN]
+            finally:
+                await coordinator.async_shutdown()
+
+        added = await hass.config_entries.flow.async_configure(
+            await _state_flow(hass), {CONF_STATE: "nsw"}
+        )
+        assert added["type"] is FlowResultType.CREATE_ENTRY
+        assert added["result"].state is config_entries.ConfigEntryState.LOADED
+        assert {"sensor", "binary_sensor"} <= _live_domains(hass, added["result"])
+        assert entity_state(added["result"], "binary_sensor", "emergency_warning") == STATE_OFF
+        assert await hass.config_entries.async_unload(added["result"].entry_id)
 
     @pytest.mark.parametrize("stage", ["first_refresh", "geo_location", "sensor", "binary_sensor"])
     @pytest.mark.parametrize("warm", [False, True])

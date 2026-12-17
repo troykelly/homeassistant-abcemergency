@@ -12,6 +12,7 @@ The integration supports three instance types:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, cast
 
@@ -87,7 +88,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     Returns:
         True if setup was successful.
     """
-    hass.data.setdefault(DOMAIN, {})
+    coordinators: dict[str, ABCEmergencyCoordinator] = hass.data.setdefault(DOMAIN, {})
+    previous = coordinators.get(entry.entry_id)
+    if previous is not None and previous.setup_interrupted:
+        # Core can leave platform work behind after cancellation. Do not put a
+        # new coordinator under those entities or claim that reload fixed them.
+        return False
     # The code of an earlier attempt does not describe this one
     failures: dict[str, str] = hass.data.setdefault(SETUP_FAILURES, {})
     failures.pop(entry.entry_id, None)
@@ -155,13 +161,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         failures[entry.entry_id] = failure_reason(coordinator)
         raise
 
-    hass.data[DOMAIN][entry.entry_id] = coordinator
+    coordinators[entry.entry_id] = coordinator
 
     # Markers first, so the first state of each referencing entity names them (#255)
-    await hass.config_entries.async_forward_entry_setups(entry, [Platform.GEO_LOCATION])
-    await hass.config_entries.async_forward_entry_setups(
-        entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
-    )
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, [Platform.GEO_LOCATION])
+        await hass.config_entries.async_forward_entry_setups(
+            entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
+        )
+    except (asyncio.CancelledError, Exception):
+        await coordinator.async_interrupt_setup()
+        raise
 
     # A refresh still running after unload must not write history or fire events
     entry.async_on_unload(coordinator.async_retire_history)
@@ -200,6 +210,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """
     hass.data.get(SETUP_FAILURES, {}).pop(entry.entry_id, None)
     await ABCEmergencyCoordinator.async_remove_entry_storage(hass, entry.entry_id)
+    hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
 
 
 async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:

@@ -510,6 +510,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._has_persisted_seen_incidents: bool = False
         self._history_removed: bool = False
         self._first_refresh: bool = True
+        self.setup_interrupted: bool = False
+        self.interrupted_setup_data: CoordinatorData | None = None
 
         # Last time an ABC response was fetched and processed successfully (UTC).
         # Not advanced by failed requests, parse failures, or skipped GPS polls.
@@ -808,6 +810,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         async with self._history_lock:
             pass
 
+    async def async_interrupt_setup(self) -> None:
+        """Freeze the partial entry without replacing it or clearing a warning."""
+        self.setup_interrupted = True
+        if self.last_update_success:
+            self.interrupted_setup_data = self.data
+        self.async_invalidate_geometry_cache()
+        # Disallow even a refresh already between event detection and its save.
+        self._history_removed = True
+        # A late platform listener must not schedule another poll.
+        self.update_interval = None  # type: ignore[misc, unused-ignore]  # HA stubs omit setter
+        await self.async_shutdown()
+        self.async_update_listeners()
+
     async def async_remove_storage(self) -> None:
         """Remove storage file when config entry is removed."""
         await self.async_retire_history()
@@ -872,6 +887,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         refresh path, scheduled or requested, goes through this method.
         """
         async with self._publish_lock:
+            if self.setup_interrupted:
+                return
             was_successful = self.last_update_success
             try:
                 await super()._async_refresh(

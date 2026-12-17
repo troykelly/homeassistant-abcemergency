@@ -432,7 +432,9 @@ class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
     @property
     def available(self) -> bool:
         """Unknown incomplete coverage is unavailable, never a false safe state."""
-        if not super().available:
+        if self.coordinator.setup_interrupted:
+            return bool(self.is_on)
+        if not self.has_location_data:
             return False
         if self.data.feed_incomplete:
             # A positive individual binary remains useful; otherwise do not
@@ -445,7 +447,18 @@ class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool:
         """Return true if there is an active alert."""
+        if self.coordinator.setup_interrupted:
+            data = self.coordinator.interrupted_setup_data
+            return bool(data and data.location_available and self.entity_description.is_on_fn(data))
         return self.entity_description.is_on_fn(self.data)
+
+    @property
+    def data(self) -> CoordinatorData:
+        """Keep the attributes of a retained alert on the same snapshot."""
+        data: CoordinatorData | None = self.coordinator.interrupted_setup_data
+        if self.coordinator.setup_interrupted and data is not None:
+            return data
+        return super().data
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:

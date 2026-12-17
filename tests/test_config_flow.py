@@ -1655,7 +1655,11 @@ async def _lose_request_during(hass: HomeAssistant, flow_id: str, stage: str) ->
         await browser.close()
         hold.release.set()
         await hass.async_block_till_done()
-    (entry,) = hass.config_entries.async_entries(DOMAIN)
+    (entry,) = (
+        entry
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if entry.unique_id == "abc_emergency_state_nsw"
+    )
     return entry
 
 
@@ -1860,6 +1864,122 @@ class TestDisconnectDuringRealSetup:
         assert hass.config_entries.async_entries(DOMAIN) == [entry]
         assert (entry.disabled_by is ConfigEntryDisabler.USER) == (action == "disable")
         await _stop_refresh(hass)
+
+    @pytest.mark.parametrize("stage", ["geo_location", "sensor", "binary_sensor"])
+    async def test_disable_enable_recovers_after_platform_disconnect(
+        self, hass: HomeAssistant, held_feed: _HeldFeed, stage: str
+    ) -> None:
+        """Replace the coordinator only after Core detaches its live entities."""
+        for domain in (DOMAIN, *PLATFORMS):
+            assert await async_setup_component(hass, domain, {})
+        held_feed.release.set()
+        sibling = MockConfigEntry(
+            domain=DOMAIN,
+            unique_id="abc_emergency_state_tas",
+            data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "tas"},
+            title="ABC Emergency (Tasmania)",
+            version=3,
+        )
+        sibling.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(sibling.entry_id)
+        sibling_coordinator = hass.data[DOMAIN][sibling.entry_id]
+        sibling_platforms = {
+            p for p in async_get_platforms(hass, DOMAIN) if p.config_entry is sibling
+        }
+        entry = await _lose_request_during(hass, await _state_flow(hass), stage)
+        old = hass.data[DOMAIN][entry.entry_id]
+        assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
+        assert await hass.config_entries.async_set_disabled_by(
+            entry.entry_id, ConfigEntryDisabler.USER
+        )
+        await hass.async_block_till_done()
+        assert not _live_domains(hass, entry)
+        assert await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+        await hass.async_block_till_done()
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        assert set(hass.config_entries.async_entries(DOMAIN)) == {entry, sibling}
+        new = hass.data[DOMAIN][entry.entry_id]
+        assert old is not new
+        platforms = [p for p in async_get_platforms(hass, DOMAIN) if p.config_entry is entry]
+        # Older Core keeps reset, empty platforms in its diagnostic list.
+        assert sorted(p.domain for p in platforms if p.entities) == ["binary_sensor", "sensor"]
+        assert {"sensor", "binary_sensor"} <= _live_domains(hass, entry)
+        assert all(entity.coordinator is new for p in platforms for entity in p.entities.values())
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        assert hass.data[DOMAIN][sibling.entry_id] is sibling_coordinator
+        assert {
+            p for p in async_get_platforms(hass, DOMAIN) if p.config_entry is sibling
+        } == sibling_platforms
+        assert {"sensor", "binary_sensor"} <= _live_domains(hass, sibling)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        assert await hass.config_entries.async_unload(sibling.entry_id)
+
+    async def test_recovers_only_after_pending_forwarding_and_history_drain(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """An incomplete forwarding wait and an owned writer each prevent replacement."""
+        for domain in (DOMAIN, *PLATFORMS):
+            assert await async_setup_component(hass, domain, {})
+        held_feed.release.set()
+        reached, release = asyncio.Event(), asyncio.Event()
+
+        async def forward(*args: object) -> None:
+            reached.set()
+            await release.wait()
+            raise RuntimeError("synthetic forwarding failure")
+
+        with patch.object(hass.config_entries, "async_forward_entry_setups", forward):
+            flow_id = await _state_flow(hass)
+            browser = _Browser(hass, flow_id)
+            await browser.post()
+            try:
+                async with asyncio.timeout(10):
+                    await reached.wait()
+                await browser.disconnect()
+                await browser.close()
+                (entry,) = hass.config_entries.async_entries(DOMAIN)
+                old = hass.data[DOMAIN][entry.entry_id]
+                assert not await hass.config_entries.async_reload(entry.entry_id)
+                assert hass.data[DOMAIN][entry.entry_id] is old
+            finally:
+                release.set()
+                await hass.async_block_till_done()
+
+        # Hold the same history lock that a Store.async_save owns.
+        # Recovery must not create a replacement before it has retired the writer.
+        async with old._history_lock:
+            retry = asyncio.create_task(hass.config_entries.async_reload(entry.entry_id))
+            for _ in range(10):
+                await asyncio.sleep(0)
+            assert not retry.done()
+            assert hass.data[DOMAIN][entry.entry_id] is old
+        assert await retry
+        assert hass.data[DOMAIN][entry.entry_id] is not old
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+    async def test_reload_recovers_after_forwarding_raises_before_any_platform(
+        self, hass: HomeAssistant
+    ) -> None:
+        """A synchronous forwarding failure leaves no platform ownership to protect."""
+        assert await async_setup_component(hass, DOMAIN, {})
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            unique_id="abc_emergency_state_nsw",
+            data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "nsw"},
+            version=3,
+        )
+        entry.add_to_hass(hass)
+        with patch.object(
+            hass.config_entries, "async_forward_entry_setups", side_effect=RuntimeError("test")
+        ):
+            assert not await hass.config_entries.async_setup(entry.entry_id)
+        assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
+        assert not _live_domains(hass, entry)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert {"sensor", "binary_sensor"} <= _live_domains(hass, entry)
+        assert await hass.config_entries.async_unload(entry.entry_id)
 
     @pytest.mark.parametrize("stage", ["first_refresh", "sensor", "binary_sensor"])
     async def test_delete_and_add_recovers_once_the_lost_dialog_is_gone(

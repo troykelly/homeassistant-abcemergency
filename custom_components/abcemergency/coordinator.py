@@ -512,6 +512,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._first_refresh: bool = True
         self.setup_interrupted: bool = False
         self.interrupted_setup_data: CoordinatorData | None = None
+        self.setup_forwarding: asyncio.Task[None] | None = None
 
         # Last time an ABC response was fetched and processed successfully (UTC).
         # Not advanced by failed requests, parse failures, or skipped GPS polls.
@@ -822,6 +823,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self.update_interval = None  # type: ignore[misc, unused-ignore]  # HA stubs omit setter
         await self.async_shutdown()
         self.async_update_listeners()
+
+    @property
+    def setup_forwarding_done(self) -> bool:
+        """Return whether Core's forwarding wait finished without cancellation."""
+        task = self.setup_forwarding
+        return task is None or (task.done() and not task.cancelled())
 
     async def async_remove_storage(self) -> None:
         """Remove storage file when config entry is removed."""

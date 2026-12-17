@@ -1341,7 +1341,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             raise
         valid_feeds = []
         blocked: set[str] = set()
-        unreadable: set[str] = set()
         for state, response, err in results:
             if err is not None:
                 failures.append((state, err))
@@ -1350,12 +1349,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if feed.malformed:
                 self._note_malformed_feed()
             blocked.update(feed.blocked)
-            unreadable.update(feed.unreadable)
             valid_feeds.append((state, feed))
 
         for state, feed in valid_feeds:
             feed.blocked.update(blocked)
-            feed.unreadable.update(unreadable)
             feed.discard_blocked()
             # Filter to incidents tagged with this state (Issue #117)
             features_by_id = {feature["id"]: feature for feature in feed.features}

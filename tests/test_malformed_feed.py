@@ -348,6 +348,40 @@ async def test_unreadable_duplicate_feature_cannot_replace_readable_authority(
         assert coordinator.data.containing_incidents[0].official_warning_tier is None
 
 
+@pytest.mark.parametrize("card_state", ["nsw", "qld"])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_unreadable_feature_does_not_quarantine_independent_state_card(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_config_entry_data_zone: dict[str, object],
+    card_state: str,
+    reverse: bool,
+) -> None:
+    states = ["nsw", "qld"]
+    monkeypatch.setattr(
+        "custom_components.abcemergency.coordinator.get_states_for_radius",
+        lambda *_: states[::-1] if reverse else states,
+    )
+
+    async def response(state: str) -> object:
+        if state == card_state:
+            return _feed(_card("shared"))
+        # Even a readable veto in a different feed cannot decide the local tier.
+        features = [
+            _feature("shared", state=state, alertType="other"),
+            {"id": "shared", "properties": []},
+        ]
+        return _feed(features=features[::-1] if reverse else features)
+
+    fetch.side_effect = response
+    coordinator = await _load(hass, mock_config_entry_data_zone)
+    assert coordinator.data.feed_incomplete
+    assert [incident.id for incident in coordinator.data.containing_incidents] == ["shared"]
+    assert _sensor(hass, NEARBY) == _sensor(hass, INSIDE) == "on"
+    assert _marker(hass, "shared")["official_warning_tier"] == "Emergency Warning"
+
+
 @pytest.mark.parametrize(
     "feature",
     [

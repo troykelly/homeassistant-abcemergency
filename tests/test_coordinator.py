@@ -6767,14 +6767,15 @@ class TestLastSuccessfulFeedCheck:
         )
         await coordinator._async_update_data()
 
-        # Emergency without the fields the processor requires -> KeyError while parsing.
+        # The missing fields invalidate this record, not the coordinator refresh.
         mock_client.async_get_emergencies_by_state = AsyncMock(
             return_value={"emergencies": [{"id": "bad"}], "features": []}
         )
         freezer.move_to("2026-12-04T01:05:00+00:00")
-        with pytest.raises(KeyError):
-            await coordinator._async_update_data()
+        data = await coordinator._async_update_data()
 
+        assert data.feed_incomplete
+        assert not data.incidents
         assert coordinator._last_successful_feed_check == datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
 
     async def test_person_without_location_does_not_request_or_advance(

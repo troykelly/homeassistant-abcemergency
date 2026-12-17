@@ -205,6 +205,12 @@ class CoordinatorData:
     last_successful_feed_check: datetime | None = None
     alert_unclassified: bool = False
     feed_incomplete: bool = False
+    # A malformed refresh makes borrowed containment evidence unsafe until a
+    # subsequent complete refresh validates it again (#298).
+    malformed_feed: bool = False
+    # Containment can remain positive while its one marker represents a different,
+    # nearby observation. No link does not mean no containment (#298).
+    unmatched_containment_marker_ids: frozenset[str] = frozenset()
     # State mode only: the raw feed list held a repeated or unidentifiable ID before
     # filtering. Which copy is kept depends on feed order (#282, #298). Set with the
     # snapshot by the one function that builds it; diagnostics read it.

@@ -83,6 +83,7 @@ from .exceptions import (
     ABCEmergencyConnectionError,
     PersonEntityNotFoundError,
 )
+from .feed_validation import validate_search_feed
 from .helpers import (
     bearing_to_direction,
     calculate_distance,
@@ -91,7 +92,7 @@ from .helpers import (
     sanitize_plain_text,
     sanitize_web_url,
 )
-from .helpers_geo import point_in_incident, prepare_incident_geometry
+from .helpers_geo import get_prepared_polygons, point_in_incident, prepare_incident_geometry
 from .models import Coordinate, CoordinatorData, EmergencyIncident
 from .notification import AnnouncedWarnings, select_notification_incident
 from .warning_levels import (
@@ -491,6 +492,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Radii configuration (for zone/person modes)
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
+        self._malformed_feed: bool = False
         self._announced_warnings = AnnouncedWarnings()
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
         self._geometry_work_generation = 0
@@ -657,10 +659,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if feature_id and state:
                 feature_state_map[feature_id] = state.lower()
 
-        # An unidentified card cannot be assigned to a state or safely ignored.
-        if any(not emergency.get("id") for emergency in emergencies):
-            self._last_feed_incomplete = True
-
         # If no feature-to-state mapping is available, return all emergencies
         # This handles edge cases where the API response doesn't include features
         if not feature_state_map:
@@ -676,14 +674,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         excluded_count = 0
 
         for emergency in emergencies:
-            emergency_id = emergency.get("id", "")
-            if not emergency_id:
-                self._last_feed_incomplete = True
-                continue
-            emergency_state = feature_state_map.get(emergency_id, "")
+            emergency_state = feature_state_map.get(emergency["id"], "")
             if not emergency_state:
                 # A card with no matching feature cannot be safely excluded.
-                self._last_feed_incomplete = True
+                self._note_malformed_feed()
                 filtered.append(emergency)
                 continue
 
@@ -931,6 +925,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Raises:
             UpdateFailed: If fetching or processing data fails.
         """
+        self._malformed_feed = False
         if self._instance_type == INSTANCE_TYPE_STATE:
             data = await self._update_state_mode()
         elif self._instance_type == INSTANCE_TYPE_ZONE:
@@ -955,11 +950,18 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             or self._person_location_matches(self.data, data)
         )
         if data.feed_incomplete and preserve_snapshot:
-            data = self._preserve_incomplete_snapshot(self.data, data)
+            data = replace(data, malformed_feed=self._malformed_feed or self.data.malformed_feed)
+            data = self._preserve_incomplete_snapshot(
+                self.data, data, allow_unconfirmed_promotion=not data.malformed_feed
+            )
             data = self._preserve_previous_aggregates(self.data, data)
         if data.feed_incomplete:
             self._last_feed_incomplete = True
-            data = replace(data, alert_unclassified=True)
+            data = replace(
+                data,
+                alert_unclassified=True,
+                malformed_feed=data.malformed_feed or self._malformed_feed,
+            )
 
         # Ignore a refresh that completes after the entry was unloaded or removed.
         if not self._is_current_entry() or self._history_removed:
@@ -1012,7 +1014,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     @staticmethod
     def _preserve_incomplete_snapshot(
-        previous: CoordinatorData, current: CoordinatorData
+        previous: CoordinatorData,
+        current: CoordinatorData,
+        *,
+        allow_unconfirmed_promotion: bool = True,
     ) -> CoordinatorData:
         """Retain prior alerts and containment when coverage is incomplete."""
         observed_nearby_by_id = {incident.id: incident for incident in current.incidents}
@@ -1035,7 +1040,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if incident.id not in current_contained
         )
         current_by_id = {incident.id: incident for incident in incidents}
-        current_containing_by_id = {incident.id: incident for incident in containing}
+        if not allow_unconfirmed_promotion:
+            for prior in previous.incidents:
+                observed = current_by_id.get(prior.id)
+                if observed is not None and ALERT_LEVEL_PRIORITY.get(
+                    observed.alert_level, 0
+                ) < ALERT_LEVEL_PRIORITY.get(prior.alert_level, 0):
+                    # Preserve the entire older observation. Do not copy its
+                    # tier onto the new geometry or promote the old marker.
+                    current_by_id[prior.id] = prior
         for previous_incident in previous.containing_incidents:
             current_incident = observed_by_id.get(previous_incident.id)
             if current_incident is None:
@@ -1045,9 +1058,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if current_priority == previous_priority:
                 continue
             retained = (
-                current_incident if current_priority > previous_priority else previous_incident
+                current_incident
+                if current_priority > previous_priority
+                and (
+                    allow_unconfirmed_promotion or previous_incident.id in observed_containing_by_id
+                )
+                else previous_incident
             )
-            current_containing_by_id[previous_incident.id] = retained
             containing = [
                 retained if incident.id == previous_incident.id else incident
                 for incident in containing
@@ -1091,6 +1108,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             incidents=incidents,
             total_count=max(current.total_count, previous.total_count),
             containing_incidents=containing,
+            unmatched_containment_marker_ids=(
+                frozenset(
+                    incident.id
+                    for incident in containing
+                    if incident.id in current_by_id and current_by_id[incident.id] is not incident
+                )
+                if not allow_unconfirmed_promotion
+                else frozenset()
+            ),
             highest_alert_level=max(
                 (previous.highest_alert_level, current.highest_alert_level),
                 key=lambda level: ALERT_LEVEL_PRIORITY.get(level, 0),
@@ -1241,14 +1267,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         self._last_feed_incomplete = False
         self._logged_failure_signature = ()
+        feed = validate_search_feed(response)
+        if feed.malformed:
+            self._note_malformed_feed()
         filtered_emergencies = self._filter_emergencies_by_state(
-            response["emergencies"], response.get("features", []), self._state
+            feed.emergencies, feed.features, self._state
         )
-        data = self._process_state_emergencies(filtered_emergencies, response.get("features", []))
+        data = self._process_state_emergencies(filtered_emergencies, feed.features)
         data = replace(
             data,
             feed_incomplete=data.feed_incomplete or self._last_feed_incomplete,
-            ambiguous_ids=_has_ambiguous_ids(response),
+            ambiguous_ids=not isinstance(response, dict) or _has_ambiguous_ids(response),
         )
         if not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)
@@ -1310,21 +1339,35 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
+        valid_feeds = []
+        blocked: set[str] = set()
         for state, response, err in results:
             if err is not None:
                 failures.append((state, err))
                 continue
-            assert response is not None
+            feed = validate_search_feed(response)
+            if feed.malformed:
+                self._note_malformed_feed()
+            blocked.update(feed.blocked)
+            valid_feeds.append((state, feed))
+
+        for state, feed in valid_feeds:
+            feed.blocked.update(blocked)
+            feed.discard_blocked()
             # Filter to incidents tagged with this state (Issue #117)
-            features = response.get("features", [])
-            features_all.extend(features)
-            emergencies = response["emergencies"]
-            for emergency in self._filter_emergencies_by_state(emergencies, features, state):
+            features_by_id = {feature["id"]: feature for feature in feed.features}
+            for emergency in self._filter_emergencies_by_state(
+                feed.emergencies, feed.features, state
+            ):
                 emergency_id = emergency.get("id", "")
                 if emergency_id and emergency_id in seen_ids:
                     continue
                 seen_ids.add(emergency_id)
                 filtered_all.append(emergency)
+                # Keep the card and its authority together; a foreign feature
+                # for the same source ID must not replace the retained match.
+                if (feature := features_by_id.get(emergency_id)) is not None:
+                    features_all.append(feature)
 
         # Partial failure keeps successful incidents (issue #122), but the snapshot is
         # incomplete: an empty result must not read as No alert (issue #149).
@@ -1374,6 +1417,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 ) from first_err
             raise UpdateFailed("API error: ABC Emergency API request failed") from first_err
         return filtered_all, features_all, not failures and len(results) == len(states)
+
+    def _note_malformed_feed(self) -> None:
+        """Retain positives without using malformed input to confirm containment."""
+        self._last_feed_incomplete = True
+        self._malformed_feed = True
 
     async def _update_zone_mode(self) -> CoordinatorData:
         """Fetch data for zone mode (incidents near a fixed location)."""
@@ -1669,6 +1717,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         for incident in all_incidents:
             if incident.has_polygon:
                 # Use cached prepared geometries for efficient containment check
+                if len(get_prepared_polygons(incident)) != len(incident.polygons or []):
+                    self._note_malformed_feed()
                 contains = point_in_incident(latitude, longitude, incident)
                 # Use object.__setattr__ to modify frozen-like dataclass field
                 object.__setattr__(incident, "contains_point", contains)

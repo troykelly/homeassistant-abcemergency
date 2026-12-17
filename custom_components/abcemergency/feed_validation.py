@@ -1,0 +1,226 @@
+"""Validate untrusted ABC search feed rows before state filtering and joining."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import cast
+
+from .const import STATES, Emergency, Feature
+
+
+def _id(value: object) -> str | None:
+    """Accept only an identifiable, nonblank text ID (not a coercible value)."""
+    return value if isinstance(value, str) and value.isprintable() and value.strip() else None
+
+
+@dataclass
+class ValidatedFeed:
+    """Rows with safe join keys and the uncertainty of omitted data."""
+
+    emergencies: list[Emergency] = field(default_factory=list)
+    features: list[Feature] = field(default_factory=list)
+    blocked: set[str] = field(default_factory=set)
+    malformed: bool = False
+
+    def reject(self, incident_id: str | None) -> None:
+        """Record uncertainty and quarantine every row for an affected ID."""
+        self.malformed = True
+        if incident_id is not None:
+            self.blocked.add(incident_id)
+
+    def discard_blocked(self) -> None:
+        """Remove all affected rows, never select conflicting evidence by order."""
+        self.emergencies = [row for row in self.emergencies if row["id"] not in self.blocked]
+        self.features = [row for row in self.features if row["id"] not in self.blocked]
+
+
+def validate_search_feed(response: object) -> ValidatedFeed:
+    """Validate containers and individual cards/features without mutating input."""
+    feed = ValidatedFeed()
+    if not isinstance(response, dict):
+        feed.malformed = True
+        return feed
+    raw_emergencies = response.get("emergencies")
+    if not isinstance(raw_emergencies, list):
+        feed.malformed = True
+    else:
+        seen: set[str] = set()
+        for raw in raw_emergencies:
+            incident_id = _id(raw.get("id")) if isinstance(raw, dict) else None
+            if incident_id is None:
+                feed.malformed = True
+                continue
+            assert isinstance(raw, dict)
+            cleaned = _safe_card(raw, feed)
+            if cleaned is None:
+                feed.malformed = True
+                continue
+            if incident_id in seen:
+                # #282 owns conflicts between two usable cards. Keep the first
+                # usable observation, but never mark the duplicate feed complete.
+                feed.malformed = True
+                continue
+            seen.add(incident_id)
+            feed.emergencies.append(cleaned)
+
+    raw_features = response.get("features", [])
+    if not isinstance(raw_features, list):
+        feed.malformed = True
+    else:
+        feature_authority: dict[str, tuple[object, ...]] = {}
+        for raw in raw_features:
+            incident_id = _id(raw.get("id")) if isinstance(raw, dict) else None
+            properties = raw.get("properties") if isinstance(raw, dict) else None
+            if not isinstance(properties, dict):
+                feed.reject(incident_id)
+                continue
+            nested_id = _id(properties.get("id"))
+            if incident_id is None or ("id" in properties and nested_id != incident_id):
+                feed.reject(incident_id)
+                feed.reject(nested_id)
+                continue
+            if not _valid_authority(properties):
+                feed.reject(incident_id)
+                continue
+            safe_properties = _safe_optional_properties(properties, feed)
+            authority = tuple(
+                properties.get(field)
+                for field in ("state", "alertLevel", "alertType", "alertLevelInfoPrepared")
+            )
+            if incident_id in feature_authority:
+                feed.malformed = True
+                if authority != feature_authority[incident_id]:
+                    feed.reject(incident_id)
+                continue
+            feature_authority[incident_id] = authority
+            assert isinstance(raw, dict)
+            feed.features.append(cast(Feature, {**raw, "properties": safe_properties}))
+    feed.discard_blocked()
+    return feed
+
+
+def _safe_card(raw: dict[str, object], feed: ValidatedFeed) -> Emergency | None:
+    """Reject unreadable core fields, but do not lose a warning for display data."""
+    label = raw.get("eventLabelPrepared")
+    alert = raw.get("alertLevelInfoPrepared")
+    if (
+        not isinstance(raw.get("headline"), str)
+        or not isinstance(alert, dict)
+        or not isinstance(alert.get("text"), str)
+        or not isinstance(alert.get("level"), str)
+        or not isinstance(label, dict)
+        or not isinstance(label.get("labelText"), str)
+        or not geometry_valid(raw.get("geometry"))
+    ):
+        return None
+    result = dict(raw)
+    if not isinstance(label.get("icon"), str):
+        result["eventLabelPrepared"] = {**label, "icon": ""}
+        feed.malformed = True
+    body = raw.get("cardBody", {})
+    if not isinstance(body, dict):
+        body = {}
+        feed.malformed = True
+    safe_body = dict(body)
+    if not isinstance(safe_body.get("status"), str | None):
+        return None
+    for name in ("size", "source", "instructions"):
+        if name in safe_body and not isinstance(safe_body[name], str | None):
+            safe_body.pop(name)
+            feed.malformed = True
+    result["cardBody"] = safe_body
+    return cast(Emergency, result)
+
+
+def _valid_authority(properties: dict[str, object]) -> bool:
+    """Never drop malformed authority fields and silently enable a tier."""
+    state = properties.get("state")
+    nested = properties.get("alertLevelInfoPrepared")
+    return (
+        ("state" not in properties or (isinstance(state, str) and state.lower() in STATES))
+        and isinstance(properties.get("alertType"), str | None)
+        and isinstance(properties.get("alertLevel"), str | None)
+        and (nested is None or (isinstance(nested, dict) and isinstance(nested.get("text"), str)))
+    )
+
+
+def _safe_optional_properties(
+    properties: dict[str, object], feed: ValidatedFeed
+) -> dict[str, object]:
+    """Keep authority intact while omitting unreadable display fields."""
+    result = dict(properties)
+    for name in ("areaDesc", "textSummary", "orgName", "orgWeb"):
+        if not isinstance(result.get(name), str | None):
+            result.pop(name)
+            feed.malformed = True
+    region = result.get("affectedAbcRegion")
+    if region is not None and (
+        not isinstance(region, dict)
+        or not isinstance(region.get("region"), str | None)
+        or not isinstance(region.get("brandName"), str | None)
+    ):
+        result.pop("affectedAbcRegion")
+        feed.malformed = True
+    return result
+
+
+def position_valid(value: object) -> bool:
+    """Validate coordinates before calculations or Shapely can consume them."""
+    if not isinstance(value, list) or len(value) < 2:
+        return False
+    lon, lat = value[:2]
+    # Range checks exclude NaN, infinity and huge integers without float coercion.
+    return (
+        isinstance(lon, int | float)
+        and not isinstance(lon, bool)
+        and -180 <= lon <= 180
+        and isinstance(lat, int | float)
+        and not isinstance(lat, bool)
+        and -90 <= lat <= 90
+    )
+
+
+def polygon_valid(value: object) -> bool:
+    """All rings, including holes, must be valid; do not discard an unknown hole."""
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(
+            isinstance(ring, list)
+            and len(ring) >= 4
+            and all(position_valid(point) for point in ring)
+            and ring[0][:2] == ring[-1][:2]
+            for ring in value
+        )
+    )
+
+
+def geometry_valid(geometry: object) -> bool:
+    """Check the known geometry shapes before accessing nested members."""
+    if not isinstance(geometry, dict):
+        return False
+    kind = geometry.get("type")
+    coordinates = geometry.get("coordinates")
+    if kind == "Point":
+        return position_valid(coordinates)
+    if kind == "Polygon":
+        return polygon_valid(coordinates)
+    if kind == "MultiPolygon":
+        return (
+            isinstance(coordinates, list)
+            and bool(coordinates)
+            and all(polygon_valid(polygon) for polygon in coordinates)
+        )
+    if kind == "GeometryCollection":
+        members = geometry.get("geometries")
+        return (
+            isinstance(members, list)
+            and bool(members)
+            and all(
+                isinstance(member, dict)
+                and member.get("type") != "GeometryCollection"
+                and geometry_valid(member)
+                for member in members
+            )
+        )
+    return False

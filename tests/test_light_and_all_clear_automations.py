@@ -93,6 +93,8 @@ class _Scenario:
         for step in clear["action"]:
             if step.get("condition") == "state":
                 platform, key = step["entity_id"].split(".abc_emergency_home_")
+                if key == "inside_emergency_zone":
+                    key = "inside_polygon"
                 step["entity_id"] = self.entity(platform, key)
         light = {
             "id": "synthetic_light_alert",
@@ -348,6 +350,46 @@ async def test_callback_on_clear_write_does_not_dispatch(
     await scenario.poll(_response())
     assert changed == [transient]
     scenario.assert_no_clear()
+
+
+async def test_no_clear_notice_while_a_distant_incident_covers_person(scenario: _Scenario) -> None:
+    """A different hazard can still cover the person when a nearby warning ends."""
+    await scenario.load_automations()
+    await scenario.show_warning()
+    hazard = _emergency("covering", "Large area", "Flood", "extreme", "", -35.0)
+    hazard["geometry"] = {
+        "type": "GeometryCollection",
+        "geometries": [
+            {"type": "Point", "coordinates": [144.1, -35.0]},
+            {
+                "type": "Polygon",
+                "coordinates": [[[143, -38], [145, -38], [145, -34], [143, -34], [143, -38]]],
+            },
+        ],
+    }
+    await scenario.poll(_response(hazard))
+    assert scenario.coordinator.data.nearby_count == 0
+    assert scenario.state("sensor", "warning_state") == "inside"
+    assert scenario.state("binary_sensor", "inside_polygon") == "on"
+    assert scenario.coordinator.data.containing_incidents[0].official_warning_tier is None
+    assert not scenario.notices
+
+
+@pytest.mark.parametrize("inside", ["on", "unavailable", "unknown", "missing"])
+async def test_clear_notice_needs_explicit_outside(scenario: _Scenario, inside: str) -> None:
+    await scenario.load_automations()
+    await scenario.show_warning()
+    hass = scenario.hass
+    polygon = scenario.entity("binary_sensor", "inside_polygon")
+    if inside == "missing":
+        hass.states.async_remove(polygon)
+    else:
+        hass.states.async_set(polygon, inside)
+    hass.states.async_set(scenario.entity("binary_sensor", "emergency_warning"), "off")
+    hass.states.async_set(scenario.entity("sensor", "highest_alert_level"), "none")
+    hass.states.async_set(scenario.entity("binary_sensor", "active_alert"), "off")
+    await hass.async_block_till_done()
+    assert not scenario.notices
 
 
 async def test_confirmed_clear_supersedes_running_pulse(scenario: _Scenario) -> None:

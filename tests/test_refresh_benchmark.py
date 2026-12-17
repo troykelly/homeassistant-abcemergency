@@ -116,6 +116,18 @@ def test_events_and_outputs_match_expectations(report: BenchmarkResult) -> None:
     assert report["parity"] == dict.fromkeys(report["parity"], True)
 
 
+def test_setup_costs_are_distinct_from_poll_timings(report: BenchmarkResult) -> None:
+    timing = report["cases"]["10"]["timing"]
+    costs = timing["setup_entry_ms"]
+    assert set(costs) == {"bench_state nsw", "bench_home", "bench_cabin"}
+    assert all(cost > 0 for cost in costs.values())
+    # Serial entry adds are part of setup; the outer timer also covers the drain.
+    assert sum(costs.values()) <= timing["setup_ms"] + 0.002
+    delay = timing["setup_event_loop_delay_ms"]
+    assert delay["samples"] > 0
+    assert 0 <= delay["p50"] <= delay["p95"] <= delay["max"]
+
+
 def test_entries_refresh_the_shared_feeds_concurrently(report: BenchmarkResult) -> None:
     counts = report["cases"]["10"]["counts"]
 

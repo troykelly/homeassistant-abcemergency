@@ -157,6 +157,8 @@ class Timing(TypedDict):
     """Machine-specific timings, kept apart per phase."""
 
     setup_ms: float
+    setup_entry_ms: dict[str, float]
+    setup_event_loop_delay_ms: Distribution
     unchanged_refresh_ms: Distribution
     unchanged_update_ms: Distribution
     unchanged_publish_ms: Distribution
@@ -587,6 +589,7 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
     phase_events: dict[str, Counter[str]] = {}
     totals: Counter[str] = Counter()
     snapshots: list[_Snapshot] = []
+    setup_entry_ms: dict[str, float] = {}
     refresh_ms: dict[str, list[float]] = {"initial": [], "unchanged": [], "changed": []}
     update_ms: list[float] = []
     publish_ms: list[float] = []
@@ -612,7 +615,11 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
             # timing, so their counts would not repeat between runs.
             for name in _ENTRY_NAMES:
                 entry = _entry(name)
+                entry_started = time.perf_counter()
                 await hass.config_entries.async_add(entry)
+                setup_entry_ms[entry.entry_id] = round(
+                    (time.perf_counter() - entry_started) * 1000, 3
+                )
                 if entry.state is not ConfigEntryState.LOADED:
                     raise RuntimeError(f"Benchmark entry {name} failed to load: {entry.reason}")
         else:
@@ -667,6 +674,8 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
         },
         "timing": {
             "setup_ms": round(refresh_ms["initial"][0], 3),
+            "setup_entry_ms": setup_entry_ms,
+            "setup_event_loop_delay_ms": _distribution(loop_delays["initial"]),
             "unchanged_refresh_ms": _distribution(refresh_ms["unchanged"]),
             "unchanged_update_ms": _distribution(update_ms),
             "unchanged_publish_ms": _distribution(publish_ms),

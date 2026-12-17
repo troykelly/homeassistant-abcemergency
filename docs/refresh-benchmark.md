@@ -49,7 +49,9 @@ Each phase reports the sum over its polls, except the peak.
 
 `timing` is per size, in milliseconds:
 
-- `setup_ms`: adding the three entries, including the first refresh.
+- `setup_ms`: adding the three entries, including the first refresh and the final wait for Home Assistant to become idle.
+- `setup_entry_ms`: elapsed time for each serial entry add, keyed by the synthetic entry ID. The State entry runs first and may pay shared startup costs. The Home and Cabin entries prepare geometry. These timings do not isolate geometry CPU time or include the final wait.
+- `setup_event_loop_delay_ms`: the 1 ms timer delay during setup, separate from later polls. Compare this with `setup_ms`: a faster setup that blocks the event loop longer can delay other work. Small samples are not stable percentiles.
 - `unchanged_refresh_ms`, `changed_refresh_ms`: one refresh of all three entries until Home Assistant is idle.
 - `unchanged_update_ms`: from the start of the first coordinator update (fetch, parse, geometry, history) to the end of the last.
 - `unchanged_publish_ms`: total time spent notifying coordinator listeners (entity updates and state writes). Entries overlap, so update and publish do not add up to the refresh time.

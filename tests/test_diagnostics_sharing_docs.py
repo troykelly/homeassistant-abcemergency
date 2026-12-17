@@ -18,6 +18,11 @@ ASKS = re.compile(
     re.IGNORECASE,
 )
 FALSE_CLAIMS = ("Cached incident data", "API response information", "to see polygon data")
+RAW_SHARING = re.compile(
+    r"share only the `data` section|report it with the `data` section|"
+    r"include this as part of the `data` section",
+    re.IGNORECASE,
+)
 
 
 def test_every_request_to_share_names_the_data_section() -> None:
@@ -38,6 +43,15 @@ def test_no_document_claims_content_the_download_does_not_have() -> None:
     text = "\n".join(path.read_text() for path in DOCUMENTS)
 
     assert [claim for claim in FALSE_CLAIMS if claim in text] == []
+
+
+def test_active_sharing_guidance_uses_isolated_summary() -> None:
+    """Do not ask for raw diagnostics, even a subsection of the download."""
+    templates = sorted((ROOT / ".github/ISSUE_TEMPLATE").glob("*.yml"))
+    assert [path for path in [*DOCUMENTS, *templates] if RAW_SHARING.search(path.read_text())] == []
+    guide = (ROOT / "docs/troubleshooting.md").read_text()
+    assert 'python3 -I scripts/diagnostics_summary.py < "path/to/diagnostics.json"' in guide
+    assert "omits `selected_state`, incident counts, and marker registry details" in guide
 
 
 def test_module_docstring_limits_its_privacy_claim_to_data() -> None:

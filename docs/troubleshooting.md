@@ -366,11 +366,21 @@ The `data` section of this file contains only status information:
 
 The `data` section does not contain coordinates, zone or person names, person entity IDs, incident IDs, headlines, or raw upstream data.
 
-**The statements above are about the `data` section only, not the whole file. Share only the `data` section.** Home Assistant adds other sections. On some versions, an `issues` section holds every ABC Emergency repair in the file of every entry. A "setup needs restoring" repair there can name the areas of another entry and holds its entry ID ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288)).
+**Do not share the original download.** The statements above are about the `data` section only. Home Assistant adds other sections. On some versions, an `issues` section holds every ABC Emergency repair in the file of every entry. A "setup needs restoring" repair there can name the areas of another entry and holds its entry ID ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288)).
 
 This integration asks Home Assistant to redact the area names in that section. Home Assistant 2026.12.2 and earlier releases ignore the request. The change that reads it is in the Home Assistant development code ([home-assistant/core#196585](https://github.com/home-assistant/core/pull/196585)). The entry ID stays in the section even then.
 
-Before you share anything from a diagnostics file, delete everything except the `data` section. Your repair in Home Assistant does not change.
+### Create an offline summary for sharing
+
+If you choose to share diagnostics, use the standalone script from this repository. Download the ABC Emergency diagnostics file and keep it private. On your computer, with Python 3 installed, run this in a shell from the repository directory (replace the input path with your download):
+
+```sh
+python3 -I scripts/diagnostics_summary.py < "path/to/diagnostics.json"
+```
+
+The script prints only the coverage status and reason codes, `loaded`, and the `last_refresh_succeeded` and `feed_incomplete` flags when known. It omits `selected_state`, incident counts, and marker registry details. It does not upload anything, write files, or modify the download or any Home Assistant repair. It accepts UTF-8 downloads up to 1 MiB with a recognized structure and coverage codes, but cannot verify where a file came from. If it reports an error, keep the original private.
+
+Review the printed JSON before sharing it. This is an optional local summary of the `data` section. It does not fix the upstream Home Assistant download or make the original file safe to share.
 
 ### Coverage codes
 
@@ -383,7 +393,7 @@ Before you share anything from a diagnostics file, delete everything except the 
 | `failed`, `setup_failed` | `connection_failed` | Check the internet connection of Home Assistant. Check your local emergency service until it recovers. |
 | `failed`, `setup_failed` | `api_error` | ABC Emergency returned an error. Check your local emergency service until it recovers. |
 | `failed`, `setup_failed` | `rate_limited` | ABC Emergency asked for fewer requests. Wait. Do not reload repeatedly. |
-| `failed`, `setup_failed` | `processing_error`, `update_failed` | Check your local emergency service. If it continues, report it with the `data` section of this file only. |
+| `failed`, `setup_failed` | `processing_error`, `update_failed` | Check your local emergency service. If it continues, you can include a [reviewed offline summary](#create-an-offline-summary-for-sharing) of the `data` section in your report. |
 | `failed`, `setup_failed` | `location_source_missing` | The configured person entity is missing. Restore it or reconfigure the entry. |
 | `location_unavailable` | `location_unavailable` | The person has no GPS position. Turn on location for that person. |
 | `outside_coverage` | `outside_supported_area` | The person is outside Australia. Use a local warning service. |
@@ -419,7 +429,7 @@ Only `total` appears when the entry is not loaded, the last refresh failed, the 
 
 `unmatched_restored` does not mean that an incident has ended. The incident can be outside your radius, or ABC can omit it from a response. Check official emergency sources.
 
-**When you report an issue, include this as part of the `data` section. Do not share the whole file.**
+Use these counts only for local troubleshooting. The [offline summary](#create-an-offline-summary-for-sharing) omits them; do not paste the marker registry or the raw `data` section into a report.
 
 ---
 
@@ -456,7 +466,7 @@ If you can't resolve an issue:
    - Home Assistant version
    - Integration version
    - Debug logs
-   - The `data` section of the diagnostics download only. Do not attach the whole file ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288))
+   - If you choose to include diagnostics, [create and review an offline summary](#create-an-offline-summary-for-sharing) of the `data` section. Do not attach the original file ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288)).
    - Steps to reproduce
 
 3. **Create New Issue**

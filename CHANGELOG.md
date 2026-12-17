@@ -30,6 +30,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Person events stop when an event listener invalidates the location** - If a Home Assistant listener changes or loses the person's fix during dispatch, the integration does not send further events from that poll. Events already sent remain valid at the point of dispatch; the next verified poll can report pending changes it still confirms. See [Person event interruptions](docs/automations.md#person-event-interruptions) (#293)
+- **Conflicting Person reports no longer cause a false polygon exit on recovery** - The first clean poll after conflicting source reports establishes a new containment baseline for the affected incident rather than announcing an exit (#293)
+
 - **Restore repair asks Home Assistant to redact its area names** - The diagnostics file of one entry can hold the "setup needs restoring" repair of another entry. The integration now asks Home Assistant to redact the area names there. This has no effect on Home Assistant 2026.12.2 or earlier, and the other entry's ID stays in the file. Share only the `data` section. Your repair does not change (#288)
 
 - **A second setup for the same person or zone now explains itself** - On Home Assistant versions that showed the raw text `already_in_progress`, the dialog now says that the first setup is still active and what you can and cannot do about it. Newer versions show Home Assistant's own message (#273)

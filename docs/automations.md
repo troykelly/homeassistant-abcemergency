@@ -1376,6 +1376,23 @@ automation:
 
 > **Note:** Type-specific events use a slugified version of the incident type (lowercase, spaces replaced with underscores). Containment events (entered/exited/inside_polygon/containment_severity_changed) are only fired for Zone and Person modes, not State mode.
 
+#### Person event interruptions
+
+If a Home Assistant event listener changes or loses the person's location while
+events are being sent, the integration stops sending events from that poll,
+even if the fix returns immediately. An event already sent, such as the first
+polygon exit, is not withdrawn. Home Assistant may still run other listeners
+for that event. A generic new-incident event can be sent without its
+type-specific companion; the integration does not replay that pair on recovery.
+
+Later incident IDs that had not been sent and unsent containment changes can
+be reported on the next verified poll, if that poll still confirms them.
+On a partial feed, an old retained polygon cannot by itself reverse an exit
+that was already sent. Do not treat a missing event as proof of safety or
+assume a location change detected after dispatch can undo an automation action.
+If a `notice_id` was already published before dispatch stopped, the number is
+not reused; the notification sensor can skip a number on recovery.
+
 #### Event Data Fields
 
 New-incident events include the following data fields. Containment events carry a different set: see

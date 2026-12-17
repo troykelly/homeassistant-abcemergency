@@ -20,6 +20,7 @@ class ValidatedFeed:
     emergencies: list[Emergency] = field(default_factory=list)
     features: list[Feature] = field(default_factory=list)
     blocked: set[str] = field(default_factory=set)
+    unreadable: set[str] = field(default_factory=set)
     malformed: bool = False
 
     def reject(self, incident_id: str | None) -> None:
@@ -30,7 +31,12 @@ class ValidatedFeed:
 
     def discard_blocked(self) -> None:
         """Remove all affected rows, never select conflicting evidence by order."""
-        self.emergencies = [row for row in self.emergencies if row["id"] not in self.blocked]
+        # An unreadable container is not usable evidence for or against a tier.
+        # Require a readable feature for its ID in this response, but do not
+        # let the unreadable row invalidate a separate, complete matched pair.
+        unresolved = self.unreadable - {row["id"] for row in self.features}
+        suppressed = self.blocked | unresolved
+        self.emergencies = [row for row in self.emergencies if row["id"] not in suppressed]
         self.features = [row for row in self.features if row["id"] not in self.blocked]
 
 
@@ -72,7 +78,9 @@ def validate_search_feed(response: object) -> ValidatedFeed:
             incident_id = _id(raw.get("id")) if isinstance(raw, dict) else None
             properties = raw.get("properties") if isinstance(raw, dict) else None
             if not isinstance(properties, dict):
-                feed.reject(incident_id)
+                feed.malformed = True
+                if incident_id is not None:
+                    feed.unreadable.add(incident_id)
                 continue
             nested_id = _id(properties.get("id"))
             if incident_id is None or ("id" in properties and nested_id != incident_id):

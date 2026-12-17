@@ -16,11 +16,13 @@ from aiohttp.test_utils import TestClient
 from homeassistant.auth.models import User
 from homeassistant.components.http.auth import async_sign_path
 from homeassistant.core import HomeAssistant
+from homeassistant.loader import async_get_integration
 from homeassistant.setup import async_setup_component
 
 from custom_components.abcemergency import _attempts as attempts
 from custom_components.abcemergency import _attempts_http as transport
 from custom_components.abcemergency._attempts_http import async_register_attempt_views
+from custom_components.abcemergency.const import DOMAIN
 
 type HAClient = TestClient[web.Request, web.Application]
 
@@ -126,6 +128,18 @@ async def test_not_registered_by_default(
     client = await hass_client_no_auth()
     for path in (LIST, SEEN):
         assert (await client.post(path, json={})).status == 404
+
+
+async def test_http_is_an_optional_setup_order_dependency(hass: HomeAssistant) -> None:
+    """Declare the transport import without starting HTTP on a minimal Core."""
+    integration = await async_get_integration(hass, DOMAIN)
+    assert "http" in integration.after_dependencies
+    assert "http" not in integration.dependencies
+    assert "http" not in hass.config.components
+    assert await async_setup_component(hass, DOMAIN, {})
+    assert DOMAIN in hass.config.components
+    assert "http" not in hass.config.components
+    assert getattr(hass, "http", None) is None
 
 
 async def test_private_authenticated_seen_and_independent_revisions(

@@ -5257,6 +5257,154 @@ class TestContainmentEventEdgeCases:
         assert events[0].data["updated"] == "2024-01-15T07:00:00+00:00"
         assert events[0].data["escalated"] is direction
 
+    @pytest.mark.parametrize(
+        ("start_text", "rollback_text", "final_text"),
+        [
+            ("Emergency Warning", "Advice", "Emergency Warning"),
+            ("Advice", "Emergency Warning", "Advice"),
+        ],
+    )
+    async def test_rollback_recovery_waits_for_complete_feed(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+        start_text: str,
+        rollback_text: str,
+        final_text: str,
+    ) -> None:
+        """An incomplete newer observation cannot clear rollback quarantine."""
+
+        def response(text: str, timestamp: str, *, incomplete: bool = False) -> dict:
+            result = self._create_api_response(
+                "rollback-partial",
+                polygon_containing_sydney,
+                "extreme" if text == "Emergency Warning" else "moderate",
+                text,
+            )
+            result["emergencies"][0]["emergencyTimestampPrepared"]["updatedTime"] = timestamp
+            if incomplete:
+                result["emergencies"].append({"id": "unparseable-record"})
+            return result
+
+        snapshots = [
+            response(start_text, "2024-01-15T03:00:00+00:00"),
+            response(rollback_text, "2024-01-15T01:00:00+00:00"),
+            {"emergencies": [{"id": "unparseable-record"}], "features": []},
+            response(rollback_text, "2024-01-15T04:00:00+00:00", incomplete=True),
+            response(final_text, "2024-01-15T05:00:00+00:00"),
+        ]
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=snapshots)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        for _ in snapshots:
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert events == []
+
+    async def test_identity_candidate_recovery_waits_for_complete_feed(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+    ) -> None:
+        """An incomplete repeated identity cannot establish candidate baseline."""
+
+        def response(issuer: str, text: str, timestamp: str, *, incomplete: bool = False) -> dict:
+            result = self._create_api_response(
+                "identity-partial",
+                polygon_containing_sydney,
+                "extreme" if text == "Emergency Warning" else "moderate",
+                text,
+            )
+            result["emergencies"][0]["cardBody"]["source"] = issuer
+            result["emergencies"][0]["emergencyTimestampPrepared"]["updatedTime"] = timestamp
+            if incomplete:
+                result["emergencies"].append({"id": "unparseable-record"})
+            return result
+
+        snapshots = [
+            response("Agency A", "Advice", "2024-01-15T01:00:00+00:00"),
+            response("Agency B", "Emergency Warning", "2024-01-15T02:00:00+00:00"),
+            response("Agency B", "Emergency Warning", "2024-01-15T03:00:00+00:00", incomplete=True),
+            response("Agency B", "Advice", "2024-01-15T04:00:00+00:00", incomplete=True),
+            response("Agency B", "Advice", "2024-01-15T05:00:00+00:00"),
+        ]
+        mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=snapshots)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        for _ in snapshots:
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert events == []
+
+    async def test_partial_feed_still_emits_positive_severity_transition(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+    ) -> None:
+        """Incomplete unrelated records do not suppress positive severity changes."""
+
+        def response(text: str, timestamp: str, *, incomplete: bool = False) -> dict:
+            result = self._create_api_response(
+                "positive-partial",
+                polygon_containing_sydney,
+                "extreme" if text == "Emergency Warning" else "moderate",
+                text,
+            )
+            result["emergencies"][0]["emergencyTimestampPrepared"]["updatedTime"] = timestamp
+            if incomplete:
+                result["emergencies"].append({"id": "unparseable-record"})
+            return result
+
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=[
+                response("Advice", "2024-01-15T01:00:00+00:00"),
+                response("Emergency Warning", "2024-01-15T02:00:00+00:00", incomplete=True),
+            ]
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        for _ in range(2):
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert len(events) == 1
+        assert events[0].data["escalated"] is True
+
     async def test_untiered_fresh_timestamp_keeps_tier_gap_semantics(
         self,
         hass: HomeAssistant,

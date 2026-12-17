@@ -2629,7 +2629,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 poisoned_at = self._severity_rollback_watermarks.get(incident_id)
                 if poisoned_at is not None:
                     if (
-                        incident.updated is None
+                        data.feed_incomplete
+                        or incident.updated is None
                         or incident.updated <= poisoned_at
                         or identity_changed
                     ):
@@ -2643,6 +2644,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     continue
                 candidate = self._severity_identity_candidates.get(incident_id)
                 if candidate is not None:
+                    if data.feed_incomplete:
+                        skip_severity_ids.add(incident_id)
+                        continue
                     if current_identity != candidate:
                         self._severity_identity_candidates[incident_id] = current_identity
                         skip_severity_ids.add(incident_id)

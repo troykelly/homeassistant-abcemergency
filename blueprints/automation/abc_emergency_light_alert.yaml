@@ -45,9 +45,12 @@ blueprint:
           max: 10
           step: 1
 
+mode: restart
+
 trigger:
   - platform: state
     entity_id: !input highest_alert_sensor
+    to: ["extreme", "severe", "moderate", "none"]
     id: level_change
   - platform: state
     entity_id: !input emergency_warning_sensor
@@ -57,6 +60,10 @@ trigger:
 variables:
   flash_enabled: !input flash_on_emergency
   num_flashes: !input flash_count
+
+condition:
+  # A disabled flash must not interrupt a running level action.
+  - "{{ trigger.id == 'level_change' or flash_enabled }}"
 
 action:
   - choose:
@@ -138,6 +145,16 @@ action:
             entity_id: !input highest_alert_sensor
             state: "none"
         sequence:
+          - delay:
+              milliseconds: 100
+          # Verify this is still the same clear, even if attributes changed.
+          - condition: template
+            value_template: >-
+              {{ is_state(trigger.entity_id, 'none') and
+                 states[trigger.entity_id].last_changed == trigger.to_state.last_changed }}
+          - condition: state
+            entity_id: !input emergency_warning_sensor
+            state: "off"
           - service: light.turn_off
             target:
               entity_id: !input alert_light

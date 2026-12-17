@@ -90,6 +90,10 @@ class _Scenario:
         assert isinstance(triggers, list) and len(triggers) == 1
         assert triggers[0]["entity_id"] == "binary_sensor.abc_emergency_home_active_alert"
         triggers[0]["entity_id"] = self.entity("binary_sensor", "active_alert")
+        for step in clear["action"]:
+            if step.get("condition") == "state":
+                platform, key = step["entity_id"].split(".abc_emergency_home_")
+                step["entity_id"] = self.entity(platform, key)
         light = {
             "id": "synthetic_light_alert",
             "alias": "Synthetic warning light",
@@ -224,9 +228,11 @@ async def test_source_change_during_fetch_does_not_clear(scenario: _Scenario, ch
     scenario.assert_no_clear()
 
 
-def _change_person_on_write(scenario: _Scenario, *, change: str) -> list[str]:
+def _change_person_on_write(
+    scenario: _Scenario, *, change: str, platform: str = "sensor", key: str = "incidents_total"
+) -> list[str]:
     changed: list[str] = []
-    entity = scenario.entity("sensor", "incidents_total")
+    entity = scenario.entity(platform, key)
 
     @callback
     def invalidate(event: Event) -> None:
@@ -326,6 +332,194 @@ async def test_source_change_in_state_callback_does_not_consume_new_incident(
     assert scenario.coordinator.data.notification_incident.id == "AUREMER-listener-new"
     assert scenario.coordinator.data.notification_incident.notice_id is not None
     assert _stored_ids(path) == stored_before | {"AUREMER-listener-new"}
+
+
+@pytest.mark.parametrize(
+    ("platform", "key", "transient"),
+    [("sensor", "highest_alert_level", "none"), ("binary_sensor", "active_alert", "off")],
+)
+async def test_callback_on_clear_write_does_not_dispatch(
+    scenario: _Scenario, platform: str, key: str, transient: str
+) -> None:
+    """The exact clear write can invalidate itself before its action runs."""
+    await scenario.load_automations()
+    await scenario.show_warning()
+    changed = _change_person_on_write(scenario, change="aba", platform=platform, key=key)
+    await scenario.poll(_response())
+    assert changed == [transient]
+    scenario.assert_no_clear()
+
+
+async def test_confirmed_clear_supersedes_running_pulse(scenario: _Scenario) -> None:
+    """A real clear turns the light off, without any later pulse switching it on."""
+    await scenario.poll(_response_at_fix())
+    await scenario.load_automations(flash=True, count=2)
+    emergency = scenario.entity("binary_sensor", "emergency_warning")
+    scenario.hass.states.async_set(emergency, "off")
+    scenario.hass.states.async_set(emergency, "on")
+    await scenario.wait_for_light_calls(1)
+    await scenario.poll(_response())
+    assert [call.service for call in scenario.light_calls] == ["turn_on", "turn_off"]
+    assert [notice.data["title"] for notice in scenario.notices] == ["All Clear"]
+    assert not scenario.light_on
+
+
+@pytest.mark.parametrize("after", ["unknown", "unavailable", "severe", "attributes", "aba"])
+async def test_action_rechecks_after_clear_started(scenario: _Scenario, after: str) -> None:
+    """Replace or update the trigger state after HA starts the action, before its effect."""
+    await scenario.load_automations()
+    await scenario.show_warning()
+    hass = scenario.hass
+    level = scenario.entity("sensor", "highest_alert_level")
+    active = scenario.entity("binary_sensor", "active_alert")
+    emergency = scenario.entity("binary_sensor", "emergency_warning")
+    started: set[str] = set()
+
+    @callback
+    def revise(event: Event) -> None:
+        entity_id = event.data["entity_id"]
+        if entity_id not in {
+            "automation.synthetic_warning_light",
+            "automation.abc_emergency_all_clear",
+        }:
+            return
+        new_state = event.data["new_state"]
+        if not new_state.attributes.get("current") or entity_id in started:
+            return
+        started.add(entity_id)
+        if after == "aba":
+            target, clear = (
+                (level, "none") if entity_id.endswith("warning_light") else (active, "off")
+            )
+
+            @callback
+            def replace_clear() -> None:
+                hass.states.async_set(target, "unknown")
+                hass.states.async_set(target, clear)
+
+            hass.loop.call_soon(replace_clear)
+            return
+        if entity_id == "automation.synthetic_warning_light":
+            hass.loop.call_soon(
+                hass.states.async_set,
+                level,
+                "none" if after == "attributes" else after,
+                {"test": 1},
+            )
+        else:
+            new_alert = "off" if after == "attributes" else "on" if after == "severe" else after
+            hass.loop.call_soon(hass.states.async_set, active, new_alert, {"test": 1})
+
+    hass.bus.async_listen(EVENT_STATE_CHANGED, revise)
+    hass.states.async_set(emergency, "off")
+    hass.states.async_set(level, "none")
+    hass.states.async_set(active, "off")
+    await hass.async_block_till_done()
+    assert started == {"automation.synthetic_warning_light", "automation.abc_emergency_all_clear"}
+    if after in {"attributes", "aba"}:
+        assert [call.service for call in scenario.light_calls] == ["turn_off"]
+        assert [notice.data["title"] for notice in scenario.notices] == (
+            [] if after == "aba" else ["All Clear"]
+        )
+    else:
+        scenario.assert_no_clear()
+        if after == "severe":
+            assert [call.data["rgb_color"] for call in scenario.light_calls] == [[255, 165, 0]]
+
+
+@pytest.mark.parametrize("flash", [False, True])
+@pytest.mark.parametrize("level_first", [False, True])
+async def test_overlapping_emergency_triggers_keep_light_on(
+    scenario: _Scenario, flash: bool, level_first: bool
+) -> None:
+    """Order-independent red even when an in-flight light service must yield."""
+    await scenario.load_automations(flash=flash)
+    hass = scenario.hass
+    level = scenario.entity("sensor", "highest_alert_level")
+    emergency = scenario.entity("binary_sensor", "emergency_warning")
+    pending = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold_first_call(call: ServiceCall) -> None:
+        if not pending.is_set():
+            pending.set()
+            await release.wait()
+        scenario.light_on = True
+        scenario.light_calls.append(call)
+
+    hass.services.async_register("light", "turn_on", hold_first_call)
+    first, second = ((level, "extreme"), (emergency, "on"))
+    if not level_first:
+        first, second = second, first
+    try:
+        hass.states.async_set(scenario.entity("binary_sensor", "active_alert"), "on")
+        hass.states.async_set(*first)
+        if flash or level_first:
+            async with asyncio.timeout(5):
+                await pending.wait()
+        hass.states.async_set(*second)
+    finally:
+        release.set()
+    await hass.async_block_till_done()
+    scenario.assert_no_clear()
+    assert all(call.data["color_name"] == "red" for call in scenario.light_calls)
+    expected = 128 if flash and level_first else 255
+    assert scenario.light_calls[-1].data["brightness"] == expected
+
+
+async def test_level_attributes_do_not_interrupt_emergency_pulse(scenario: _Scenario) -> None:
+    await scenario.poll(_response_at_fix())
+    await scenario.load_automations(flash=True)
+    hass = scenario.hass
+    emergency = scenario.entity("binary_sensor", "emergency_warning")
+    level = scenario.entity("sensor", "highest_alert_level")
+    hass.states.async_set(emergency, "off")
+    hass.states.async_set(emergency, "on")
+    await scenario.wait_for_light_calls(1)
+    hass.states.async_set(level, "extreme", {"test": 1})
+    await hass.async_block_till_done()
+    assert [call.data["brightness"] for call in scenario.light_calls] == [255, 128, 128]
+    scenario.assert_no_clear()
+
+
+@pytest.mark.parametrize("emergency", ["on", "unknown", "unavailable", "off"])
+async def test_light_clear_requires_live_emergency_sensor_off(
+    scenario: _Scenario, emergency: str
+) -> None:
+    await scenario.load_automations()
+    await scenario.show_warning()
+    scenario.hass.states.async_set(scenario.entity("binary_sensor", "emergency_warning"), emergency)
+    scenario.hass.states.async_set(scenario.entity("sensor", "highest_alert_level"), "none")
+    await scenario.hass.async_block_till_done()
+    assert [call.service for call in scenario.light_calls] == (
+        ["turn_off"] if emergency == "off" else []
+    )
+    assert scenario.light_on == (emergency != "off")
+
+
+@pytest.mark.parametrize(
+    ("level", "emergency"),
+    [
+        ("none", "on"),
+        ("none", "unavailable"),
+        ("unknown", "off"),
+        ("severe", "off"),
+        ("none", "off"),
+    ],
+)
+async def test_notification_requires_corroborated_clear(
+    scenario: _Scenario, level: str, emergency: str
+) -> None:
+    await scenario.load_automations()
+    await scenario.show_warning()
+    hass = scenario.hass
+    hass.states.async_set(scenario.entity("binary_sensor", "emergency_warning"), emergency)
+    hass.states.async_set(scenario.entity("sensor", "highest_alert_level"), level)
+    hass.states.async_set(scenario.entity("binary_sensor", "active_alert"), "off")
+    await hass.async_block_till_done()
+    assert [notice.data["title"] for notice in scenario.notices] == (
+        ["All Clear"] if (level, emergency) == ("none", "off") else []
+    )
 
 
 async def test_partial_then_confirmed_empty_feed(scenario: _Scenario) -> None:
@@ -436,6 +630,7 @@ async def test_warning_feed_still_illuminates_light_with_pulsing_enabled(
     scenario.assert_no_clear()
     assert scenario.light_calls
     assert all(call.data["color_name"] == "red" for call in scenario.light_calls)
+    assert [call.data["brightness"] for call in scenario.light_calls][-3:] == [255, 128, 128]
     scenario.light_calls.clear()
 
     await scenario.poll(_response())
@@ -491,6 +686,27 @@ async def test_emergency_blueprint_respects_light_capabilities(
             assert [entry["rgb_color"] for entry in light.parameters] == [(255, 0, 0)] * 3
         else:
             assert all(set(entry) == {"brightness"} for entry in light.parameters)
+
+
+@pytest.mark.parametrize("emergency", ["on", "unavailable", "off"])
+async def test_documented_level_light_requires_corroborated_clear(
+    hass: HomeAssistant, emergency: str
+) -> None:
+    """Exercise the copied warning-level automation, not a re-created action."""
+    calls: list[ServiceCall] = []
+
+    @callback
+    def capture(call: ServiceCall) -> None:
+        calls.append(call)
+
+    hass.services.async_register("light", "turn_off", capture)
+    automation = _automation("abc_emergency_lights_color")
+    assert await async_setup_component(hass, "automation", {"automation": [automation]})
+    await hass.async_block_till_done()
+    hass.states.async_set("binary_sensor.abc_emergency_home_emergency_warning", emergency)
+    hass.states.async_set("sensor.abc_emergency_home_highest_alert_level", "none")
+    await hass.async_block_till_done()
+    assert [call.service for call in calls] == (["turn_off"] if emergency == "off" else [])
 
 
 @pytest.mark.parametrize("example", ["lights", "containment", "emergency_mode"])

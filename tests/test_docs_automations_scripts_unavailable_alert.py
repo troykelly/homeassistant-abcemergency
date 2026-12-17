@@ -192,5 +192,6 @@ def test_all_clear_automation_keeps_off_state_message() -> None:
     automation = _automation("abc_emergency_all_clear")
     action = automation["action"]
     assert isinstance(action, list)
-    message = str(action[0]["data"]["message"])
+    notify = next(step for step in action if step.get("service") == "notify.mobile_app_your_phone")
+    message = str(notify["data"]["message"])
     assert "No active emergencies" in message

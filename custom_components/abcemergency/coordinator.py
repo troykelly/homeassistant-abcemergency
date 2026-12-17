@@ -1604,7 +1604,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         disputed: set[str] = set()
         for card in feed.emergencies:
             incident_id = card["id"]
-            if first_card.setdefault(incident_id, card) != card:
+            if (
+                first_card.setdefault(incident_id, card) != card
+                or incident_id in feed.unreadable_cards
+            ):
                 disputed.add(incident_id)
         if not disputed:
             cards = self._filter_emergencies_by_state(feed.emergencies, feed.features, state)

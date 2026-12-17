@@ -117,3 +117,25 @@ async def test_disputed_feature_does_not_bypass_state_filter(
     snapshot = (await _load(hass, mock_config_entry_data_zone)).data
     assert snapshot.feed_incomplete and snapshot.ambiguous_ids
     assert _sensor(hass, NEARBY) != "on"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_unreadable_card_cannot_transfer_feature_tier_to_usable_duplicate(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_zone: dict[str, object],
+    reverse: bool,
+) -> None:
+    rows = [
+        _card("shared", "Emergency", cardBody={"status": "Active"}, geometry=None),
+        _card("shared", "", cardBody={"status": "Cancelled"}),
+    ]
+    feature = _feature(
+        "shared", alertType="warning", alertLevel="Emergency", orgName="Point issuer"
+    )
+    _respond(fetch, _feed(*(rows[::-1] if reverse else rows), features=[feature]))
+    snapshot = (await _load(hass, mock_config_entry_data_zone)).data
+    assert snapshot.feed_incomplete
+    assert _sensor(hass, NEARBY) != "on" and _sensor(hass, INSIDE) != "on"
+    assert snapshot.ambiguous_ids
+    assert _marker(hass, "shared").get("source_name") is None

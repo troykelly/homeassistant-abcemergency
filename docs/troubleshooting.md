@@ -418,8 +418,9 @@ In person mode, `last_refresh_succeeded` describes the last refresh, not the cur
 |---|---|
 | GPS loss: before the next refresh | `earlier_check` |
 | GPS loss: after a refresh retains the warning without a fix | `unconfirmed` |
+| The person or location source changes at the same coordinates before the next refresh | `earlier_check` |
 
-A Home Assistant state revision is a best-effort check: an attribute change unrelated to location can make it unverified, and a move and return that reuses both the revision timestamp and context may go undetected. `latest_check` describes the last successful poll, not continuous coverage between polls.
+Diagnostics compare the person and location source as well as the coordinates and Home Assistant state revision. This is a best-effort check: an attribute change unrelated to location can make the location unverified, and a change and return to the same fix and revision may go undetected. `latest_check` describes the last successful poll, not continuous coverage between polls.
 
 ### Marker registry counts
 

@@ -331,7 +331,7 @@ class _PersonPublication:
     announcements: AnnouncedWarnings | None = None
     observed_containing_ids: frozenset[str] = frozenset()
     delivered_new_incident: bool = False
-    diagnostics_revision: tuple[datetime, str] | None = field(default=None, repr=False)
+    diagnostics_revision: tuple[_PersonFix, datetime, str] | None = field(default=None, repr=False)
 
 
 class _PersonFix(NamedTuple):
@@ -605,7 +605,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Held around the whole refresh, outside _refresh_lock.
         self._publish_lock = asyncio.Lock()
         self._person_publication: _PersonPublication | None = None
-        self._person_diagnostics_revision: tuple[datetime, str] | None = None
+        self._person_diagnostics_revision: tuple[_PersonFix, datetime, str] | None = None
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
@@ -1096,8 +1096,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     def person_diagnostics_location(self) -> tuple[bool, bool]:
         """Report live fix availability and best-effort match to the last poll.
 
-        The opaque revision is never exported. Identical state writes keep the
-        same revision in Core, but it is not a guarantee of continuous coverage.
+        The accepted fix and revision are never exported. Identical state writes
+        keep the same revision in Core, but do not prove continuous coverage.
         """
         entity_id = self._entry.data.get(CONF_PERSON_ENTITY_ID)
         state = self.hass.states.get(entity_id) if isinstance(entity_id, str) else None
@@ -1110,7 +1110,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             and data is not None
             and data.location_available
             and (fix.latitude, fix.longitude) == (data.current_latitude, data.current_longitude)
-            and self._person_diagnostics_revision == (state.last_updated, state.context.id)
+            and self._person_diagnostics_revision == (fix, state.last_updated, state.context.id)
         )
 
     def _remember_seen_warnings(self) -> None:
@@ -1825,7 +1825,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if publication is not None:
             publication.unsubscribe = unsubscribe
             assert person_state is not None
-            publication.diagnostics_revision = (person_state.last_updated, person_state.context.id)
+            publication.diagnostics_revision = (
+                fix,
+                person_state.last_updated,
+                person_state.context.id,
+            )
 
         try:
             if not states:

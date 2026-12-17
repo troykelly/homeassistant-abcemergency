@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import re
@@ -25,11 +26,15 @@ from pathlib import Path
 from stat import S_IMODE, S_ISREG
 from time import monotonic
 from typing import cast
+from weakref import WeakValueDictionary
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import STORAGE_DIR
 from homeassistant.util.file import WriteError, write_utf8_file_atomic
 from homeassistant.util.hass_dict import HassKey
+
+from .const import DOMAIN
 
 _VERSION = 1
 _MAX_INCIDENTS = 128
@@ -38,7 +43,10 @@ _MAX_BYTES = 1024 * 1024
 _MAX_SEQUENCE = (1 << 53) - 1
 _HANDLE_TTL = 300
 _HEX = re.compile(r"[0-9a-f]{64}")
-_OWNERS: HassKey[set[str]] = HassKey("abcemergency.attempts.owners")
+_OWNERS: HassKey[dict[str, Attempts]] = HassKey("abcemergency.attempts.owners")
+_REMOVALS: HassKey[dict[str, asyncio.Task[None]]] = HassKey("abcemergency.attempts.removals")
+_RETIRED: HassKey[WeakValueDictionary[str, ConfigEntry]] = HassKey("abcemergency.attempts.retired")
+_LOGGER = logging.getLogger(__name__)
 
 
 class AttemptsUnavailable(Exception):
@@ -257,6 +265,41 @@ def _label(value: str) -> bool:
     return bool(value) and len(value) <= 256
 
 
+def _journal_key(entry_id: str) -> str:
+    return "abcemergency.attempts." + hashlib.sha256(entry_id.encode()).hexdigest()
+
+
+def _disk(hass: HomeAssistant, key: str) -> _Disk:
+    return _Disk(Path(hass.config.path(STORAGE_DIR, key)))
+
+
+async def async_remove_entry_journal(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Retire and unlink one entry's journal without loading or creating it."""
+    key = _journal_key(entry.entry_id)
+    removals = hass.data.setdefault(_REMOVALS, {})
+    if (task := removals.get(key)) is None:
+        # Older HA releases keep the entry registered until the hook returns.
+        # Also fence that exact entry if the HA removal caller is cancelled.
+        hass.data.setdefault(_RETIRED, WeakValueDictionary())[key] = entry
+        owner = hass.data.get(_OWNERS, {}).get(key)
+        if owner is not None:
+            owner._retire()
+
+        async def unlink() -> None:
+            try:
+                if owner is not None:
+                    await owner.async_close()
+                await hass.async_add_executor_job(_disk(hass, key).remove)
+            except OSError:
+                # Do not include a filename, config entry, or private payload in the log.
+                _LOGGER.error("Could not remove the private ABC Emergency attempts journal")
+            finally:
+                del removals[key]
+
+        task = removals[key] = hass.async_create_task(unlink(), eager_start=False)
+    await asyncio.shield(task)
+
+
 def _observe(state: _State, warning: Warning) -> tuple[str, str]:
     if (
         not all(_label(part) for part in (warning.issuer, warning.feed, warning.source_id))
@@ -297,6 +340,7 @@ class Attempts:
         hass: HomeAssistant,
         disk: _Disk,
         owner: str,
+        entry: ConfigEntry,
         current_snapshot: Callable[[], Snapshot | None],
         is_bound: Callable[[str], tuple[str, ...]],
         clock: Callable[[], float],
@@ -304,6 +348,7 @@ class Attempts:
         self._hass: HomeAssistant = hass
         self._disk: _Disk = disk
         self._owner: str = owner
+        self._entry: ConfigEntry = entry
         self._current_snapshot: Callable[[], Snapshot | None] = current_snapshot
         self._channels: Callable[[str], tuple[str, ...]] = is_bound
         self._clock: Callable[[], float] = clock
@@ -328,32 +373,49 @@ class Attempts:
         is_bound: Callable[[str], tuple[str, ...]],
         clock: Callable[[], float] = monotonic,
     ) -> Attempts | None:
-        """Open/restore on demand. The callbacks must be synchronous and trusted."""
+        """Open a registered ABC Emergency entry on explicit opt-in.
+
+        Synthetic callers must register a test entry. Registration alone does not
+        opt in or authorize recipients. The callbacks must be synchronous and trusted.
+        """
         if not enabled:
             return None
         if not _label(entry_id) or hass.is_stopping:
             raise AttemptsUnavailable from None
-        owner = "abcemergency.attempts." + hashlib.sha256(entry_id.encode()).hexdigest()
-        owners = hass.data.setdefault(_OWNERS, set())
+        owner = _journal_key(entry_id)
+        entry = hass.config_entries.async_get_entry(entry_id)
+        retired = hass.data.get(_RETIRED)
+        if (
+            entry is None
+            or entry.domain != DOMAIN
+            or (retired is not None and retired.get(owner) is entry)
+            or owner in hass.data.get(_REMOVALS, {})
+        ):
+            raise AttemptsUnavailable from None
+        owners = hass.data.setdefault(_OWNERS, {})
         if owner in owners:
             raise AttemptsUnavailable from None
-        owners.add(owner)
-        store = cls(
+        store = owners[owner] = cls(
             hass,
-            _Disk(Path(hass.config.path(STORAGE_DIR, owner))),
+            _disk(hass, owner),
             owner,
+            entry,
             current_snapshot,
             is_bound,
             clock,
         )
         try:
-            store._state = await store._io(store._disk.load, initialize)
+            state = await store._io(store._disk.load, initialize)
         except asyncio.CancelledError:
             await store.async_close()
             raise
         except (OSError, ValueError, TypeError, RecursionError, WriteError):
             await store.async_close()
             raise AttemptsUnavailable from None
+        if not store._is_available():
+            await store.async_close()
+            raise AttemptsUnavailable from None
+        store._state = state
         return store
 
     async def _io[**P, T](self, func: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> T:
@@ -377,30 +439,41 @@ class Attempts:
         self._visible.clear()
         self._handles.clear()
 
+    def _retire(self) -> None:
+        self._failed = True
+        self._hold()
+
+    def _is_available(self) -> bool:
+        return (
+            not self._failed
+            and not self._hass.is_stopping
+            and self._hass.config_entries.async_get_entry(self._entry.entry_id) is self._entry
+        )
+
     async def async_close(self) -> None:
         """Invalidate handles and relinquish ownership after any pending I/O."""
         async with self._lock:
             if not self._closed:
-                self._failed = True
-                self._hold()
+                self._retire()
                 await self._finish()
+                self._state = None
                 self._closed = True
-                self._hass.data[_OWNERS].remove(self._owner)
+                del self._hass.data[_OWNERS][self._owner]
 
     async def async_remove(self) -> None:
         """Remove private state for a deleted config entry, not on disable/reload."""
         async with self._lock:
             if self._closed:
                 return
-            self._failed = True
-            self._hold()
+            self._retire()
             await self._finish()
             try:
                 await self._io(self._disk.remove)
             except OSError:
                 raise AttemptsUnavailable from None
+            self._state = None
             self._closed = True
-            self._hass.data[_OWNERS].remove(self._owner)
+            del self._hass.data[_OWNERS][self._owner]
 
     async def _save(self, state: _State) -> bool:
         committed = False
@@ -417,7 +490,7 @@ class Attempts:
         return True
 
     def _snapshot(self) -> Snapshot | None:
-        if self._failed or self._hass.is_stopping:
+        if not self._is_available():
             return None
         current = self._current_snapshot()
         if (

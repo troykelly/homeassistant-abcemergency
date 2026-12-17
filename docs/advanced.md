@@ -306,6 +306,12 @@ needle: true
 
 ### Emergency Monitor App
 
+Use a dedicated, color-capable porch light. The example leaves it steady red
+until you reset it manually, even after the Emergency Warning tier is withdrawn.
+Check current official advice before resetting it. An unlit lamp does not prove
+safety: commands can fail and other automations can change the light. If you
+copied the old example, replace its flash loop and reload the app.
+
 Create `apps/emergency_monitor.py`:
 
 ```python
@@ -355,11 +361,8 @@ class EmergencyMonitor(hass.Hass):
         # Turn on emergency lights
         self.turn_on("light.living_room", brightness=255, color_name="red")
 
-        # Flash lights
-        for _ in range(3):
-            self.turn_off("light.front_porch")
-            self.run_in(lambda *args: self.turn_on("light.front_porch", color_name="red"), 0.5)
-            self.run_in(lambda *args: self.turn_off("light.front_porch"), 1.0)
+        # No delayed off command: a later warning may already be active.
+        self.turn_on("light.front_porch", brightness=255, color_name="red")
 
         # Send critical notification
         self.call_service(

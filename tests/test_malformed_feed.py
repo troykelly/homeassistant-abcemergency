@@ -226,6 +226,58 @@ async def test_person_delivered_exit_is_not_reversed_by_retained_partial_feed(
     assert events == [(exited, "a"), (entered, "a"), (exited, "b")]
 
 
+@pytest.mark.parametrize("outage", [False, True])
+@pytest.mark.parametrize(("returning", "known_exit"), [("a", True), ("b", True), ("b", False)])
+async def test_person_interrupted_exit_releases_only_delivered_coverage_notice(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_person: dict[str, object],
+    outage: bool,
+    returning: str,
+    known_exit: bool,
+) -> None:
+    person = "person.john"
+    fix = {"latitude": -33.8688, "longitude": 151.2093}
+    hass.states.async_set(person, "home", fix)
+    b_tier = "Advice" if known_exit else "Emergency"
+    b = _card("b", b_tier)
+    _respond(fetch, _feed(b))
+    coordinator = await _load(hass, mock_config_entry_data_person)
+    a = _card("a", "Emergency" if known_exit else "Advice")
+    _respond(fetch, _feed(a, b))
+    await _poll(hass, coordinator)
+    assert coordinator.data is not None and coordinator.data.notification_incident is not None
+    assert coordinator.data.notification_incident.notice_id == (2 if known_exit else 1)
+    events: list[tuple[str, str]] = []
+
+    @callback
+    def observe(event: Event) -> None:
+        events.append((event.event_type, event.data["incident_id"]))
+        if len(events) == 1:
+            hass.states.async_set(person, "unavailable")
+            hass.states.async_set(person, "home", fix)
+
+    exited = "abc_emergency_exited_polygon"
+    entered = "abc_emergency_entered_polygon"
+    hass.bus.async_listen(exited, observe)
+    hass.bus.async_listen(entered, observe)
+    _respond(fetch, _feed())
+    await _poll(hass, coordinator)
+    assert events == [(exited, "a")]
+
+    _respond(fetch, _feed(a if returning == "a" else b), outage=outage)
+    await _poll(hass, coordinator)
+    assert coordinator.data is not None and coordinator.data.notification_incident is not None
+    selection = coordinator.data.notification_incident
+    assert selection.id == returning
+    if returning == "a":
+        assert events == [(exited, "a"), (entered, "a")] + ([] if outage else [(exited, "b")])
+        assert selection.notice_id == 3
+    else:
+        assert events == [(exited, "a")]
+        assert selection.notice_id is None
+
+
 async def test_person_first_clean_poll_after_conflict_does_not_exit_ambiguous_id(
     hass: HomeAssistant, fetch: AsyncMock, mock_config_entry_data_person: dict[str, object]
 ) -> None:

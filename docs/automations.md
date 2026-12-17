@@ -1392,6 +1392,9 @@ that was already sent. Do not treat a missing event as proof of safety or
 assume a location change detected after dispatch can undo an automation action.
 If a `notice_id` was already published before dispatch stopped, the number is
 not reused; the notification sensor can skip a number on recovery.
+A fresh report that puts the person back inside a polygon whose exit was
+already sent can receive a new `notice_id` when selected. An unsent exit does
+not reset the coverage notice for that polygon.
 
 #### Event Data Fields
 

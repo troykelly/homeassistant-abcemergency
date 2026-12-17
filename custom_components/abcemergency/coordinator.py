@@ -2701,6 +2701,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     )
                     self._previously_containing_incidents[incident_id] = delivered
                 for incident_id in delivered_exits:
+                    self._announced_warnings.record_delivered_exit(incident_id)
                     self._previous_containment_state.pop(incident_id, None)
                     self._previously_containing_incidents.pop(incident_id, None)
                     self._severity_rollback_watermarks.pop(incident_id, None)

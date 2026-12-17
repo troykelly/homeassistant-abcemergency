@@ -780,3 +780,147 @@ async def test_person_competing_polygons_never_borrow_containment(
     await _poll(hass, coordinator)
     assert coordinator.data.highest_containing_official_warning_tier == "Advice"
     assert not events
+
+
+@pytest.mark.parametrize("entry_mode", ["zone", "person"])
+@pytest.mark.parametrize("sibling", ["outage", "malformed", "unreadable_same_id"])
+async def test_partial_point_upgrade_keeps_nearby_and_containment_independent(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_zone: dict[str, object],
+    mock_config_entry_data_person: dict[str, object],
+    entry_mode: str,
+    sibling: str,
+) -> None:
+    """Run the real entities and marker manager across downgrade of coverage."""
+    is_person = entry_mode == "person"
+    prefix = "abc_emergency_john" if is_person else "abc_emergency_home"
+    if is_person:
+        hass.states.async_set("person.john", "home", {"latitude": -33.8688, "longitude": 151.2093})
+    advisory = _card("same", "Advice", headline="Advice area")
+    point = _card("same", geometry=_point(), headline="Emergency point")
+    _respond(fetch, _feed(advisory, features=[_feature("same", alertType="warning")]))
+    coordinator = await _load(
+        hass, mock_config_entry_data_person if is_person else mock_config_entry_data_zone
+    )
+    registry = er.async_get(hass)
+    original = next(row for row in registry.entities.values() if row.entity_id.endswith("_same"))
+    marker_id = "geo_location.watched_warning"
+    registry.async_update_entity(
+        original.entity_id, new_entity_id=marker_id, name="Watched warning"
+    )
+    await hass.async_block_till_done()
+    advice_id = f"binary_sensor.{prefix}_inside_advice_zone"
+    initial_inside = hass.states.get(advice_id)
+    assert initial_inside is not None
+    assert initial_inside.attributes["containing_entity_ids"] == [marker_id]
+    initial_marker = hass.states.get(marker_id)
+    assert initial_marker is not None and "geojson" in initial_marker.attributes
+    transitions: list[Event] = []
+    inside: list[Event] = []
+    for event in (
+        "abc_emergency_entered_polygon",
+        "abc_emergency_exited_polygon",
+        "abc_emergency_containment_severity_changed",
+    ):
+        hass.bus.async_listen(event, transitions.append)
+    hass.bus.async_listen("abc_emergency_inside_polygon", inside.append)
+
+    async def partial(state: str) -> object:
+        if state == "nsw":
+            return _feed(point, features=[_feature("same", alertType="warning")])
+        if sibling == "outage":
+            raise ABCEmergencyConnectionError("Synthetic outage")
+        invalid_id = "same" if sibling == "unreadable_same_id" else "unmatched"
+        return _feed(features=[{"id": invalid_id, "properties": None}])
+
+    fetch.side_effect = partial
+    await _poll(hass, coordinator)
+    assert coordinator.data.feed_incomplete
+    assert _sensor(hass, f"binary_sensor.{prefix}_emergency_warning") == "on"
+    assert _sensor(hass, f"binary_sensor.{prefix}_inside_emergency_warning_zone") != "on"
+    advice = hass.states.get(advice_id)
+    assert advice is not None and advice.state == "on"
+    assert not advice.attributes["containing_entity_ids"]
+    beacon = hass.states.get(f"sensor.{prefix}_warning_state")
+    assert beacon is not None and beacon.state == "inside"
+    assert beacon.attributes["inside_official_warning_tier"] == "Advice"
+    assert beacon.attributes["nearby_official_warning_tier"] == "Emergency Warning"
+    nearest = hass.states.get(f"sensor.{prefix}_nearest_incident")
+    assert nearest is not None
+    notice = nearest.attributes["notification_incident"]
+    assert notice["notice_id"] is not None
+    assert notice["official_warning_tier"] == "Emergency Warning"
+    assert notice["headline"] == "Emergency point" and not notice["contains_point"]
+    assert "direction" not in notice
+    marker = hass.states.get(marker_id)
+    assert marker is not None and "geojson" not in marker.attributes
+    assert marker.attributes["official_warning_tier"] == "Emergency Warning"
+    assert marker.attributes["friendly_name"] == "Watched warning"
+    assert registry.async_get_entity_id("geo_location", DOMAIN, original.unique_id) == marker_id
+    assert len(hass.states.async_all("geo_location")) == 1
+    assert not transitions and len(inside) == 1
+    assert inside[0].data["alert_text"] == "Advice"
+
+    # Once a covering Emergency area is observed, the real escalation is not suppressed.
+    _respond(fetch, _feed(_card("same"), features=[_feature("same", alertType="warning")]))
+    await _poll(hass, coordinator)
+    assert _sensor(hass, f"binary_sensor.{prefix}_inside_emergency_warning_zone") == "on"
+    assert len(transitions) == 1
+    assert transitions[0].event_type == "abc_emergency_containment_severity_changed"
+
+
+async def test_partial_point_does_not_restore_containment_at_new_fix_or_on_reload(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_person: dict[str, object],
+) -> None:
+    prefix = "abc_emergency_john"
+    person = "person.john"
+    hass.states.async_set(person, "home", {"latitude": -33.8688, "longitude": 151.2093})
+    _respond(fetch, _feed(_card("same", "Advice")))
+    coordinator = await _load(hass, mock_config_entry_data_person)
+    advice_id = f"binary_sensor.{prefix}_inside_advice_zone"
+    assert _sensor(hass, advice_id) == "on"
+    _respond(fetch, _feed(_card("same", geometry=_point())), outage=True)
+    await _poll(hass, coordinator)
+    assert _sensor(hass, advice_id) == "on"
+    hass.states.async_set(person, "unknown")
+    await _poll(hass, coordinator)
+    assert not coordinator.data.location_available
+    beacon_id = f"sensor.{prefix}_warning_state"
+    assert _sensor(hass, beacon_id) == "unknown"
+    hass.states.async_set(person, "away", {"latitude": -33.86, "longitude": 151.21})
+    await _poll(hass, coordinator)
+    assert coordinator.data.location_available
+    assert _sensor(hass, advice_id) != "on" and _sensor(hass, beacon_id) == "unknown"
+    assert _sensor(hass, f"binary_sensor.{prefix}_emergency_warning") == "on"
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    registry = er.async_get(hass)
+    marker = next(row for row in registry.entities.values() if row.entity_id.endswith("_same"))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _sensor(hass, advice_id) != "on" and _sensor(hass, beacon_id) == "unknown"
+    assert _sensor(hass, f"binary_sensor.{prefix}_emergency_warning") == "on"
+    assert (
+        registry.async_get_entity_id("geo_location", DOMAIN, marker.unique_id) == marker.entity_id
+    )
+
+
+async def test_state_partial_point_projects_warning_without_containment(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_state: dict[str, object],
+) -> None:
+    _respond(fetch, _feed(_card("same", "Advice")))
+    coordinator = await _load(hass, mock_config_entry_data_state)
+    _respond(
+        fetch,
+        _feed(_card("same", geometry=_point()), features=[{"id": "unmatched", "properties": None}]),
+    )
+    await _poll(hass, coordinator)
+    assert coordinator.data.feed_incomplete and not coordinator.data.containing_incidents
+    assert _marker(hass, "same")["official_warning_tier"] == "Emergency Warning"
+    assert not [
+        row for row in hass.states.async_all("binary_sensor") if "_inside_" in row.entity_id
+    ]

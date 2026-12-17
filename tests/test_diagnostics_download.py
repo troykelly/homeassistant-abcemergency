@@ -10,7 +10,11 @@ free of another entry's details.
 from __future__ import annotations
 
 import json
+import runpy
+import subprocess
+import sys
 from collections.abc import Generator
+from io import BytesIO, TextIOWrapper
 from pathlib import Path
 from string import Formatter
 from unittest.mock import AsyncMock, patch
@@ -30,6 +34,8 @@ from custom_components.abcemergency.const import CONF_STATE, DOMAIN
 CORE_CAN_REDACT_ISSUES = (
     "issue_keys_to_redact" in core_diagnostics.DiagnosticsPlatformData.__dataclass_fields__
 )
+SUMMARY_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "diagnostics_summary.py"
+SUMMARY_ERROR = "Could not summarize ABC Emergency diagnostics.\n"
 
 EMPTY = {
     "emergencies": [],
@@ -204,3 +210,130 @@ async def test_served_file_of_another_entry(
         assert "Secret Farm" not in json.dumps(served)
     else:
         assert ("Secret Farm" in json.dumps(served)) is not CORE_CAN_REDACT_ISSUES
+
+
+async def test_offline_summary_of_real_download_omits_foreign_repairs(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator
+) -> None:
+    """Run the standalone command against the unchanged HTTP download."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    migrated, other = _migrating_entry(), _state_entry()
+    for entry in (migrated, other):
+        entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    registry = ir.async_get(hass)
+    issue_id = f"legacy_v2_restore_{migrated.entry_id}"
+    issue = registry.async_get_issue(DOMAIN, issue_id)
+    assert issue is not None
+    before = issue.to_json()
+    assert before["translation_placeholders"] == {"restore": "zone: Secret Farm"}
+
+    client = await hass_client()
+    response = await client.get(f"/api/diagnostics/config_entry/{other.entry_id}")
+    assert response.status == 200
+    raw = await response.read()
+    result = await hass.async_add_executor_job(_run_summary, raw)
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr
+    assert json.loads(result.stdout) == {
+        "coverage_status": "completeness_unverified",
+        "coverage_reason": "completeness_unverified",
+        "loaded": True,
+        "last_refresh_succeeded": True,
+    }
+    for marker in ("Secret Farm", issue_id, other.entry_id, "nsw"):
+        assert marker.encode() not in result.stdout + result.stderr
+    assert registry.async_get_issue(DOMAIN, issue_id) is issue
+    assert issue.to_json() == before
+
+
+def _run_summary(raw: bytes) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        [sys.executable, "-I", str(SUMMARY_SCRIPT)],
+        input=raw,
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+
+
+_SUMMARY_PAYLOAD = {
+    "home_assistant": {"location": "SECRET-MARKER"},
+    "integration_manifest": {"domain": "abcemergency"},
+    "data": {
+        "coverage_status": "not_loaded",
+        "coverage_reason": "not_loaded",
+        "loaded": False,
+        "last_refresh_succeeded": None,
+        "feed_incomplete": None,
+        "incident": "SECRET-MARKER",
+    },
+    "issues": [{"restore": "SECRET-MARKER"}],
+}
+_SUMMARY_INPUT = json.dumps(_SUMMARY_PAYLOAD).encode()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"SECRET-MARKER":',
+        b"\xffSECRET-MARKER",
+        b"[]",
+        b"{}",
+        b"[" * 2000 + b"]" * 2000,
+        _SUMMARY_INPUT + b" " * (1024 * 1024),
+        _SUMMARY_INPUT.replace(b'"abcemergency"', b'"SECRET-MARKER"'),
+        _SUMMARY_INPUT.replace(b'{"location": "SECRET-MARKER"}', b"[]"),
+        _SUMMARY_INPUT.replace(b'{"domain": "abcemergency"}', b"[]"),
+        _SUMMARY_INPUT.replace(b'"data":', b'"SECRET-MARKER":'),
+        _SUMMARY_INPUT.replace(b'"coverage_status": "not_loaded"', b'"coverage_status": []'),
+        _SUMMARY_INPUT.replace(b'"coverage_status": "not_loaded"', b'"coverage_status": null'),
+        _SUMMARY_INPUT.replace(
+            b'"coverage_reason": "not_loaded"', b'"coverage_reason": "api_error"'
+        ),
+        _SUMMARY_INPUT.replace(
+            b'"coverage_reason": "not_loaded"', b'"coverage_reason": "SECRET-MARKER"'
+        ),
+        _SUMMARY_INPUT.replace(b'"loaded": false', b'"loaded": 0'),
+        _SUMMARY_INPUT.replace(b'"loaded": false', b'"loaded": false, "loaded": true'),
+        _SUMMARY_INPUT.replace(b'"loaded": false', b'"loaded": false, "lo\\u0061ded": true'),
+        _SUMMARY_INPUT.replace(b'"restore": "SECRET-MARKER"', b'"restore": 1, "restore": 2'),
+        _SUMMARY_INPUT.replace(b'"restore": "SECRET-MARKER"', b'"restore": NaN'),
+        _SUMMARY_INPUT.replace(b'"last_refresh_succeeded": null', b'"last_refresh_succeeded": 1'),
+        _SUMMARY_INPUT.replace(b'"feed_incomplete": null', b'"feed_incomplete": "true"'),
+        _SUMMARY_INPUT.replace(b'"feed_incomplete": null, ', b""),
+    ],
+)
+def test_summary_fails_closed(
+    raw: bytes, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "stdin", TextIOWrapper(BytesIO(raw)))
+    monkeypatch.setattr(sys, "argv", [str(SUMMARY_SCRIPT)])
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_path(str(SUMMARY_SCRIPT), run_name="__main__")
+    assert exit_info.value.code == 1
+    assert capsys.readouterr() == ("", SUMMARY_ERROR)
+
+
+@pytest.mark.parametrize("incomplete", [None, True, False])
+def test_summary_preserves_only_allowlisted_booleans(
+    incomplete: bool | None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    payload = json.loads(_SUMMARY_INPUT)
+    payload["data"]["feed_incomplete"] = incomplete
+    monkeypatch.setattr(sys, "stdin", TextIOWrapper(BytesIO(json.dumps(payload).encode())))
+    monkeypatch.setattr(sys, "argv", [str(SUMMARY_SCRIPT)])
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_path(str(SUMMARY_SCRIPT), run_name="__main__")
+    assert exit_info.value.code == 0
+    stdout, stderr = capsys.readouterr()
+    expected: dict[str, str | bool] = {
+        "coverage_status": "not_loaded",
+        "coverage_reason": "not_loaded",
+        "loaded": False,
+    }
+    if incomplete is not None:
+        expected["feed_incomplete"] = incomplete
+    assert json.loads(stdout) == expected
+    assert not stderr

@@ -17,10 +17,12 @@ Import these ready-to-use blueprints with one click:
 
 ### Proximity Blueprints
 
+> **Before importing Tiered Notifications:** It can stay silent when a different warning at the same tier is selected or a warning starts covering your monitored location. Do not rely on it as your only alert. See the [Tiered Notifications limits](#tiered-notifications-by-warning-level).
+
 | Blueprint | Description | Import |
 |-----------|-------------|--------|
 | **Basic Alert** | Simple notification for any alert | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_basic_alert.yaml) |
-| **Tiered Notifications** | Different priorities by warning level | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_tiered_notifications.yaml) |
+| **Tiered Notifications** | Different priorities by warning level; [not a per-warning alert](#tiered-notifications-by-warning-level) | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_tiered_notifications.yaml) |
 | **Distance Escalation** | Alerts as incidents approach (30km, 15km, 5km) | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_distance_escalation.yaml) |
 | **TTS Announcement** | Announce on smart speakers | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_tts_announcement.yaml) |
 | **Light Alert** | Flash/color lights based on alert level | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_light_alert.yaml) |
@@ -70,6 +72,12 @@ automation:
 ## Tiered Notifications by Warning Level
 
 Send different notification priorities based on the warning level.
+
+> **Tier changes are not per-warning alerts.** The shipped Tiered Notifications blueprint watches the tier, not `notice_id`. It can stay silent when another warning at the same tier replaces the selected warning or when a warning starts covering the monitored location without a tier change. After a total outage, it can notify again for the same warning without a new `notice_id`. The YAML example below also uses tier state changes, not per-warning changes.
+
+Already imported it? In Home Assistant, open **Settings → Automations & scenes → Blueprints** and look for **ABC Emergency - Tiered Notifications**. An automation made from it may have a different name; in its YAML, look for a `use_blueprint.path` ending in `abc_emergency_tiered_notifications.yaml`.
+
+Keep your other warnings enabled and follow official emergency warnings. This blueprint is supplemental: it describes only the selected record and does not guarantee delivery. Silence does not mean there are no warnings.
 
 The messages render `notification_incident`, the single incident the integration selected for this location (official tier first). They do not use the nearest incident's headline, which may belong to an unrelated, lower-severity incident. The shipped Tiered Notifications blueprint triggers directly on that record's tier.
 

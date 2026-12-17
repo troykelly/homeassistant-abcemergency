@@ -1,0 +1,646 @@
+"""Disabled private warning attempts. No transport, registration, or automatic retries.
+
+A future fixed-entry caller must supply every completed, policy-qualified snapshot,
+including gaps, and a current recipient binding derived from real HA identities.
+A bounded journal deliberately holds new identities rather than evicting their replay
+fences. This is not a delivery guarantee or a source of official warning status.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import math
+import os
+import re
+import secrets
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass, replace
+from enum import StrEnum
+from functools import partial
+from pathlib import Path
+from stat import S_IMODE, S_ISREG
+from time import monotonic
+from typing import cast
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import STORAGE_DIR
+from homeassistant.util.file import WriteError, write_utf8_file_atomic
+from homeassistant.util.hass_dict import HassKey
+
+_VERSION = 1
+_MAX_INCIDENTS = 128
+_MAX_ATTEMPTS_PER_REVISION = 16
+_MAX_BYTES = 1024 * 1024
+_MAX_SEQUENCE = (1 << 53) - 1
+_HANDLE_TTL = 300
+_HEX = re.compile(r"[0-9a-f]{64}")
+_OWNERS: HassKey[set[str]] = HassKey("abcemergency.attempts.owners")
+
+
+class AttemptsUnavailable(Exception):
+    """The private journal cannot safely be opened or removed."""
+
+
+class Outcome(StrEnum):
+    """Local handoff result; even a successful handoff is not delivery."""
+
+    UNKNOWN = "unknown"
+    HANDED_OFF = "handed_off"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, repr=False)
+class Warning:
+    """Qualified material fields of an individually eligible warning.
+
+    Source time is a positive comparable integer within the issuer/feed identity.
+    Inputs are canonical upstream, including actionable links. They are not emitted
+    by this module. A material change must carry a strictly newer source time.
+    """
+
+    issuer: str
+    feed: str
+    source_id: str
+    source_time: int
+    tier: str
+    relation: str
+    instructions: str
+    affected_area: str
+    action_link: str
+
+
+@dataclass(frozen=True, repr=False)
+class Snapshot:
+    """Complete, eligible fixed-entry observations; None means hold, not a clear.
+
+    The caller supplies a fixed-entry eligibility generation and a deadline in
+    the same monotonic clock as the backend. It must invalidate the provider
+    synchronously on any unavailable, stale, or unqualified source or policy change.
+    """
+
+    generation: str
+    valid_until: float
+    warnings: tuple[Warning, ...]
+
+
+@dataclass(frozen=True, repr=False)
+class Outstanding:
+    """Private list row for the authenticated, explicitly bound recipient only."""
+
+    incident_key: str
+    revision: int
+    outcome: Outcome
+    handle: str
+
+
+@dataclass(frozen=True, repr=False)
+class _Record:
+    generation: str
+    outcome: Outcome
+
+
+@dataclass(frozen=True, repr=False)
+class _Revision:
+    material: str
+    source_time: int
+    number: int
+    attempts: dict[str, _Record]
+    seen: frozenset[str]
+
+
+@dataclass(frozen=True, repr=False)
+class _State:
+    key: str
+    revisions: dict[str, _Revision]
+
+    def digest(self, label: str, *values: str) -> str:
+        data = json.dumps((label, *values), ensure_ascii=True, separators=(",", ":"))
+        return hmac.new(bytes.fromhex(self.key), data.encode(), "sha256").hexdigest()
+
+
+@dataclass(frozen=True, repr=False)
+class _Handle:
+    incident: str
+    revision: int
+    attempt: str
+    principal: str
+    generation: str
+    expires: float
+
+
+def _row(value: object, *keys: str) -> dict[str, object]:
+    if not isinstance(value, dict) or set(value) != set(keys):
+        raise ValueError
+    return cast(dict[str, object], value)
+
+
+def _hex(value: object) -> str:
+    if not isinstance(value, str) or not _HEX.fullmatch(value):
+        raise ValueError
+    return value
+
+
+def _index(value: object, maximum: int) -> dict[str, object]:
+    if not isinstance(value, dict) or len(value) > maximum:
+        raise ValueError
+    return {_hex(key): item for key, item in value.items()}
+
+
+def _number(value: object) -> int:
+    if type(value) is not int or not 0 < value <= _MAX_SEQUENCE:
+        raise ValueError
+    return value
+
+
+def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def _decode(value: object) -> _State:
+    root = _row(value, "version", "key", "revisions")
+    if _number(root["version"]) != _VERSION:
+        raise ValueError
+    revisions: dict[str, _Revision] = {}
+    for incident, item in _index(root["revisions"], _MAX_INCIDENTS).items():
+        revision = _row(item, "material", "source_time", "number", "attempts", "seen")
+        records: dict[str, _Record] = {}
+        for scope, record in _index(revision["attempts"], _MAX_ATTEMPTS_PER_REVISION).items():
+            fields = _row(record, "generation", "outcome")
+            outcome = fields["outcome"]
+            if not isinstance(outcome, str):
+                raise ValueError
+            records[scope] = _Record(_hex(fields["generation"]), Outcome(outcome))
+        seen = revision["seen"]
+        if not isinstance(seen, list) or len(seen) > len(records):
+            raise ValueError
+        seen_keys = frozenset(_hex(key) for key in seen)
+        if len(seen_keys) != len(seen):
+            raise ValueError
+        number = _number(revision["number"])
+        source_time = _number(revision["source_time"])
+        if number > source_time:
+            raise ValueError
+        revisions[incident] = _Revision(
+            _hex(revision["material"]), source_time, number, records, seen_keys
+        )
+    return _State(_hex(root["key"]), revisions)
+
+
+class _Disk:
+    """Strict HA private storage, with synchronous failure visibility.
+
+    Store.async_load may report corruption as missing and Store.async_save may
+    defer or absorb writes. Use HA's fsync-backed atomic file utility directly.
+    One Home Assistant process must own the config directory.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def load(self, initialize: bool) -> _State:
+        try:
+            source = self.path.open("rb")
+        except FileNotFoundError:
+            if not initialize:
+                raise
+            state = _State(secrets.token_hex(32), {})
+            self.write(state, create=True)
+            return state
+        with source:
+            mode = os.fstat(source.fileno()).st_mode
+            if not S_ISREG(mode) or S_IMODE(mode) != 0o600:
+                raise ValueError
+            data = source.read(_MAX_BYTES + 1)
+        if len(data) > _MAX_BYTES:
+            raise ValueError
+        return _decode(json.loads(data, object_pairs_hook=_unique_pairs))
+
+    def write(self, data: _State, *, create: bool = False) -> None:
+        if create:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        encoded = json.dumps(
+            {
+                "version": _VERSION,
+                "key": data.key,
+                "revisions": {
+                    incident: {
+                        "material": rev.material,
+                        "source_time": rev.source_time,
+                        "number": rev.number,
+                        "attempts": {
+                            scope: {"generation": record.generation, "outcome": record.outcome}
+                            for scope, record in rev.attempts.items()
+                        },
+                        "seen": sorted(rev.seen),
+                    }
+                    for incident, rev in data.revisions.items()
+                },
+            },
+            separators=(",", ":"),
+        ).encode("ascii")
+        if len(encoded) > _MAX_BYTES:
+            raise ValueError
+        write_utf8_file_atomic(str(self.path), encoded, private=True, mode="wb")
+
+    def remove(self) -> None:
+        self.path.unlink(missing_ok=True)
+
+
+def _label(value: str) -> bool:
+    return bool(value) and len(value) <= 256
+
+
+def _observe(state: _State, warning: Warning) -> tuple[str, str]:
+    if (
+        not all(_label(part) for part in (warning.issuer, warning.feed, warning.source_id))
+        or warning.tier not in {"advice", "watch_and_act", "emergency_warning"}
+        or warning.relation not in {"inside", "nearby"}
+        or any(
+            len(field) > 16384
+            for field in (warning.instructions, warning.affected_area, warning.action_link)
+        )
+    ):
+        raise ValueError
+    _number(warning.source_time)
+    return (
+        state.digest("incident", warning.issuer, warning.feed, warning.source_id),
+        state.digest(
+            "material",
+            warning.tier,
+            warning.relation,
+            warning.instructions,
+            warning.affected_area,
+            warning.action_link,
+        ),
+    )
+
+
+class Attempts:
+    """Per-entry journal. The caller is responsible for authentication and opt-in.
+
+    Call async_refresh for each completed snapshot, including on restore and loss
+    of availability. Never use initialize=True on load/reload: it is for the first
+    explicit opt-in of a new entry only. Keep one owner per entry until close/remove.
+    No user ID, channel, location generation, source ID, or action handle is stored
+    in plaintext. These digests are not encryption against local config/backup readers.
+    """
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        disk: _Disk,
+        owner: str,
+        current_snapshot: Callable[[], Snapshot | None],
+        is_bound: Callable[[str], tuple[str, ...]],
+        clock: Callable[[], float],
+    ) -> None:
+        self._hass: HomeAssistant = hass
+        self._disk: _Disk = disk
+        self._owner: str = owner
+        self._current_snapshot: Callable[[], Snapshot | None] = current_snapshot
+        self._channels: Callable[[str], tuple[str, ...]] = is_bound
+        self._clock: Callable[[], float] = clock
+        self._lock: asyncio.Lock = asyncio.Lock()
+        self._state: _State | None = None
+        self._active: Snapshot | None = None
+        self._visible: dict[str, str] = {}
+        self._handles: dict[str, _Handle] = {}
+        self._pending: asyncio.Future[object] | None = None
+        self._closed: bool = False
+        self._failed: bool = False
+
+    @classmethod
+    async def async_open(
+        cls,
+        hass: HomeAssistant,
+        entry_id: str,
+        *,
+        enabled: bool,
+        initialize: bool = False,
+        current_snapshot: Callable[[], Snapshot | None],
+        is_bound: Callable[[str], tuple[str, ...]],
+        clock: Callable[[], float] = monotonic,
+    ) -> Attempts | None:
+        """Open/restore on demand. The callbacks must be synchronous and trusted."""
+        if not enabled:
+            return None
+        if not _label(entry_id) or hass.is_stopping:
+            raise AttemptsUnavailable from None
+        owner = "abcemergency.attempts." + hashlib.sha256(entry_id.encode()).hexdigest()
+        owners = hass.data.setdefault(_OWNERS, set())
+        if owner in owners:
+            raise AttemptsUnavailable from None
+        owners.add(owner)
+        store = cls(
+            hass,
+            _Disk(Path(hass.config.path(STORAGE_DIR, owner))),
+            owner,
+            current_snapshot,
+            is_bound,
+            clock,
+        )
+        try:
+            store._state = await store._io(store._disk.load, initialize)
+        except asyncio.CancelledError:
+            await store.async_close()
+            raise
+        except (OSError, ValueError, TypeError, RecursionError, WriteError):
+            await store.async_close()
+            raise AttemptsUnavailable from None
+        return store
+
+    async def _io[**P, T](self, func: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> T:
+        task = asyncio.ensure_future(
+            self._hass.async_add_executor_job(partial(func, *args, **kwargs))
+        )
+        self._pending = cast(asyncio.Future[object], task)
+        # Cancellation cannot cancel the executor. Keep the owner until it finishes.
+        result = await asyncio.shield(task)
+        self._pending = None
+        return result
+
+    async def _finish(self) -> None:
+        if self._pending is not None:
+            with suppress(OSError, ValueError, TypeError, RecursionError, WriteError):
+                await asyncio.shield(self._pending)
+            self._pending = None
+
+    def _hold(self) -> None:
+        self._active = None
+        self._visible.clear()
+        self._handles.clear()
+
+    async def async_close(self) -> None:
+        """Invalidate handles and relinquish ownership after any pending I/O."""
+        async with self._lock:
+            if not self._closed:
+                self._failed = True
+                self._hold()
+                await self._finish()
+                self._closed = True
+                self._hass.data[_OWNERS].remove(self._owner)
+
+    async def async_remove(self) -> None:
+        """Remove private state for a deleted config entry, not on disable/reload."""
+        async with self._lock:
+            if self._closed:
+                return
+            self._failed = True
+            self._hold()
+            await self._finish()
+            try:
+                await self._io(self._disk.remove)
+            except OSError:
+                raise AttemptsUnavailable from None
+            self._closed = True
+            self._hass.data[_OWNERS].remove(self._owner)
+
+    async def _save(self, state: _State) -> bool:
+        committed = False
+        try:
+            await self._io(self._disk.write, state)
+            self._state = state
+            committed = True
+        except (OSError, ValueError, WriteError):
+            return False
+        finally:
+            if not committed:
+                self._failed = True
+                self._hold()
+        return True
+
+    def _snapshot(self) -> Snapshot | None:
+        if self._failed or self._hass.is_stopping:
+            return None
+        current = self._current_snapshot()
+        if (
+            current is None
+            or not _label(current.generation)
+            or not math.isfinite(current.valid_until)
+            or not current.valid_until > self._clock()
+            or len(current.warnings) > _MAX_INCIDENTS
+        ):
+            return None
+        return current
+
+    def _matches(self) -> bool:
+        if self._active is None or self._snapshot() != self._active:
+            self._hold()
+            return False
+        return True
+
+    async def async_refresh(self) -> bool:
+        """Track material revisions; absence and unqualified data never clear a fence."""
+        async with self._lock:
+            state, current = self._state, self._snapshot()
+            if state is None or current is None:
+                self._hold()
+                return False
+            revisions = state.revisions.copy()
+            visible: dict[str, str] = {}
+            try:
+                for warning in current.warnings:
+                    incident, material = _observe(state, warning)
+                    if incident in visible:
+                        raise ValueError
+                    visible[incident] = material
+                    previous = revisions.get(incident)
+                    if previous is None:
+                        revisions[incident] = _Revision(
+                            material, warning.source_time, 1, {}, frozenset()
+                        )
+                    elif warning.source_time < previous.source_time or (
+                        material != previous.material
+                        and warning.source_time == previous.source_time
+                    ):
+                        raise ValueError
+                    elif material != previous.material:
+                        revisions[incident] = _Revision(
+                            material, warning.source_time, previous.number + 1, {}, frozenset()
+                        )
+                    elif warning.source_time > previous.source_time:
+                        revisions[incident] = replace(previous, source_time=warning.source_time)
+                if len(revisions) > _MAX_INCIDENTS:
+                    raise ValueError
+            except ValueError:
+                self._hold()
+                return False
+            if revisions != state.revisions and not await self._save(
+                replace(state, revisions=revisions)
+            ):
+                return False
+            self._active, self._visible = current, visible
+            self._prune()
+            return self._matches()
+
+    def _prune(self) -> None:
+        for token, claim in tuple(self._handles.items()):
+            if self._lookup(claim) is None:
+                del self._handles[token]
+
+    def _lookup(self, claim: _Handle) -> _Revision | None:
+        state, active = self._state, self._active
+        if state is None or active is None or not claim.expires > self._clock():
+            return None
+        revision = state.revisions.get(claim.incident)
+        if (
+            revision is None
+            or claim.incident not in self._visible
+            or revision.number != claim.revision
+            or claim.principal in revision.seen
+            or claim.generation != state.digest("generation", active.generation)
+        ):
+            return None
+        return revision
+
+    async def async_attempt(
+        self,
+        warning: Warning,
+        principal: str,
+        channel: str,
+        handoff: Callable[[], Outcome],
+    ) -> Outcome | None:
+        """Reserve durably, then revalidate and invoke a local non-blocking handoff.
+
+        Handoff must initiate synchronously, without deferring the eligibility
+        decision. No notifier is connected. Async external dispatch needs its own
+        qualified adapter. Only a new material revision can replace a fence.
+        """
+        async with self._lock:
+            state = self._state
+            if (
+                state is None
+                or not self._matches()
+                or self._active is None
+                or warning not in self._active.warnings
+                or not _label(principal)
+                or not _label(channel)
+                or channel not in self._channels(principal)
+            ):
+                return None
+            incident, _ = _observe(state, warning)
+            revision = state.revisions[incident]
+            scope = state.digest("attempt", principal, channel)
+            if (
+                scope in revision.attempts
+                or state.digest("principal", principal) in revision.seen
+                or len(revision.attempts) >= _MAX_ATTEMPTS_PER_REVISION
+            ):
+                return None
+            generation = state.digest("generation", self._active.generation)
+            unknown = _Record(generation, Outcome.UNKNOWN)
+            reserved = self._record(state, incident, revision, scope, unknown)
+            if not await self._save(reserved):
+                return None
+            if not self._matches() or channel not in self._channels(principal):
+                return None
+            try:
+                outcome = handoff()
+            except Exception:
+                return Outcome.UNKNOWN
+            if outcome is not Outcome.HANDED_OFF and outcome is not Outcome.FAILED:
+                return Outcome.UNKNOWN
+            completed = self._record(
+                reserved,
+                incident,
+                reserved.revisions[incident],
+                scope,
+                _Record(generation, outcome),
+            )
+            return outcome if await self._save(completed) else Outcome.UNKNOWN
+
+    @staticmethod
+    def _record(
+        state: _State, incident: str, revision: _Revision, scope: str, record: _Record
+    ) -> _State:
+        return replace(
+            state,
+            revisions={
+                **state.revisions,
+                incident: replace(revision, attempts={**revision.attempts, scope: record}),
+            },
+        )
+
+    async def async_list(self, principal: str) -> tuple[Outstanding, ...]:
+        """Return only the authenticated caller's current privately bound attempts."""
+        async with self._lock:
+            state, active = self._state, self._active
+            if state is None or active is None or not self._matches() or not _label(principal):
+                return ()
+            self._prune()
+            principal_key = state.digest("principal", principal)
+            generation = state.digest("generation", active.generation)
+            scopes = {
+                state.digest("attempt", principal, channel) for channel in self._channels(principal)
+            }
+            available = {claim: token for token, claim in self._handles.items()}
+            previous = {
+                (claim.incident, claim.attempt): claim
+                for claim in available
+                if claim.principal == principal_key
+            }
+            rows: list[Outstanding] = []
+            for incident in self._visible:
+                revision = state.revisions[incident]
+                if principal_key in revision.seen:
+                    continue
+                for scope, record in revision.attempts.items():
+                    if (
+                        scope not in scopes
+                        or record.generation != generation
+                        or record.outcome is Outcome.FAILED
+                    ):
+                        continue
+                    claim = previous.get((incident, scope))
+                    if claim is None:
+                        claim = _Handle(
+                            incident,
+                            revision.number,
+                            scope,
+                            principal_key,
+                            generation,
+                            self._clock() + _HANDLE_TTL,
+                        )
+                        token = secrets.token_urlsafe(32)
+                        self._handles[token] = claim
+                    else:
+                        token = available[claim]
+                    rows.append(Outstanding(incident, revision.number, record.outcome, token))
+            return tuple(rows)
+
+    async def async_seen(self, principal: str, handle: str) -> bool:
+        """Consume an expiring handle for this authenticated recipient and revision."""
+        async with self._lock:
+            state = self._state
+            if (
+                state is None
+                or not self._matches()
+                or not _label(principal)
+                or len(handle) != 43
+                or (claim := self._handles.get(handle)) is None
+                or claim.principal != state.digest("principal", principal)
+                or (revision := self._lookup(claim)) is None
+                or not any(
+                    state.digest("attempt", principal, channel) == claim.attempt
+                    for channel in self._channels(principal)
+                )
+            ):
+                return False
+            updated = replace(
+                state,
+                revisions={
+                    **state.revisions,
+                    claim.incident: replace(revision, seen=revision.seen | {claim.principal}),
+                },
+            )
+            if not await self._save(updated):
+                return False
+            self._prune()
+            return True

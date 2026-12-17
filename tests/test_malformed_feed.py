@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from homeassistant.core import Event, HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency.const import DOMAIN, INSTANCE_TYPE_ZONE, Emergency
@@ -249,13 +250,9 @@ async def test_duplicate_veto_or_tier_never_wins_by_order(
         assert [i.id for i in coordinator.data.incidents] == ["sibling"]
         assert _sensor(hass, INSIDE) != "on"
     else:
-        # #282 owns conflicts between two valid records. Keep the first valid card
-        # as before, but do not publish the refresh as known complete.
         reported = {i.id: i.official_warning_tier for i in coordinator.data.incidents}
-        assert reported == {
-            "disputed": "Advice" if reverse else "Emergency Warning",
-            "sibling": "Advice",
-        }
+        assert reported == {"disputed": "Emergency Warning", "sibling": "Advice"}
+        assert coordinator.data.ambiguous_ids
 
     _respond(fetch, _feed(_card("disputed"), sibling))
     await _poll(hass, coordinator)
@@ -285,7 +282,10 @@ async def test_duplicate_warning_does_not_hide_valid_positive(
         features.reverse()
     _respond(fetch, _feed(*rows, features=features))
     coordinator = await _load(hass, mock_config_entry_data_zone)
-    assert coordinator.data.feed_incomplete
+    assert coordinator.data.feed_incomplete == (kind == "invalid-card")
+    if kind != "invalid-card":
+        assert not coordinator.data.ambiguous_ids
+        assert coordinator.data.total_count == 1
     assert [incident.id for incident in coordinator.data.containing_incidents] == ["valid"]
     assert _sensor(hass, NEARBY) == _sensor(hass, INSIDE) == "on"
 
@@ -493,3 +493,127 @@ async def test_defensive_internal_processors_report_unusable_cards(
         [no_position], -33.86, 151.2, INSTANCE_TYPE_ZONE
     )
     assert zone_data.feed_incomplete and not zone_data.incidents
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("outage", [False, True])
+async def test_conflicting_sources_preserve_geometry_and_registry_without_transition(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_config_entry_data_zone: dict[str, object],
+    caplog: pytest.LogCaptureFixture,
+    reverse: bool,
+    outage: bool,
+) -> None:
+    """A nearby red Point and a containing Advice area are separate evidence."""
+    states = ["nsw", "qld", "vic"]
+    monkeypatch.setattr(
+        "custom_components.abcemergency.coordinator.get_states_for_radius",
+        lambda *_: states[::-1] if reverse else states,
+    )
+    advice = _card("same", "Advice", cardBody={"source": "Synthetic Area Service"})
+    area = _feature("same", orgName="Synthetic Area Service")
+    emergency = _card("same", geometry=_point(), cardBody={"source": "Synthetic Point Service"})
+    point = _feature("same", state="qld", orgName="Synthetic Point Service")
+    _respond(fetch, _feed(advice, features=[area]))
+    coordinator = await _load(hass, mock_config_entry_data_zone)
+    check = coordinator.data.last_successful_feed_check
+    assert check is not None
+    registry = er.async_get(hass)
+    marker = next(row for row in registry.entities.values() if row.entity_id.endswith("_same"))
+    marker_id = "geo_location.custom_warning"
+    registry.async_update_entity(marker.entity_id, new_entity_id=marker_id, name="Watched warning")
+    await hass.async_block_till_done()
+
+    transitions: list[Event] = []
+    inside: list[Event] = []
+    for event in (
+        "abc_emergency_entered_polygon",
+        "abc_emergency_exited_polygon",
+        "abc_emergency_containment_severity_changed",
+    ):
+        hass.bus.async_listen(event, transitions.append)
+    hass.bus.async_listen("abc_emergency_inside_polygon", inside.append)
+
+    async def conflicting(state: str) -> object:
+        if state == "nsw":
+            return _feed(advice, features=[area])
+        if state == "qld":
+            return _feed(emergency, features=[point])
+        if outage:
+            raise ABCEmergencyConnectionError("Synthetic outage")
+        return _feed()
+
+    fetch.side_effect = conflicting
+    await _poll(hass, coordinator)
+    snapshot = coordinator.data
+    assert snapshot.ambiguous_ids and snapshot.feed_incomplete
+    assert snapshot.last_successful_feed_check == check
+    assert _sensor(hass, NEARBY) == "on"
+    assert _sensor(hass, INSIDE) != "on"
+    assert snapshot.highest_containing_official_warning_tier == "Advice"
+    assert snapshot.total_count == snapshot.nearby_count == 1
+    assert snapshot.notification_incident is not None
+    assert snapshot.notification_incident.official_warning_tier == "Emergency Warning"
+    assert not snapshot.notification_incident.contains_point
+    assert [(i.official_warning_tier, i.source_name) for i in snapshot.containing_incidents] == [
+        ("Advice", "Synthetic Area Service")
+    ]
+    marker_state = hass.states.get(marker_id)
+    assert marker_state is not None
+    assert marker_state.attributes["source_name"] == "Synthetic Point Service"
+    assert marker_state.attributes["friendly_name"] == "Watched warning"
+    assert "geojson" not in marker_state.attributes
+    assert registry.async_get_entity_id("geo_location", DOMAIN, marker.unique_id) == marker_id
+    assert len(hass.states.async_all("geo_location")) == 1
+    assert "Synthetic Point Service" not in caplog.text
+    assert not transitions and len(inside) == 1
+
+    # Do not infer an upgrade from the prior Advice on the first clean reading.
+    _respond(fetch, _feed(_card("same"), features=[area]))
+    await _poll(hass, coordinator)
+    assert not coordinator.data.ambiguous_ids and not coordinator.data.feed_incomplete
+    assert _sensor(hass, INSIDE) == "on"
+    assert not transitions and len(inside) == 2
+
+    # An unrelated, unambiguous future transition still works after rebasing.
+    _respond(fetch, _feed(advice, features=[area]))
+    await _poll(hass, coordinator)
+    assert len(transitions) == 1
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_cancellation_cannot_clear_independently_observed_warning(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_state: dict[str, object],
+    reverse: bool,
+) -> None:
+    """State mode also retains positives when a valid same-ID card disagrees."""
+    rows = [
+        _card("same", cardBody={"status": "Current"}),
+        _card("same", "", cardBody={"status": "Cancelled"}),
+    ]
+    _respond(fetch, _feed(*(rows[::-1] if reverse else rows)))
+    coordinator = await _load(hass, mock_config_entry_data_state)
+    assert coordinator.data.ambiguous_ids and coordinator.data.feed_incomplete
+    assert coordinator.data.total_count == 1
+    assert coordinator.data.highest_official_warning_tier == "Emergency Warning"
+    assert _marker(hass, "same")["status"] == "Current"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_feature_agency_conflict_without_a_pair_is_not_resolved_by_order(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_zone: dict[str, object],
+    reverse: bool,
+) -> None:
+    """An ID alone cannot assign different features to their own cards."""
+    features = [_feature("same", orgName="First"), _feature("same", orgName="Second")]
+    _respond(fetch, _feed(_card("same"), features=features[::-1] if reverse else features))
+    coordinator = await _load(hass, mock_config_entry_data_zone)
+    assert coordinator.data.ambiguous_ids and coordinator.data.feed_incomplete
+    assert _sensor(hass, INSIDE) != "on"
+    assert not coordinator.data.incidents

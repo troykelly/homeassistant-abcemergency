@@ -1742,6 +1742,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         _LOGGER.debug("Fetching emergency data for configured zone")
         observations, feed_complete = await self._fetch_states_filtered(states)
+        if not self._is_current_entry():
+            # Do not fall back to synchronous containment for an obsolete poll.
+            return CoordinatorData(
+                instance_type=INSTANCE_TYPE_ZONE,
+                location_available=False,
+                feed_incomplete=True,
+                current_latitude=self._latitude,
+                current_longitude=self._longitude,
+            )
 
         data = await self._async_process_location_emergencies(
             observations,
@@ -1951,14 +1960,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             batch = work[offset : offset + 8]
             await self.hass.async_add_executor_job(_prepare_geometry_batch, batch)
             await asyncio.sleep(0)
-        with self._geometry_generation_lock:
-            entry_is_valid = self._geometry_cache_valid
-        if not entry_is_valid:
+            if not self._is_current_entry():
+                break
+        if not self._is_current_entry():
             self._prepared_geometry_by_id.clear()
             return CoordinatorData(
                 incidents=[],
                 instance_type=instance_type,
                 location_available=False,
+                feed_incomplete=True,
                 current_latitude=latitude,
                 current_longitude=longitude,
             )

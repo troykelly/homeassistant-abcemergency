@@ -285,9 +285,9 @@ def _feeds(size: int, *, escalated: bool) -> dict[str, bytes]:
     """Split ``size`` distinct incidents between the NSW and ACT responses.
 
     Every fifth incident belongs to the ACT. Incident 0 is also returned by the
-    ACT query tagged ``act`` (a border duplicate which the integration merges by
-    ID), and the NSW response also carries one ACT-tagged incident (which the
-    NSW state filter drops).
+    ACT query tagged ``act``. This conflicts with the NSW state tag, so it
+    supplies a second observation for the same legacy marker ID. The NSW
+    response also carries one ACT-tagged incident (which the NSW filter drops).
     """
     act = [index for index in range(size) if index % 5 == 4]
     if not act and size > 1:

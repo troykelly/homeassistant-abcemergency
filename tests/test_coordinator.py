@@ -52,7 +52,7 @@ from custom_components.abcemergency.const import (
     PointGeometry,
     PolygonGeometry,
 )
-from custom_components.abcemergency.coordinator import ABCEmergencyCoordinator
+from custom_components.abcemergency.coordinator import ABCEmergencyCoordinator, _SourceObservation
 from custom_components.abcemergency.exceptions import (
     ABCEmergencyAPIError,
     ABCEmergencyConnectionError,
@@ -6299,7 +6299,7 @@ async def test_zone_update_yields_to_event_loop_before_geometry_processing(
         ) as build,
     ):
         repeated = await coordinator._async_process_location_emergencies(
-            [emergency], -33.5, 151.0, INSTANCE_TYPE_ZONE
+            coordinator._pair_observations([emergency], None), -33.5, 151.0, INSTANCE_TYPE_ZONE
         )
     assert repeated.inside_polygon is True
     prepare.assert_not_called()
@@ -6365,7 +6365,7 @@ async def test_zone_update_yields_to_event_loop_before_geometry_processing(
     coordinator._previous_containment_state.clear()
     # An invalidated coordinator can still calculate, but can't publish it.
     after_unload = await coordinator._async_process_location_emergencies(
-        [emergency], -33.5, 151.0, INSTANCE_TYPE_ZONE
+        coordinator._pair_observations([emergency], None), -33.5, 151.0, INSTANCE_TYPE_ZONE
     )
     assert after_unload.inside_polygon is True
     await coordinator._handle_new_incident_detection(stale_result)
@@ -7036,8 +7036,8 @@ class TestIssue247BoundedStateFetch:
         task = asyncio.create_task(coordinator._fetch_states_filtered(["nsw", "vic"]))
         await asyncio.wait_for(second_started.wait(), timeout=1)
         release_first.set()
-        emergencies, _, complete = await task
-        assert [item["id"] for item in emergencies] == ["ordered-nsw", "ordered-vic"]
+        observations, complete = await task
+        assert [item.card["id"] for item in observations] == ["ordered-nsw", "ordered-vic"]
         assert complete
 
     def test_incomplete_snapshot_takes_maximum_severity_and_retains_containment(self) -> None:
@@ -7470,8 +7470,8 @@ class TestIssue247BoundedStateFetch:
             latitude=-37.1,
             longitude=144.1,
         )
-        emergencies, _, complete = await coordinator._fetch_states_filtered(["nsw"])
-        assert emergencies == []
+        observations, complete = await coordinator._fetch_states_filtered(["nsw"])
+        assert observations == []
         assert complete
 
     async def test_mixed_connection_failure_and_state_timeout_fails_refresh(
@@ -7571,8 +7571,8 @@ class TestIssue247BoundedStateFetch:
             latitude=-37.1,
             longitude=144.1,
         )
-        emergencies, _, complete = await coordinator._fetch_states_filtered(["nsw", "vic"])
-        assert [item["id"] for item in emergencies] == ["quick-vic"]
+        observations, complete = await coordinator._fetch_states_filtered(["nsw", "vic"])
+        assert [item.card["id"] for item in observations] == ["quick-vic"]
         assert complete is False
         assert coordinator._last_feed_incomplete
 
@@ -7999,10 +7999,10 @@ class TestIssue247BoundedStateFetch:
         mock_client.async_get_emergencies_by_state = AsyncMock(return_value=advice_response)
         original_fetch = coordinator._fetch_states_filtered
 
-        async def partial_fetch(states: list[str]) -> tuple[list[Emergency], list[Feature], bool]:
-            emergencies, features, _ = await original_fetch(states)
+        async def partial_fetch(states: list[str]) -> tuple[list[_SourceObservation], bool]:
+            observations, _ = await original_fetch(states)
             coordinator._last_feed_incomplete = True
-            return emergencies, features, False
+            return observations, False
 
         coordinator._fetch_states_filtered = partial_fetch  # type: ignore[method-assign]
         await coordinator.async_refresh()
@@ -8015,10 +8015,10 @@ class TestIssue247BoundedStateFetch:
         assert emergency_sensor.extra_state_attributes["count"] == 1
         assert containment_events == []
 
-        async def complete_fetch(states: list[str]) -> tuple[list[Emergency], list[Feature], bool]:
-            emergencies, features, _ = await original_fetch(states)
+        async def complete_fetch(states: list[str]) -> tuple[list[_SourceObservation], bool]:
+            observations, _ = await original_fetch(states)
             coordinator._last_feed_incomplete = False
-            return emergencies, features, True
+            return observations, True
 
         coordinator._fetch_states_filtered = complete_fetch  # type: ignore[method-assign]
         await coordinator.async_refresh()

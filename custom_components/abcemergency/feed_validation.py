@@ -20,6 +20,7 @@ class ValidatedFeed:
     emergencies: list[Emergency] = field(default_factory=list)
     features: list[Feature] = field(default_factory=list)
     blocked: set[str] = field(default_factory=set)
+    conflicting: set[str] = field(default_factory=set)
     unreadable: set[str] = field(default_factory=set)
     malformed: bool = False
 
@@ -35,9 +36,11 @@ class ValidatedFeed:
         # Require a readable feature for its ID in this response, but do not
         # let the unreadable row invalidate a separate, complete matched pair.
         unresolved = self.unreadable - {row["id"] for row in self.features}
-        suppressed = self.blocked | unresolved
-        self.emergencies = [row for row in self.emergencies if row["id"] not in suppressed]
-        self.features = [row for row in self.features if row["id"] not in self.blocked]
+        unusable = self.blocked | self.conflicting
+        self.emergencies = [
+            row for row in self.emergencies if row["id"] not in unusable | unresolved
+        ]
+        self.features = [row for row in self.features if row["id"] not in unusable]
 
 
 def validate_search_feed(response: object) -> ValidatedFeed:
@@ -50,7 +53,6 @@ def validate_search_feed(response: object) -> ValidatedFeed:
     if not isinstance(raw_emergencies, list):
         feed.malformed = True
     else:
-        seen: set[str] = set()
         for raw in raw_emergencies:
             incident_id = _id(raw.get("id")) if isinstance(raw, dict) else None
             if incident_id is None:
@@ -61,19 +63,13 @@ def validate_search_feed(response: object) -> ValidatedFeed:
             if cleaned is None:
                 feed.malformed = True
                 continue
-            if incident_id in seen:
-                # #282 owns conflicts between two usable cards. Keep the first
-                # usable observation, but never mark the duplicate feed complete.
-                feed.malformed = True
-                continue
-            seen.add(incident_id)
             feed.emergencies.append(cleaned)
 
     raw_features = response.get("features", [])
     if not isinstance(raw_features, list):
         feed.malformed = True
     else:
-        feature_authority: dict[str, tuple[object, ...]] = {}
+        feature_rows: dict[str, Feature] = {}
         for raw in raw_features:
             incident_id = _id(raw.get("id")) if isinstance(raw, dict) else None
             properties = raw.get("properties") if isinstance(raw, dict) else None
@@ -91,18 +87,17 @@ def validate_search_feed(response: object) -> ValidatedFeed:
                 feed.reject(incident_id)
                 continue
             safe_properties = _safe_optional_properties(properties, feed)
-            authority = tuple(
-                properties.get(field)
-                for field in ("state", "alertLevel", "alertType", "alertLevelInfoPrepared")
-            )
-            if incident_id in feature_authority:
-                feed.malformed = True
-                if authority != feature_authority[incident_id]:
-                    feed.reject(incident_id)
-                continue
-            feature_authority[incident_id] = authority
             assert isinstance(raw, dict)
-            feed.features.append(cast(Feature, {**raw, "properties": safe_properties}))
+            row = cast(Feature, {**raw, "properties": safe_properties})
+            if (previous := feature_rows.get(incident_id)) is not None:
+                if row != previous:
+                    # No source rule assigns two different features to the same
+                    # ID in one response. Do not attach either agency or veto.
+                    feed.conflicting.add(incident_id)
+                    feed.malformed = True
+                continue
+            feature_rows[incident_id] = row
+            feed.features.append(row)
     feed.discard_blocked()
     return feed
 

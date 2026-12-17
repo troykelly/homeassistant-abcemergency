@@ -601,7 +601,11 @@ async def test_conflicting_sources_preserve_geometry_and_registry_without_transi
     assert "geojson" not in marker_state.attributes
     assert registry.async_get_entity_id("geo_location", DOMAIN, marker.unique_id) == marker_id
     assert len(hass.states.async_all("geo_location")) == 1
-    assert "Synthetic Point Service" not in caplog.text
+    assert all(
+        "Synthetic Point Service" not in record.getMessage()
+        for record in caplog.records
+        if record.name.startswith("custom_components.abcemergency")
+    )
     assert not transitions and len(inside) == 1
 
     # Do not infer an upgrade from the prior Advice on the first clean reading.
@@ -638,6 +642,36 @@ async def test_cancellation_cannot_clear_independently_observed_warning(
 
 
 @pytest.mark.parametrize("reverse", [False, True])
+async def test_feature_veto_stays_with_its_own_card_across_states(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_config_entry_data_zone: dict[str, object],
+    reverse: bool,
+) -> None:
+    """A veto cannot cancel a separate warning or borrow the other card's tier."""
+    states = ["nsw", "qld"]
+    monkeypatch.setattr(
+        "custom_components.abcemergency.coordinator.get_states_for_radius",
+        lambda *_: states[::-1] if reverse else states,
+    )
+
+    async def respond(state: str) -> object:
+        active = state == "nsw"
+        return _feed(
+            _card("same", "Watch and Act" if active else "Emergency", geometry=_point()),
+            features=[_feature("same", state=state, alertType="warning" if active else "other")],
+        )
+
+    fetch.side_effect = respond
+    snapshot = (await _load(hass, mock_config_entry_data_zone)).data
+    assert snapshot.feed_incomplete and snapshot.ambiguous_ids
+    assert snapshot.highest_official_warning_tier == "Watch and Act"
+    assert _marker(hass, "same")["official_warning_tier"] == "Watch and Act"
+    assert _sensor(hass, NEARBY) != "on"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
 async def test_feature_agency_conflict_without_a_pair_is_not_resolved_by_order(
     hass: HomeAssistant,
     fetch: AsyncMock,
@@ -651,3 +685,98 @@ async def test_feature_agency_conflict_without_a_pair_is_not_resolved_by_order(
     assert coordinator.data.ambiguous_ids and coordinator.data.feed_incomplete
     assert _sensor(hass, INSIDE) != "on"
     assert not coordinator.data.incidents
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_neighbor_feature_conflict_does_not_quarantine_a_paired_warning(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_config_entry_data_zone: dict[str, object],
+    reverse: bool,
+) -> None:
+    """One unpairable response cannot erase a complete pair in another response."""
+    states = ["nsw", "qld"]
+    monkeypatch.setattr(
+        "custom_components.abcemergency.coordinator.get_states_for_radius",
+        lambda *_: states[::-1] if reverse else states,
+    )
+
+    async def respond(state: str) -> object:
+        if state == "nsw":
+            return _feed(_card("same"), features=[_feature("same", orgName="Local Agency")])
+        return _feed(
+            _card("same", "Advice"),
+            features=[
+                _feature("same", state="qld", alertType="warning"),
+                _feature("same", state="qld", alertType="other"),
+            ],
+        )
+
+    fetch.side_effect = respond
+    snapshot = (await _load(hass, mock_config_entry_data_zone)).data
+    assert snapshot.feed_incomplete and snapshot.ambiguous_ids
+    assert _sensor(hass, NEARBY) == _sensor(hass, INSIDE) == "on"
+    assert _marker(hass, "same")["source_name"] == "Local Agency"
+
+
+async def test_conflict_retains_prior_emergency_point_with_its_own_relation(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_zone: dict[str, object],
+) -> None:
+    """Lower-tier conflict does not erase prior positive evidence during partial coverage."""
+    _respond(fetch, _feed(_card("same", geometry=_point()), features=[_feature("same")]))
+    coordinator = await _load(hass, mock_config_entry_data_zone)
+    _respond(
+        fetch,
+        _feed(_card("same", "Advice"), _card("same", "Watch and Act"), features=[_feature("same")]),
+        outage=True,
+    )
+    await _poll(hass, coordinator)
+    snapshot = coordinator.data
+    assert snapshot.feed_incomplete and snapshot.ambiguous_ids
+    assert snapshot.incidents[0].official_warning_tier == "Emergency Warning"
+    assert snapshot.incidents[0].contains_point is False
+    assert snapshot.highest_containing_official_warning_tier == "Watch and Act"
+    assert _sensor(hass, NEARBY) == "on"
+    assert _sensor(hass, INSIDE) != "on"
+    assert _marker(hass, "same")["official_warning_tier"] == "Emergency Warning"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_person_competing_polygons_never_borrow_containment(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_person: dict[str, object],
+    reverse: bool,
+) -> None:
+    """A separate Emergency polygon stays nearby even if the Advice area contains the person."""
+    hass.states.async_set("person.john", "home", {"latitude": -33.8688, "longitude": 151.2093})
+    outer = [[151.4, -33.7], [151.5, -33.7], [151.5, -34], [151.4, -34], [151.4, -33.7]]
+    rows = [
+        _card("same", geometry={"type": "Polygon", "coordinates": [outer]}),
+        _card("same", "Advice"),
+    ]
+    _respond(fetch, _feed())
+    coordinator = await _load(hass, mock_config_entry_data_person)
+    events: list[Event] = []
+    inside: list[Event] = []
+    hass.bus.async_listen("abc_emergency_entered_polygon", events.append)
+    hass.bus.async_listen("abc_emergency_new_incident", events.append)
+    hass.bus.async_listen("abc_emergency_inside_polygon", inside.append)
+
+    _respond(fetch, _feed(*(rows[::-1] if reverse else rows)))
+    await _poll(hass, coordinator)
+    snapshot = coordinator.data
+    assert snapshot.location_available and snapshot.ambiguous_ids
+    assert snapshot.highest_containing_official_warning_tier == "Advice"
+    assert snapshot.highest_official_warning_tier == "Emergency Warning"
+    assert not events and len(inside) == 1
+    assert inside[0].data["latitude"] is None
+    assert inside[0].data["longitude"] is None
+
+    # Re-run to ensure the geometry cache never shares polygons by ambiguous ID.
+    await _poll(hass, coordinator)
+    assert coordinator.data.highest_containing_official_warning_tier == "Advice"
+    assert not events

@@ -60,11 +60,12 @@ def test_counts_come_from_the_running_integration(report: BenchmarkResult) -> No
     # fetched again after the state entry's own read finishes.
     assert unchanged["upstream_requests_by_state"] == {"act": 2, "nsw": 4, "vic": 2}
     assert unchanged["upstream_requests"] == 8
-    # 8 state + 10 + 10 zone cards; only zones prepare geometry.
-    assert initial["incident_projections"] == 28
-    assert initial["geometry_preparations"] == 20
-    # The prepared cache removes all repeated geometry work after the first poll.
-    assert unchanged["geometry_preparations"] == 0
+    # Each zone receives 11 observations for 10 IDs. The border observation
+    # conflicts on state attribution; both geometries are processed separately.
+    assert initial["incident_projections"] == 30
+    assert initial["geometry_preparations"] == 22
+    # The unchanged poll reuses all unambiguous geometries.
+    assert unchanged["geometry_preparations"] == 8
     assert initial["store_saves"] == 3
     assert unchanged["store_saves"] == 6
     assert case["entities"] > 28
@@ -99,14 +100,13 @@ def test_events_and_outputs_match_expectations(report: BenchmarkResult) -> None:
 
     assert case["counts"]["initial"]["events"] == {}
     assert case["counts"]["unchanged"]["events"] == {"abc_emergency_inside_polygon": 2}
-    assert case["counts"]["changed"]["events"] == {
-        "abc_emergency_containment_severity_changed": 1,
-        "abc_emergency_inside_polygon": 1,
-    }
+    # There is direct positive containment, but conflicting states provide no
+    # continuity for an escalation event.
+    assert case["counts"]["changed"]["events"] == {"abc_emergency_inside_polygon": 1}
     # Home is inside the polygon; Cabin is inside its hole.
     assert case["entries"]["bench_home"]["containing"] == [BORDER]
     assert case["entries"]["bench_cabin"]["containing"] == []
-    # The border duplicate is merged and the ACT card is filtered from NSW.
+    # The border conflict keeps one legacy ID and ACT cards are filtered from NSW.
     home = case["entries"]["bench_home"]
     assert home["incident_count"] == 10
     assert home["order_head"][:2] == [BORDER, "AUREMER-BENCH-00001"]

@@ -211,10 +211,10 @@ class CoordinatorData:
     # Containment can remain positive while its one marker represents a different,
     # nearby observation. No link does not mean no containment (#298).
     unmatched_containment_marker_ids: frozenset[str] = frozenset()
-    # State mode only: the raw feed list held a repeated or unidentifiable ID before
-    # filtering. Which copy is kept depends on feed order (#282, #298). Set with the
-    # snapshot by the one function that builds it; diagnostics read it.
+    # Source identity is not established for every observation in this snapshot.
+    # Exact repeats do not by themselves make an ID ambiguous (#282, #298).
     ambiguous_ids: bool = False
+    conflicting_source_ids: frozenset[str] = frozenset()
     geometry_generation: int | None = None
     _sensor_projection: object | None = field(default=None, init=False, repr=False, compare=False)
     _binary_projection: object | None = field(default=None, init=False, repr=False, compare=False)

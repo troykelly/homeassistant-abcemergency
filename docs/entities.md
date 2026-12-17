@@ -739,6 +739,14 @@ The integration fires events when your containment status changes. These are use
 
 > **Important:** For comprehensive containment documentation, ready-to-use blueprints, and safety automations, see the **[Containment Safety Guide](containment-safety.md)**.
 
+### When reports share an ID but disagree
+
+If source reports share an ID but disagree, the integration cannot confirm which report describes the same warning. It skips new-incident events and containment entry, exit, and severity-change events for that ambiguous ID. The first complete refresh without the conflict sets a new containment baseline. It does not report a transition from the ambiguous data.
+
+Positive warning sensors and periodic `abc_emergency_inside_polygon` events can still report a warning that the data supports. For example, a nearby Emergency Warning point and an Advice area that covers the location are separate observations. The point does not make the location part of an Emergency Warning area.
+
+Do not rely only on transition events for safety automations. Also monitor the relevant nearby and inside warning sensors, and check current official warnings. No event, an incomplete feed, or an unavailable sensor does not mean all clear.
+
 ### abc_emergency_entered_polygon
 
 Fired when your monitored location **enters** an emergency polygon.
@@ -778,7 +786,7 @@ Fired on **each update** while inside a polygon. Useful for periodic reminders.
 
 Same event data structure as `abc_emergency_entered_polygon`.
 
-> **Note:** Events are NOT fired on the first data load to avoid false "entered" events for pre-existing situations. Events only fire on state transitions after the initial load.
+> **Note:** The first data load sets a baseline without containment events. On later refreshes, `abc_emergency_inside_polygon` can repeat without a transition.
 
 ---
 

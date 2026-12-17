@@ -3286,6 +3286,126 @@ class TestContainmentDetection:
         assert coordinator._store.async_save.await_count == 1
         assert coordinator._store.async_save.await_args.args[0] == {"seen_incidents": {}}
 
+    @pytest.mark.parametrize(
+        ("person_state", "latitude", "longitude"),
+        [
+            ("unknown", -33.8688, 151.2093),
+            ("unavailable", -33.8688, 151.2093),
+            ("home", True, 151.2093),
+            ("home", -33.8688, False),
+            ("home", "-33.8688", 151.2093),
+            ("home", -33.8688, "151.2093"),
+            ("home", 91, 151.2093),
+            ("home", -33.8688, -181),
+            ("home", float("nan"), 151.2093),
+            ("home", float("inf"), 151.2093),
+        ],
+    )
+    async def test_person_invalid_fix_retains_warning_without_polling(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        api_response_with_containing_polygon: dict,
+        freezer: FrozenDateTimeFactory,
+        person_state: str,
+        latitude: object,
+        longitude: object,
+    ) -> None:
+        """Old or malformed coordinates cannot establish a new sighting or an exit."""
+        person = "person.john"
+        hass.states.async_set(person, "home", {"latitude": -33.8688, "longitude": 151.2093})
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id=person,
+        )
+        events: list[Event[object]] = []
+        hass.bus.async_listen("abc_emergency_exited_polygon", events.append)
+        coordinator._store.async_save = AsyncMock()
+        await coordinator.async_refresh()
+        previous = coordinator.data
+        assert previous.inside_emergency_warning
+        assert previous.notification_incident is not None
+        history = dict(coordinator._seen_incidents)
+        containment = dict(coordinator._previous_containment_state)
+        mock_client.async_get_emergencies_by_state.reset_mock()
+        coordinator._store.async_save.reset_mock()
+        freezer.tick(delta=timedelta(minutes=10))
+
+        # If the invalid fix were used, this empty response could clear the warning.
+        mock_client.async_get_emergencies_by_state.return_value = {
+            "emergencies": [],
+            "features": [],
+        }
+        hass.states.async_set(person, person_state, {"latitude": latitude, "longitude": longitude})
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert coordinator.last_update_success
+        data = coordinator.data
+        assert not data.location_available
+        assert data.feed_incomplete
+        assert data.inside_emergency_warning
+        assert data.containing_incidents == previous.containing_incidents
+        assert data.incidents == previous.incidents
+        assert data.notification_incident is None
+        assert data.last_successful_feed_check == previous.last_successful_feed_check
+        assert coordinator._seen_incidents == history
+        assert coordinator._previous_containment_state == containment
+        mock_client.async_get_emergencies_by_state.assert_not_awaited()
+        coordinator._store.async_save.assert_not_awaited()
+        assert not events
+
+        # Recover at the same location. Do not treat the existing warning as a new notice.
+        mock_client.async_get_emergencies_by_state.return_value = (
+            api_response_with_containing_polygon
+        )
+        hass.states.async_set(person, "home", {"latitude": -33.8688, "longitude": 151.2093})
+        await coordinator.async_refresh()
+        assert coordinator.data.location_available
+        assert coordinator.data.inside_emergency_warning
+        assert coordinator.data.notification_incident is not None
+        assert coordinator.data.notification_incident.notice_id is None
+
+    @pytest.mark.parametrize("person_state", ["unknown", "unavailable"])
+    async def test_first_poll_invalid_person_state_does_not_seed_history(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        person_state: str,
+    ) -> None:
+        """The first poll without a valid source does not establish an initial baseline."""
+        hass.states.async_set(
+            "person.john", person_state, {"latitude": -33.8688, "longitude": 151.2093}
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={"emergencies": [], "features": []}
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+        coordinator._store.async_save = AsyncMock()
+        await coordinator.async_refresh()
+
+        assert coordinator.last_update_success
+        assert not coordinator.data.location_available
+        assert coordinator.data.feed_incomplete
+        assert coordinator.data.last_successful_feed_check is None
+        assert coordinator._first_refresh
+        mock_client.async_get_emergencies_by_state.assert_not_awaited()
+        coordinator._store.async_save.assert_not_awaited()
+
     async def test_person_gps_loss_does_not_publish_exit_event(
         self,
         hass: HomeAssistant,

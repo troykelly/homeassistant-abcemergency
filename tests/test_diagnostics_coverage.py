@@ -422,8 +422,9 @@ async def test_conflicting_duplicates_never_read_as_complete(
 
     report = await _report(hass, entry)
 
-    assert report["feed_incomplete"] is None
-    assert report["coverage_status"] == "completeness_unverified"
+    # The coordinator now explicitly detects the ambiguous duplicate as a gap.
+    assert report["feed_incomplete"] is True
+    assert report["coverage_status"] == "incomplete"
     assert not any(
         report[key] in (0, False, {}) for key in GAP_COUNT_KEYS if report[key] is not None
     )

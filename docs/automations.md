@@ -380,6 +380,19 @@ automation:
 
 Use your lights to indicate emergency status.
 
+The Light Alert blueprint and the pulsing example below alternate bright and
+dimmer red without turning the light off. If a run is interrupted after an on
+command succeeds, the last commanded setting can remain. The pulse requires
+brightness control, and red requires color control: a dimmable white light can
+pulse without changing color, while an on/off-only light stays steadily on.
+Device behavior and availability vary; this cannot keep a light lit through
+power loss, failed commands, or other automations changing it.
+
+Existing Home Assistant installations keep their local blueprint copy. Re-import
+the updated blueprint to overwrite that copy, then reload automations. For
+automations or scripts copied from the examples, update their YAML and reload
+them separately.
+
 ```yaml
 automation:
   # Flash lights red for Emergency Warning
@@ -400,9 +413,12 @@ automation:
                 color_name: red
                 brightness: 255
             - delay: "00:00:01"
-            - service: light.turn_off
+            - service: light.turn_on
               target:
                 entity_id: light.living_room
+              data:
+                color_name: red
+                brightness: 128
             - delay: "00:00:01"
       - service: light.turn_on
         target:

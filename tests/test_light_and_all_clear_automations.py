@@ -10,8 +10,11 @@ from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import pytest
+from homeassistant.components.light import DATA_COMPONENT, ColorMode, LightEntity
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.config_validation import SCRIPT_SCHEMA
+from homeassistant.helpers.script import Script, async_validate_actions_config
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -24,7 +27,7 @@ from custom_components.abcemergency.const import (
 )
 from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
 
-from .test_docs_automations_scripts_unavailable_alert import _automation
+from .test_docs_automations_scripts_unavailable_alert import _automation, _script, _yaml_blocks
 from .test_notification_incident import _RADII, _emergency, _response
 
 if TYPE_CHECKING:
@@ -68,7 +71,7 @@ class _Scenario:
         assert state is not None
         return state.state
 
-    async def load_automations(self, *, flash: bool = False) -> None:
+    async def load_automations(self, *, flash: bool = False, count: int = 1) -> None:
         blueprint = "synthetic/abc_emergency_light_alert.yaml"
         destination = Path(self.hass.config.path("blueprints", "automation", blueprint))
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -89,7 +92,7 @@ class _Scenario:
                     "emergency_warning_sensor": self.entity("binary_sensor", "emergency_warning"),
                     "alert_light": _LIGHT,
                     "flash_on_emergency": flash,
-                    "flash_count": 1,
+                    "flash_count": count,
                 },
             },
         }
@@ -104,10 +107,10 @@ class _Scenario:
         if drain:
             await self.hass.async_block_till_done()
 
-    async def wait_for_light(self, *, on: bool) -> None:
+    async def wait_for_light_calls(self, count: int) -> None:
         # Do not drain HA's pending tasks while the real flash script is delayed.
         async with asyncio.timeout(5):
-            while self.light_on != on:
+            while len(self.light_calls) < count:
                 self.light_changed.clear()
                 await self.light_changed.wait()
 
@@ -263,35 +266,159 @@ async def test_duplicate_warning_records_do_not_clear(
     scenario.assert_no_clear()
 
 
-@pytest.mark.parametrize("loss_during_off", [False, True])
-async def test_flash_returns_to_red_after_off_phase(
-    scenario: _Scenario,
-    loss_during_off: bool,
-) -> None:
-    """A completed flash restores red, even if GPS becomes unavailable while off."""
-    await scenario.load_automations(flash=True)
-    await scenario.poll(_response_at_fix(), drain=False)
-    await scenario.wait_for_light(on=True)
+@pytest.mark.parametrize("interruption", ["none", "gps_loss", "cancel"])
+async def test_emergency_pulse_stays_lit(scenario: _Scenario, interruption: str) -> None:
+    """A cancellation in the second phase may leave the light dimmer, not off."""
+    await scenario.poll(_response_at_fix())
+    await scenario.load_automations(flash=True, count=2)
+    # Exercise the flash trigger in isolation: the level-change trigger can also
+    # send a bright-red command while a warning first arrives.
+    emergency = scenario.entity("binary_sensor", "emergency_warning")
+    scenario.hass.states.async_set(emergency, "off")
+    scenario.hass.states.async_set(emergency, "on")
+    await scenario.wait_for_light_calls(1)
     assert scenario.state("sensor", "highest_alert_level") == "extreme"
     assert scenario.state("binary_sensor", "emergency_warning") == "on"
     assert scenario.light_on
     assert not scenario.notices
 
-    await scenario.wait_for_light(on=False)
-    assert scenario.light_calls[-1].service == "turn_off"
-    assert not scenario.light_on
+    await scenario.wait_for_light_calls(2)
+    if interruption == "cancel":
+        await scenario.hass.services.async_call(
+            "automation",
+            "turn_off",
+            {"entity_id": "automation.synthetic_warning_light"},
+            blocking=True,
+        )
+        await scenario.hass.async_block_till_done()
+        assert scenario.state("binary_sensor", "emergency_warning") == "on"
+        assert scenario.light_on, "Cancelling the second phase left an active warning light off"
+        assert len(scenario.light_calls) == 2
+        scenario.assert_no_clear()
+        return
 
-    if loss_during_off:
+    assert scenario.light_on
+    if interruption == "gps_loss":
         scenario.hass.states.async_set(_PERSON, "unknown", _FIX)
         await scenario.poll(_response(), drain=False)
-        assert not scenario.light_on
+        assert scenario.light_on
         assert scenario.coordinator.data.feed_incomplete
         assert not scenario.notices
 
-    await scenario.wait_for_light(on=True)
+    await scenario.wait_for_light_calls(5)
     await scenario.hass.async_block_till_done()
-    assert scenario.light_on
-    assert scenario.light_calls[-1].service == "turn_on"
-    assert scenario.light_calls[-1].data["color_name"] == "red"
-    assert scenario.light_calls[-1].data["brightness"] == 128
-    assert not scenario.notices
+    scenario.assert_no_clear()
+    assert [call.service for call in scenario.light_calls] == ["turn_on"] * 5
+    assert [call.data["color_name"] for call in scenario.light_calls] == ["red"] * 5
+    assert [call.data["brightness"] for call in scenario.light_calls] == [255, 128, 255, 128, 128]
+
+
+async def test_warning_feed_still_illuminates_light_with_pulsing_enabled(
+    scenario: _Scenario,
+) -> None:
+    """Drive both warning triggers with a real positive coordinator update."""
+    await scenario.load_automations(flash=True)
+    await scenario.poll(_response_at_fix())
+    assert scenario.state("binary_sensor", "emergency_warning") == "on"
+    scenario.assert_no_clear()
+    assert scenario.light_calls
+    assert all(call.data["color_name"] == "red" for call in scenario.light_calls)
+    scenario.light_calls.clear()
+
+    await scenario.poll(_response())
+    assert scenario.state("sensor", "highest_alert_level") == "none"
+    assert [call.service for call in scenario.light_calls] == ["turn_off"]
+    assert not scenario.light_on
+
+
+class _SyntheticLight(LightEntity):
+    """Record commands after Home Assistant filters unsupported light parameters."""
+
+    _attr_is_on = False
+    _attr_should_poll = False
+    entity_id = _LIGHT
+
+    def __init__(self, mode: ColorMode) -> None:
+        self._attr_supported_color_modes = {mode}
+        self._attr_color_mode = mode
+        self.parameters: list[dict[str, object]] = []
+
+    async def async_turn_on(self, **kwargs: object) -> None:
+        self.parameters.append(kwargs)
+        self._attr_is_on = True
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **_kwargs: object) -> None:
+        self._attr_is_on = False
+        self.async_write_ha_state()
+
+
+@pytest.mark.parametrize("mode", [ColorMode.ONOFF, ColorMode.BRIGHTNESS, ColorMode.RGB])
+async def test_emergency_blueprint_respects_light_capabilities(
+    scenario: _Scenario, mode: ColorMode
+) -> None:
+    """Core sends only supported parameters; basic lights still turn and stay on."""
+    hass = scenario.hass
+    assert await async_setup_component(hass, "light", {})
+    light = _SyntheticLight(mode)
+    await hass.data[DATA_COMPONENT].async_add_entities([light])
+    await scenario.poll(_response_at_fix())
+    await scenario.load_automations(flash=True)
+    emergency = scenario.entity("binary_sensor", "emergency_warning")
+    hass.states.async_set(emergency, "off")
+    hass.states.async_set(emergency, "on")
+    await hass.async_block_till_done()
+    assert light.is_on
+    assert len(light.parameters) == 3
+    if mode == ColorMode.ONOFF:
+        assert light.parameters == [{}, {}, {}]
+    else:
+        assert [entry["brightness"] for entry in light.parameters] == [255, 128, 128]
+        if mode == ColorMode.RGB:
+            assert [entry["rgb_color"] for entry in light.parameters] == [(255, 0, 0)] * 3
+        else:
+            assert all(set(entry) == {"brightness"} for entry in light.parameters)
+
+
+@pytest.mark.parametrize("example", ["lights", "containment", "emergency_mode"])
+async def test_documented_pulse_actions_never_turn_off(hass: HomeAssistant, example: str) -> None:
+    """Run the exact documented lighting actions without the non-light services."""
+    if example == "lights":
+        actions = _automation("abc_emergency_lights_flash")["action"]
+        count, steady, target = 5, 128, "light.living_room"
+    elif example == "containment":
+        for block in _yaml_blocks("containment-safety.md"):
+            if isinstance(block, dict) and "automation" in block:
+                for item in block["automation"]:
+                    if item.get("id") == "abc_emergency_containment_lights":
+                        actions = item["action"]
+                        break
+                else:
+                    continue
+                break
+        else:
+            pytest.fail("Documented containment light automation not found")
+        hass.states.async_set("binary_sensor.abc_emergency_home_inside_emergency_warning", "on")
+        count, steady, target = 10, 200, "light.living_room"
+    else:
+        sequence = _script("Emergency Mode On", "emergency_mode_on")["sequence"]
+        assert isinstance(sequence, list)
+        actions = sequence[1:3]  # Only the porch repeat and steady red action.
+        count, steady, target = 3, 255, "light.front_porch"
+    assert isinstance(actions, list)
+    calls: list[ServiceCall] = []
+
+    @callback
+    def capture(call: ServiceCall) -> None:
+        calls.append(call)
+
+    hass.services.async_register("light", "turn_on", capture)
+    hass.services.async_register("light", "turn_off", capture)
+    validated = await async_validate_actions_config(hass, SCRIPT_SCHEMA(actions))
+    runner = Script(hass, validated, "Synthetic pulse example", "script")
+    async with asyncio.timeout(15):
+        await runner.async_run()
+    assert [call.service for call in calls] == ["turn_on"] * (2 * count + 1)
+    assert all(target in call.data["entity_id"] for call in calls)
+    assert [call.data["color_name"] for call in calls] == ["red"] * len(calls)
+    assert [call.data["brightness"] for call in calls] == [255, 128] * count + [steady]

@@ -271,9 +271,12 @@ script:
                 color_name: red
                 brightness: 255
             - delay: "00:00:01"
-            - service: light.turn_off
+            - service: light.turn_on
               target:
                 entity_id: light.front_porch
+              data:
+                color_name: red
+                brightness: 128
             - delay: "00:00:01"
 
       # Leave exterior lights on red

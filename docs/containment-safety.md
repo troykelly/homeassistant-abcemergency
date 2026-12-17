@@ -580,9 +580,12 @@ automation:
                         color_name: red
                         brightness: 255
                     - delay: "00:00:00.5"
-                    - service: light.turn_off
+                    - service: light.turn_on
                       target:
                         entity_id: light.living_room
+                      data:
+                        color_name: red
+                        brightness: 128
                     - delay: "00:00:00.5"
               - service: light.turn_on
                 target:

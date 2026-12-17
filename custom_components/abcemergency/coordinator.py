@@ -316,7 +316,18 @@ async def _async_fetch_state(
 
 
 class _PersonSourceChanged(Exception):
-    """The location used by a person poll changed before its result was ready."""
+    """The location used by a person poll changed before publication completed."""
+
+
+@dataclass
+class _PersonPublication:
+    """Hold one candidate until HA has run the synchronous state listeners."""
+
+    previous: CoordinatorData | None
+    last_feed_check: datetime | None
+    check: CALLBACK_TYPE | None = None
+    unsubscribe: CALLBACK_TYPE | None = None
+    announcements: AnnouncedWarnings | None = None
 
 
 class _PersonFix(NamedTuple):
@@ -589,6 +600,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Core 2024.12 lets refreshes overlap: see _async_refresh (#260).
         # Held around the whole refresh, outside _refresh_lock.
         self._publish_lock = asyncio.Lock()
+        self._person_publication: _PersonPublication | None = None
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
@@ -953,7 +965,27 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
 
         self._listeners = dict(sorted(self._listeners.items(), key=order))
-        super().async_update_listeners()
+        publication = self._person_publication
+        if publication is None or publication.check is None:
+            super().async_update_listeners()
+            return
+
+        try:
+            for update_callback, _ in list(self._listeners.values()):
+                publication.check()
+                update_callback()
+            publication.check()
+        except _PersonSourceChanged:
+            self._reject_person_publication(publication)
+            super().async_update_listeners()
+
+    def _reject_person_publication(self, publication: _PersonPublication) -> None:
+        """Republish the previously accepted positives without confirming a clear."""
+        self._last_successful_feed_check = publication.last_feed_check
+        self.data = self._unavailable_person_snapshot(publication.previous)
+        self._announced_warnings.interrupt()
+        publication.announcements = None
+        publication.check = None
 
     async def _async_refresh(
         self,
@@ -971,6 +1003,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         checkpoint: asyncio.Task[None] | None = None
         async with self._publish_lock:
+            publication = self._person_publication = (
+                _PersonPublication(self.data, self._last_successful_feed_check)
+                if self._instance_type == INSTANCE_TYPE_PERSON
+                else None
+            )
             was_successful = self.last_update_success
             try:
                 await super()._async_refresh(
@@ -991,10 +1028,22 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     self.async_update_listeners()
                 raise
             finally:
+                self._person_publication = None
+                if publication is not None and publication.unsubscribe is not None:
+                    publication.unsubscribe()
                 # Only a failed refresh publishes unavailable. Core 2024.12 keeps
                 # the state on a cancel, so its number must stay too (#286).
                 if not self.last_update_success:
                     self._announced_warnings.interrupt()
+            if (
+                publication is not None
+                and publication.announcements is not None
+                and self.last_update_success
+            ):
+                assert self.data is not None
+                self._announced_warnings = publication.announcements
+                self._record_new_incidents(self.data)
+                self._dispatch_current_containment_events(self.data)
             self._remember_seen_warnings()
             if (
                 self._instance_type == INSTANCE_TYPE_PERSON
@@ -1031,8 +1080,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     current_latitude=self._latitude,
                     current_longitude=self._longitude,
                 )
-            # Marked last, so only a snapshot that is returned is remembered.
-            return self._announced_warnings.mark(await self._async_update_data_serialized())
+            data = await self._async_update_data_serialized()
+            publication = self._person_publication
+            announcements = publication.announcements if publication is not None else None
+            return (announcements or self._announced_warnings).mark(data)
 
     async def _async_update_data_serialized(self) -> CoordinatorData:
         """Fetch and process data while holding the refresh lock.
@@ -1056,7 +1107,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             except _PersonSourceChanged:
                 # This poll had a fix, but cannot vouch for observations based on it.
                 # Do not treat it as a sighting, expiry, or containment transition.
-                return self._unavailable_person_snapshot()
+                return self._unavailable_person_snapshot(self.data)
         else:
             raise UpdateFailed("Unknown instance type")
         data = replace(
@@ -1107,6 +1158,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             return data
 
         if self._instance_type == INSTANCE_TYPE_PERSON and data.location_available:
+            publication = self._person_publication
+            if publication is not None:
+                # A callback while entities are written can still invalidate
+                # this candidate. Keep sightings and selection tentative so
+                # rejection cannot suppress a notification on recovery.
+                publication.announcements = deepcopy(self._announced_warnings)
+                return data
             # The person poll waited for the previous accepted checkpoint while
             # observing its source. From that validation to publication there is
             # no suspension: no current ID is written on behalf of a stale fix.
@@ -1118,19 +1176,21 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # seen-incident store is saving. Never publish stale containment state.
         if not self._is_current_entry():
             return data
+        self._dispatch_current_containment_events(data)
+        return data
+
+    def _dispatch_current_containment_events(self, data: CoordinatorData) -> None:
         with self._geometry_generation_lock:
             result_is_current = (
                 self._geometry_cache_valid
                 and data.geometry_generation == self._geometry_work_generation
             )
         if not result_is_current:
-            return data
+            return
 
         # Partial feeds can confirm positive containment and escalation events,
         # but cannot establish an exit from coverage that may be missing.
         self._fire_containment_events(data)
-
-        return data
 
     @staticmethod
     def _person_location_matches(
@@ -1604,10 +1664,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._last_successful_feed_check = datetime.now(UTC)
         return data
 
-    def _unavailable_person_snapshot(self) -> CoordinatorData:
+    @staticmethod
+    def _unavailable_person_snapshot(previous: CoordinatorData | None) -> CoordinatorData:
         """Retain last known positives without confirming a location or clear."""
         return replace(
-            self.data if self.data is not None else CoordinatorData(),
+            previous if previous is not None else CoordinatorData(),
             instance_type=INSTANCE_TYPE_PERSON,
             location_available=False,
             feed_incomplete=True,
@@ -1629,27 +1690,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         fix = _person_fix(person_state)
         if fix is None:
             _LOGGER.debug("Configured person has no valid location data")
-            return self._unavailable_person_snapshot()
+            return self._unavailable_person_snapshot(self.data)
 
         # Fetch every state whose box meets the largest configured radius (Issue #122)
         latitude, longitude = fix.latitude, fix.longitude
         states = get_states_for_radius(latitude, longitude, max(self._radii.values()))
-        if not states:
-            # Coordinates are known but outside supported coverage, so absence
-            # of Australian feeds cannot establish global incident absence.
-            _LOGGER.debug("Configured person is outside the supported area")
-            return CoordinatorData(
-                incidents=[],
-                total_count=0,
-                nearby_count=0,
-                instance_type=INSTANCE_TYPE_PERSON,
-                location_available=True,
-                feed_incomplete=True,
-                alert_unclassified=True,
-                current_latitude=latitude,
-                current_longitude=longitude,
-            )
-
         source_changed = False
 
         @callback
@@ -1677,26 +1722,50 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         unsubscribe = self.hass.bus.async_listen(
             EVENT_STATE_CHANGED, observe_source, event_filter=is_person
         )
+        publication = self._person_publication
+        if publication is not None:
+            publication.unsubscribe = unsubscribe
+
         try:
-            try:
-                _LOGGER.debug("Fetching emergency data for configured person")
-                observations, feed_complete = await self._fetch_states_filtered(states)
-            except UpdateFailed:
+            if not states:
+                # Known coordinates outside supported coverage do not establish
+                # world-wide incident absence, but still depend on this fix.
+                _LOGGER.debug("Configured person is outside the supported area")
+                feed_complete = False
+                data = CoordinatorData(
+                    incidents=[],
+                    total_count=0,
+                    nearby_count=0,
+                    instance_type=INSTANCE_TYPE_PERSON,
+                    location_available=True,
+                    feed_incomplete=True,
+                    alert_unclassified=True,
+                    current_latitude=latitude,
+                    current_longitude=longitude,
+                )
+            else:
+                try:
+                    _LOGGER.debug("Fetching emergency data for configured person")
+                    observations, feed_complete = await self._fetch_states_filtered(states)
+                except UpdateFailed:
+                    check_source()
+                    raise
                 check_source()
-                raise
-            check_source()
-            data = await self._async_process_location_emergencies(
-                observations,
-                latitude,
-                longitude,
-                INSTANCE_TYPE_PERSON,
-            )
-            check_source()
-            if self._history_needs_checkpoint() or self._history_lock.locked():
-                await asyncio.shield(self._queue_person_history_checkpoint())
+                data = await self._async_process_location_emergencies(
+                    observations,
+                    latitude,
+                    longitude,
+                    INSTANCE_TYPE_PERSON,
+                )
                 check_source()
+                if self._history_needs_checkpoint() or self._history_lock.locked():
+                    await asyncio.shield(self._queue_person_history_checkpoint())
+                    check_source()
+            if publication is not None:
+                publication.check = check_source
         finally:
-            unsubscribe()
+            if publication is None:
+                unsubscribe()
         data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
         if not feed_complete:
             data = replace(

@@ -625,6 +625,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._previous_containment_state: dict[str, ContainmentState] = {}
         # Cache of incident objects from previous cycle for exit event data
         self._previously_containing_incidents: dict[str, EmergencyIncident] = {}
+        # IDs whose same-source continuity was contradicted by issuer/type/time.
+        # Keep the last trusted observation until a newer clean baseline arrives.
+        self._severity_rollback_watermarks: dict[str, datetime] = {}
+        self._severity_identity_candidates: dict[str, tuple[str | None, str]] = {}
         self._first_containment_check: bool = True
 
         # Storage for persisting seen incident IDs with timestamps
@@ -2649,6 +2653,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._fire_inside_polygon_event(incident, data, monitored_lat, monitored_lon)
 
         # The native severity event is exclusively an AWS tier transition.
+        skip_severity_ids: set[str] = set()
+        recovered_severity_ids: set[str] = set()
         for incident_id in sorted(current_containing_ids - skip_transitions):
             incident = current_incident_map.get(incident_id)
             if not incident:  # pragma: no cover - defensive guard for impossible state
@@ -2658,6 +2664,81 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if prev_state is None or not prev_state["was_containing"]:
                 # New containment or wasn't containing - no severity comparison
                 continue
+
+            previous_incident = self._previously_containing_incidents.get(incident_id)
+            if previous_incident is not None:
+
+                def issuer(incident_value: EmergencyIncident) -> str | None:
+                    """Return a normalized known issuer, safely handling bad values."""
+                    for value in (incident_value.source_name, incident_value.source):
+                        if (
+                            isinstance(value, str)
+                            and value.strip()
+                            and value.casefold() != "unknown"
+                        ):
+                            return value.strip().casefold()
+                    return None
+
+                previous_identity = (issuer(previous_incident), previous_incident.event_type)
+                current_identity = (issuer(incident), incident.event_type)
+                issuer_changed = (
+                    previous_identity[0] is not None
+                    and current_identity[0] is not None
+                    and previous_identity[0] != current_identity[0]
+                )
+                event_type_changed = (
+                    isinstance(previous_identity[1], str)
+                    and isinstance(current_identity[1], str)
+                    and previous_identity[1].casefold() != current_identity[1].casefold()
+                )
+                identity_changed = issuer_changed or event_type_changed
+                if (
+                    incident.updated is not None
+                    and previous_incident.updated is not None
+                    and incident.updated < previous_incident.updated
+                ):
+                    self._severity_rollback_watermarks[incident_id] = max(
+                        self._severity_rollback_watermarks.get(
+                            incident_id, previous_incident.updated
+                        ),
+                        previous_incident.updated,
+                    )
+                    self._severity_identity_candidates.pop(incident_id, None)
+                    skip_severity_ids.add(incident_id)
+                    continue
+                poisoned_at = self._severity_rollback_watermarks.get(incident_id)
+                if poisoned_at is not None:
+                    if (
+                        data.feed_incomplete
+                        or incident.updated is None
+                        or incident.updated <= poisoned_at
+                        or identity_changed
+                    ):
+                        skip_severity_ids.add(incident_id)
+                        continue
+                    # A strictly newer timestamp ends rollback quarantine as a
+                    # baseline, never as an event-worthy transition.
+                    self._severity_rollback_watermarks.pop(incident_id, None)
+                    recovered_severity_ids.add(incident_id)
+                    skip_severity_ids.add(incident_id)
+                    continue
+                candidate = self._severity_identity_candidates.get(incident_id)
+                if candidate is not None:
+                    if data.feed_incomplete:
+                        skip_severity_ids.add(incident_id)
+                        continue
+                    if current_identity != candidate:
+                        self._severity_identity_candidates[incident_id] = current_identity
+                        skip_severity_ids.add(incident_id)
+                        continue
+                    # Repeated source identity establishes a fresh baseline.
+                    self._severity_identity_candidates.pop(incident_id, None)
+                    recovered_severity_ids.add(incident_id)
+                    continue
+                if identity_changed:
+                    self._severity_identity_candidates[incident_id] = current_identity
+                    skip_severity_ids.add(incident_id)
+                    continue
 
             # Check if alert level changed
             previous_tier = prev_state.get("official_warning_tier")
@@ -2697,6 +2778,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         for incident in current_incident_map.values():
             is_containing = incident.id in current_containing_ids
             previous_state = self._previous_containment_state.get(incident.id)
+            if incident.id in skip_severity_ids and incident.id not in recovered_severity_ids:
+                if previous_state is not None:
+                    new_containment_state[incident.id] = previous_state
+                continue
             if (
                 data.feed_incomplete
                 and not is_containing
@@ -2712,6 +2797,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 official_warning_tier=(
                     incident.official_warning_tier
                     if incident.official_warning_tier is not None
+                    or incident.id in recovered_severity_ids
                     else previous_state.get("official_warning_tier")
                     if previous_state is not None
                     else None
@@ -2732,6 +2818,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             for incident_id, previous_state in self._previous_containment_state.items():
                 new_containment_state.setdefault(incident_id, previous_state)
         self._previous_containment_state = new_containment_state
+        verified_exits = (
+            set(self._previously_containing_incidents) - current_containing_ids
+            if not data.feed_incomplete
+            else set()
+        )
         previous_incidents = dict(self._previously_containing_incidents)
         previous_incidents.update({inc.id: inc for inc in data.containing_incidents})
         self._previously_containing_incidents = (
@@ -2739,6 +2830,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if data.feed_incomplete
             else {inc.id: inc for inc in data.containing_incidents}
         )
+        if not data.feed_incomplete:
+            for incident_id in verified_exits:
+                self._severity_rollback_watermarks.pop(incident_id, None)
+                self._severity_identity_candidates.pop(incident_id, None)
 
     def _build_containment_event_data(
         self,

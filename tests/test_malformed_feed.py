@@ -7,7 +7,7 @@ from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -83,6 +83,232 @@ async def _poll(hass: HomeAssistant, coordinator: ABCEmergencyCoordinator) -> No
     await hass.async_block_till_done()
     assert coordinator.last_update_success
     assert coordinator.data is not None
+
+
+@pytest.mark.parametrize("aba", [False, True])
+@pytest.mark.parametrize(
+    "boundary",
+    ["new_incident", "new_bushfire", "entered_polygon", "exited_polygon", "inside_polygon"],
+)
+async def test_person_event_dispatch_stops_at_inline_location_change(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_person: dict[str, object],
+    boundary: str,
+    aba: bool,
+) -> None:
+    """Preserve delivered events, not the rest of a now-invalid event batch."""
+    person = "person.john"
+    fix = {"latitude": -33.8688, "longitude": 151.2093}
+    hass.states.async_set(person, "home", fix)
+    old = [_card("old-a"), _card("old-b")]
+    new = [_card("new-a"), _card("new-b")]
+    _respond(fetch, _feed(*old))
+    coordinator = await _load(hass, mock_config_entry_data_person)
+    events: list[tuple[str, str]] = []
+    published_notice: int | None = None
+
+    @callback
+    def observe(event: Event) -> None:
+        nonlocal published_notice
+        kind = event.event_type.removeprefix("abc_emergency_")
+        events.append((kind, event.data["incident_id"]))
+        if kind == boundary and published_notice is None:
+            selected = next(
+                state
+                for state in hass.states.async_all("sensor")
+                if state.entity_id.endswith("_nearest_incident")
+            )
+            published_notice = selected.attributes["notification_incident"]["notice_id"]
+            hass.states.async_set(person, "unavailable")
+            if aba:
+                hass.states.async_set(person, "home", fix)
+
+    for suffix in [
+        "new_incident",
+        "new_bushfire",
+        "entered_polygon",
+        "inside_polygon",
+        "exited_polygon",
+    ]:
+        hass.bus.async_listen(f"abc_emergency_{suffix}", observe)
+    _respond(fetch, _feed(*new))
+    await _poll(hass, coordinator)
+    assert published_notice == 2
+    expected = [
+        ("new_incident", "new-a"),
+        ("new_bushfire", "new-a"),
+        ("new_incident", "new-b"),
+        ("new_bushfire", "new-b"),
+        ("entered_polygon", "new-a"),
+        ("entered_polygon", "new-b"),
+        ("exited_polygon", "old-a"),
+        ("exited_polygon", "old-b"),
+        ("inside_polygon", "new-a"),
+        ("inside_polygon", "new-b"),
+    ]
+    stop = next(i + 1 for i, (kind, _) in enumerate(expected) if kind == boundary)
+    assert events == expected[:stop]
+    assert coordinator.data is not None and not coordinator.data.location_available
+    delivered_ids = {incident_id for kind, incident_id in events if kind == "new_incident"}
+    stored = await coordinator._store.async_load()
+    assert stored is not None
+    assert set(stored["seen_incidents"]) == {"old-a", "old-b", *delivered_ids}
+
+    events.clear()
+    hass.states.async_set(person, "home", fix)
+    await _poll(hass, coordinator)
+    assert coordinator.data is not None and coordinator.data.notification_incident is not None
+    assert coordinator.data.notification_incident.notice_id == 3
+    # The first generic event established a sighting. Never replay it (or its
+    # invalidated type-specific companion); still report later untouched IDs.
+    remaining = [item for item in expected[stop:] if item != ("new_bushfire", "new-a")]
+    remaining = [item for item in remaining if item[0] != "inside_polygon"]
+    assert events == [*remaining, ("inside_polygon", "new-a"), ("inside_polygon", "new-b")]
+
+
+async def test_person_severity_dispatch_retains_only_delivered_tier_change(
+    hass: HomeAssistant, fetch: AsyncMock, mock_config_entry_data_person: dict[str, object]
+) -> None:
+    person = "person.john"
+    fix = {"latitude": -33.8688, "longitude": 151.2093}
+    hass.states.async_set(person, "home", fix)
+    _respond(fetch, _feed(_card("a", "Advice"), _card("b", "Advice")))
+    coordinator = await _load(hass, mock_config_entry_data_person)
+    events: list[str] = []
+
+    @callback
+    def observe(event: Event) -> None:
+        events.append(event.data["incident_id"])
+        if len(events) == 1:
+            hass.states.async_set(person, "unavailable")
+            hass.states.async_set(person, "home", fix)
+
+    hass.bus.async_listen("abc_emergency_containment_severity_changed", observe)
+    _respond(fetch, _feed(_card("a"), _card("b")))
+    await _poll(hass, coordinator)
+    assert events == ["a"]
+    await _poll(hass, coordinator)
+    assert events == ["a", "b"]
+
+
+async def test_person_delivered_exit_is_not_reversed_by_retained_partial_feed(
+    hass: HomeAssistant, fetch: AsyncMock, mock_config_entry_data_person: dict[str, object]
+) -> None:
+    person = "person.john"
+    fix = {"latitude": -33.8688, "longitude": 151.2093}
+    hass.states.async_set(person, "home", fix)
+    _respond(fetch, _feed(_card("a"), _card("b")))
+    coordinator = await _load(hass, mock_config_entry_data_person)
+    events: list[tuple[str, str]] = []
+
+    @callback
+    def observe(event: Event) -> None:
+        events.append((event.event_type, event.data["incident_id"]))
+        if len(events) == 1:
+            hass.states.async_set(person, "unavailable")
+            hass.states.async_set(person, "home", fix)
+
+    entered = "abc_emergency_entered_polygon"
+    exited = "abc_emergency_exited_polygon"
+    hass.bus.async_listen(exited, observe)
+    hass.bus.async_listen(entered, observe)
+    _respond(fetch, _feed())
+    await _poll(hass, coordinator)
+    assert events == [(exited, "a")]
+    _respond(fetch, _feed(), outage=True)
+    await _poll(hass, coordinator)
+    assert events == [(exited, "a")]
+
+    # Complete data can report a fresh entry and the earlier unsent exit.
+    _respond(fetch, _feed(_card("a")))
+    await _poll(hass, coordinator)
+    assert events == [(exited, "a"), (entered, "a"), (exited, "b")]
+
+
+@pytest.mark.parametrize("outage", [False, True])
+@pytest.mark.parametrize(("returning", "known_exit"), [("a", True), ("b", True), ("b", False)])
+async def test_person_interrupted_exit_releases_only_delivered_coverage_notice(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_person: dict[str, object],
+    outage: bool,
+    returning: str,
+    known_exit: bool,
+) -> None:
+    person = "person.john"
+    fix = {"latitude": -33.8688, "longitude": 151.2093}
+    hass.states.async_set(person, "home", fix)
+    b_tier = "Advice" if known_exit else "Emergency"
+    b = _card("b", b_tier)
+    _respond(fetch, _feed(b))
+    coordinator = await _load(hass, mock_config_entry_data_person)
+    a = _card("a", "Emergency" if known_exit else "Advice")
+    _respond(fetch, _feed(a, b))
+    await _poll(hass, coordinator)
+    assert coordinator.data is not None and coordinator.data.notification_incident is not None
+    assert coordinator.data.notification_incident.notice_id == (2 if known_exit else 1)
+    events: list[tuple[str, str]] = []
+
+    @callback
+    def observe(event: Event) -> None:
+        events.append((event.event_type, event.data["incident_id"]))
+        if len(events) == 1:
+            hass.states.async_set(person, "unavailable")
+            hass.states.async_set(person, "home", fix)
+
+    exited = "abc_emergency_exited_polygon"
+    entered = "abc_emergency_entered_polygon"
+    hass.bus.async_listen(exited, observe)
+    hass.bus.async_listen(entered, observe)
+    _respond(fetch, _feed())
+    await _poll(hass, coordinator)
+    assert events == [(exited, "a")]
+
+    _respond(fetch, _feed(a if returning == "a" else b), outage=outage)
+    await _poll(hass, coordinator)
+    assert coordinator.data is not None and coordinator.data.notification_incident is not None
+    selection = coordinator.data.notification_incident
+    assert selection.id == returning
+    if returning == "a":
+        assert events == [(exited, "a"), (entered, "a")] + ([] if outage else [(exited, "b")])
+        assert selection.notice_id == 3
+    else:
+        assert events == [(exited, "a")]
+        assert selection.notice_id is None
+
+
+async def test_person_first_clean_poll_after_conflict_does_not_exit_ambiguous_id(
+    hass: HomeAssistant, fetch: AsyncMock, mock_config_entry_data_person: dict[str, object]
+) -> None:
+    hass.states.async_set("person.john", "home", {"latitude": -33.8688, "longitude": 151.2093})
+    area_agency, point_agency = "Synthetic Area Service", "Synthetic Point Service"
+    area = _feed(
+        _card("same", "Advice", cardBody={"source": area_agency}),
+        features=[_feature("same", orgName=area_agency)],
+    )
+    _respond(fetch, area)
+    coordinator = await _load(hass, mock_config_entry_data_person)
+    events: list[Event] = []
+    for suffix in ("entered_polygon", "exited_polygon", "containment_severity_changed"):
+        hass.bus.async_listen(f"abc_emergency_{suffix}", events.append)
+
+    async def conflicting(state: str) -> object:
+        if state == "nsw":
+            return area
+        return _feed(
+            _card("same", geometry=_point(), cardBody={"source": point_agency}),
+            features=[_feature("same", state="qld", orgName=point_agency)],
+        )
+
+    fetch.side_effect = conflicting
+    await _poll(hass, coordinator)
+    assert coordinator.data is not None and coordinator.data.conflicting_source_ids == {"same"}
+    assert not events
+    _respond(fetch, _feed())
+    await _poll(hass, coordinator)
+    assert coordinator.data is not None and not coordinator.data.conflicting_source_ids
+    assert not events
 
 
 def _sensor(hass: HomeAssistant, entity_id: str) -> str:

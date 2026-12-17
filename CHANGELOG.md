@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Person diagnostics distinguish earlier counts from the current location** - If a person's fix is unavailable or no longer matches the last poll, the download labels retained counts as earlier rather than current. Downloading diagnostics does not refresh the feed or change sensors (#253)
 - **Person events stop when an event listener invalidates the location** - If a Home Assistant listener changes or loses the person's fix during dispatch, the integration does not send further events from that poll. Events already sent remain valid at the point of dispatch; the next verified poll can report pending changes it still confirms. See [Person event interruptions](docs/automations.md#person-event-interruptions) (#293)
 - **Conflicting Person reports no longer cause a false polygon exit on recovery** - The first clean poll after conflicting source reports establishes a new containment baseline for the affected incident rather than announcing an exit (#293)
 - **A delivered Person exit allows a new coverage notice after re-entry** - If location changes interrupt dispatch, a fresh re-entry can receive a new `notice_id` for that polygon. Exits that were not sent do not reset notice tracking (#293)

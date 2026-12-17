@@ -17,7 +17,7 @@ import logging
 import re
 import threading
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
@@ -52,6 +52,7 @@ from homeassistant.util.json import json_loads, load_json
 from .activity_anchor import activity_anchor_entity_id
 from .api import ABCEmergencyClient
 from .const import (
+    CONF_PERSON_ENTITY_ID,
     CONF_PERSON_NAME,
     CONF_RADIUS_BUSHFIRE,
     CONF_RADIUS_EARTHQUAKE,
@@ -330,6 +331,7 @@ class _PersonPublication:
     announcements: AnnouncedWarnings | None = None
     observed_containing_ids: frozenset[str] = frozenset()
     delivered_new_incident: bool = False
+    diagnostics_revision: tuple[datetime, str] | None = field(default=None, repr=False)
 
 
 class _PersonFix(NamedTuple):
@@ -603,6 +605,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Held around the whole refresh, outside _refresh_lock.
         self._publish_lock = asyncio.Lock()
         self._person_publication: _PersonPublication | None = None
+        self._person_diagnostics_revision: tuple[datetime, str] | None = None
 
         # Incident tracking for event firing
         # Maps incident ID to ISO timestamp of when it was last seen
@@ -1041,6 +1044,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                         self.async_update_listeners()
                     else:
                         self._announced_warnings = publication.announcements
+                if publication is not None and self.last_update_success:
+                    self._person_diagnostics_revision = (
+                        publication.diagnostics_revision
+                        if self.data is not None and self.data.location_available
+                        else None
+                    )
             except asyncio.CancelledError:
                 # Newer Core marks a cancelled read as failed without telling
                 # listeners, and later failures then stay silent too.
@@ -1083,6 +1092,26 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         publication = self._person_publication
         if publication is not None and publication.check is not None:
             publication.check()
+
+    def person_diagnostics_location(self) -> tuple[bool, bool]:
+        """Report live fix availability and best-effort match to the last poll.
+
+        The opaque revision is never exported. Identical state writes keep the
+        same revision in Core, but it is not a guarantee of continuous coverage.
+        """
+        entity_id = self._entry.data.get(CONF_PERSON_ENTITY_ID)
+        state = self.hass.states.get(entity_id) if isinstance(entity_id, str) else None
+        fix = _person_fix(state)
+        if fix is None or state is None:
+            return False, False
+        data = self.data
+        return True, bool(
+            entity_id == self._person_entity_id
+            and data is not None
+            and data.location_available
+            and (fix.latitude, fix.longitude) == (data.current_latitude, data.current_longitude)
+            and self._person_diagnostics_revision == (state.last_updated, state.context.id)
+        )
 
     def _remember_seen_warnings(self) -> None:
         """Keep listed warnings until a later check without a gap lists none."""
@@ -1786,6 +1815,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         publication = self._person_publication
         if publication is not None:
             publication.unsubscribe = unsubscribe
+            assert person_state is not None
+            publication.diagnostics_revision = (person_state.last_updated, person_state.context.id)
 
         try:
             if not states:

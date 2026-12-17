@@ -908,11 +908,11 @@ class _AppDaemonStub:
     def turn_on(self, *args: object, **kwargs: object) -> None:
         self.services.append(("light/turn_on", {"args": args, **kwargs}))
 
-    def turn_off(self, *_args: object, **_kwargs: object) -> None:
-        return None
+    def turn_off(self, *args: object, **kwargs: object) -> None:
+        self.services.append(("light/turn_off", {"args": args, **kwargs}))
 
-    def run_in(self, *_args: object, **_kwargs: object) -> None:
-        return None
+    def run_in(self, *args: object, **kwargs: object) -> None:
+        self.services.append(("timer", {"args": args, **kwargs}))
 
     def log(self, *_args: object, **_kwargs: object) -> None:
         return None
@@ -921,8 +921,8 @@ class _AppDaemonStub:
         return None
 
 
-def _run_appdaemon_withdrawal(states: dict[str, object]) -> list[tuple[str, dict[str, object]]]:
-    """Run the documented AppDaemon app through an Emergency Warning withdrawal."""
+def _load_appdaemon(states: dict[str, object]) -> _AppDaemonStub:
+    """Load the documented app without an AppDaemon installation or real devices."""
     import sys
     import types
 
@@ -948,10 +948,32 @@ def _run_appdaemon_withdrawal(states: dict[str, object]) -> list[tuple[str, dict
                 sys.modules[name] = module
     app_class = namespace["EmergencyMonitor"]
     assert isinstance(app_class, type)
-    app = app_class(states)
+    return app_class(states)
+
+
+def _run_appdaemon_withdrawal(states: dict[str, object]) -> list[tuple[str, dict[str, object]]]:
+    """Run the documented AppDaemon app through an Emergency Warning withdrawal."""
+    app = _load_appdaemon(states)
     app.emergency_warning_changed(_EMERGENCY, "state", "on", "off", {})
     services: list[tuple[str, dict[str, object]]] = app.services
     return services
+
+
+def test_appdaemon_porch_stays_lit_until_manual_reset() -> None:
+    """Neither an interrupted run nor an old timer may turn the warning lamp off."""
+    states: dict[str, object] = {_EMERGENCY: "on", _ACTIVE: "on", _HAZARD_SENSOR: "extreme"}
+    app = _load_appdaemon(states)
+    app.emergency_warning_changed(_EMERGENCY, "state", "off", "on", {})
+    for old, new in [("on", "unavailable"), ("unavailable", "on"), ("on", "off")]:
+        states[_EMERGENCY] = new
+        app.emergency_warning_changed(_EMERGENCY, "state", old, new, {})
+    assert not any(service in {"light/turn_off", "timer"} for service, _ in app.services)
+    assert [data for service, data in app.services if service == "light/turn_on"] == [
+        {"args": (entity,), "brightness": 255, "color_name": "red"}
+        for _ in range(2)
+        for entity in ("light.living_room", "light.front_porch")
+    ]
+    assert len(_notifications(app.services)) == 3
 
 
 def _notifications(services: list[tuple[str, dict[str, object]]]) -> list[dict[str, object]]:

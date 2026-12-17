@@ -623,6 +623,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
         # Serializes writes with retirement, so no write outlives removal
         self._history_lock = asyncio.Lock()
+        self._history_retirement: asyncio.Task[None] | None = None
 
     def async_invalidate_geometry_cache(self) -> None:
         """Invalidate geometry after config-entry unload or replacement."""
@@ -852,24 +853,58 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         async with self._history_lock:
             if self._history_removed:
                 return
-            if self._seen_incidents == self._persisted_seen_incidents and (
-                self._has_persisted_seen_incidents or self._first_refresh
-            ):
-                return
-            snapshot = dict(self._seen_incidents)
-            try:
-                await self._store.async_save({"seen_incidents": snapshot})
-            except WriteError as err:
-                _LOGGER.warning("Incident history not saved, will retry: %s", err)
-                return
-            self._persisted_seen_incidents = snapshot
-            self._has_persisted_seen_incidents = True
+            await self._checkpoint_seen_incidents()
+
+    async def _checkpoint_seen_incidents(self) -> None:
+        """Write accepted history while holding the history lock."""
+        if not self._history_needs_checkpoint():
+            return
+        snapshot = dict(self._seen_incidents)
+        try:
+            await self._store.async_save({"seen_incidents": snapshot})
+        except WriteError as err:
+            _LOGGER.warning("Incident history not saved, will retry: %s", err)
+            return
+        self._persisted_seen_incidents = snapshot
+        self._has_persisted_seen_incidents = True
+
+    def _history_needs_checkpoint(self) -> bool:
+        return self._seen_incidents != self._persisted_seen_incidents or (
+            not self._has_persisted_seen_incidents and not self._first_refresh
+        )
+
+    def _queue_person_history_checkpoint(self) -> asyncio.Task[None]:
+        """Start an accepted-history write that outlives a cancelled poll waiter."""
+        # The child, not the poll, owns the lock until the Store's executor
+        # write actually completes. A reload waits for that lock before loading.
+        task: asyncio.Task[None] = self.hass.async_create_task(self._save_seen_incidents())
+
+        def consume_exception(done: asyncio.Task[None]) -> None:
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(consume_exception)
+        return task
 
     async def async_retire_history(self) -> None:
         """Stop history writes and events, and wait for a write in progress."""
         self._history_removed = True
+        if self._instance_type == INSTANCE_TYPE_PERSON:
+            if self._history_retirement is None:
+                self._history_retirement = self.hass.async_create_task(
+                    self._retire_person_history()
+                )
+            # Share the same retirement even if the original caller was
+            # cancelled. Never recreate the file on repeat retirement.
+            await asyncio.shield(self._history_retirement)
+            return
         async with self._history_lock:
             pass
+
+    async def _retire_person_history(self) -> None:
+        async with self._history_lock:
+            # An orderly unload/reload can persist the last accepted poll.
+            await self._checkpoint_seen_incidents()
 
     async def async_remove_storage(self) -> None:
         """Remove storage file when config entry is removed."""
@@ -934,6 +969,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         unannounced, or let an older response replace a newer warning. Every
         refresh path, scheduled or requested, goes through this method.
         """
+        checkpoint: asyncio.Task[None] | None = None
         async with self._publish_lock:
             was_successful = self.last_update_success
             try:
@@ -960,6 +996,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 if not self.last_update_success:
                     self._announced_warnings.interrupt()
             self._remember_seen_warnings()
+            if (
+                self._instance_type == INSTANCE_TYPE_PERSON
+                and self.last_update_success
+                and self._history_needs_checkpoint()
+                and self.data is not None
+                and self.data.location_available
+            ):
+                # These IDs now describe a published poll. Keep the public
+                # refresh's normal persistence timing without holding the
+                # publication lock across an accepted-history save.
+                checkpoint = self._queue_person_history_checkpoint()
+        if checkpoint is not None:
+            await asyncio.shield(checkpoint)
 
     def _remember_seen_warnings(self) -> None:
         """Keep listed warnings until a later check without a gap lists none."""
@@ -1057,8 +1106,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if not self._is_current_entry() or self._history_removed:
             return data
 
-        # Detect new incidents and fire events
-        await self._handle_new_incident_detection(data)
+        if self._instance_type == INSTANCE_TYPE_PERSON and data.location_available:
+            # The person poll waited for the previous accepted checkpoint while
+            # observing its source. From that validation to publication there is
+            # no suspension: no current ID is written on behalf of a stale fix.
+            self._record_new_incidents(data)
+        else:
+            await self._handle_new_incident_detection(data)
 
         # Unload or a newer location poll can supersede this result while the
         # seen-incident store is saving. Never publish stale containment state.
@@ -1300,10 +1354,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         # GPS loss carries a stale snapshot for display, but is not a fresh sighting.
         if self._instance_type == INSTANCE_TYPE_PERSON and not data.location_available:
-            self._cleanup_old_incidents()
+            if self._cleanup_old_incidents():
+                await asyncio.shield(self._queue_person_history_checkpoint())
+        else:
+            self._record_new_incidents(data)
             await self._save_seen_incidents()
-            return
 
+    def _record_new_incidents(self, data: CoordinatorData) -> None:
+        """Accept current IDs and emit their new-incident events without yielding."""
         # Get current incident IDs
         current_ids = {incident.id for incident in data.incidents}
 
@@ -1316,7 +1374,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     for i in data.incidents
                     if i.id in new_ids and i.id not in data.conflicting_source_ids
                 ]
-                await self._fire_new_incident_events(new_incidents)
+                self._fire_new_incident_events(new_incidents)
 
         # Merge current IDs into history: refresh last-seen timestamps for
         # current incidents and keep absent ones until retention expires.
@@ -1324,7 +1382,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._seen_incidents.update(dict.fromkeys(current_ids, now))
         self._cleanup_old_incidents()
         self._first_refresh = False
-        await self._save_seen_incidents()
 
     async def _update_state_mode(self) -> CoordinatorData:
         """Fetch data for state mode (all incidents in a state)."""
@@ -1607,7 +1664,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         def check_source() -> None:
             # The live read also catches changes not yet seen by the callback.
-            if _person_fix(self.hass.states.get(entity_id)) != fix or source_changed:
+            if (
+                source_changed
+                or _person_fix(self.hass.states.get(entity_id)) != fix
+                or self._history_removed
+                or not self._is_current_entry()
+            ):
                 raise _PersonSourceChanged
 
         # Listen inline as older Core's indexed helper defers state callbacks.
@@ -1630,6 +1692,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 INSTANCE_TYPE_PERSON,
             )
             check_source()
+            if self._history_needs_checkpoint() or self._history_lock.locked():
+                await asyncio.shield(self._queue_person_history_checkpoint())
+                check_source()
         finally:
             unsubscribe()
         data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
@@ -1639,9 +1704,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 alert_unclassified=True,
                 feed_incomplete=True,
             )
-        if feed_complete and not data.feed_incomplete:
-            self._last_successful_feed_check = datetime.now(UTC)
-        data = replace(data, last_successful_feed_check=self._last_successful_feed_check)
         return data
 
     def _process_state_emergencies(
@@ -2350,7 +2412,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             return sorted(incidents, key=lambda incident: incident.id)
         return incidents
 
-    async def _fire_new_incident_events(
+    def _fire_new_incident_events(
         self,
         new_incidents: list[EmergencyIncident],
     ) -> None:

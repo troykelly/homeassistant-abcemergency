@@ -184,7 +184,7 @@ async def test_swallowed_write_error_is_retried_on_unchanged_poll(
     await coordinator.async_load_seen_incidents()
     replace.failures = 1
 
-    await coordinator._async_update_data()
+    await coordinator.async_refresh()
     assert not history_path.exists()
     assert coordinator._has_persisted_seen_incidents is False
 
@@ -388,10 +388,26 @@ async def test_first_run_without_gps_does_not_initialize_history(
     _set_gps(hass, True)
     restarted = _person_coordinator(hass, entry, _client("A"))
     await restarted.async_load_seen_incidents()
-    await restarted._async_update_data()
+    await restarted.async_refresh()
     await hass.async_block_till_done()
 
     assert fired == []
+    assert _stored_ids(history_path) == {"A"}
+
+
+async def test_person_private_refresh_does_not_write_unpublished_history(
+    hass: HomeAssistant, history_path: Path
+) -> None:
+    """Only a full Home Assistant refresh checkpoints its newly accepted observation."""
+    _set_gps(hass, True)
+    coordinator = _person_coordinator(hass, _entry(hass), _client("A"))
+    snapshot = await coordinator._async_update_data()
+    assert {incident.id for incident in snapshot.incidents} == {"A"}
+    assert coordinator.data is None
+    assert not history_path.exists()
+
+    await coordinator.async_refresh()
+    assert coordinator.data is not None
     assert _stored_ids(history_path) == {"A"}
 
 
@@ -409,14 +425,14 @@ async def test_return_from_gps_loss_before_and_after_expiry(
     _set_gps(hass, True)
     coordinator = _person_coordinator(hass, _entry(hass), _client("A"))
     await coordinator.async_load_seen_incidents()
-    await coordinator._async_update_data()
+    await coordinator.async_refresh()
     original = history_path.read_text()
     replace.attempts = 0
     freezer.tick(delta=timedelta(days=days))
     _set_gps(hass, False)
 
     for _ in range(3):
-        await coordinator._async_update_data()
+        await coordinator.async_refresh()
 
     expired = days > 30
     assert replace.attempts == int(expired)
@@ -425,7 +441,7 @@ async def test_return_from_gps_loss_before_and_after_expiry(
     assert fired == []
 
     _set_gps(hass, True)
-    await coordinator._async_update_data()
+    await coordinator.async_refresh()
     await hass.async_block_till_done()
 
     assert fired == announced

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Generator
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -359,13 +360,22 @@ async def test_total_failure_after_success_then_recovery(
 
 
 async def test_gps_loss_after_success(hass: HomeAssistant, fetch: AsyncMock) -> None:
-    """GPS loss keeps the seen warning and says it is from an earlier check."""
+    """The documented GPS-loss examples match the two reports of one warning."""
     fetch.return_value = _response(_emergency())
     _place_person(hass, LATITUDE, LONGITUDE)
     entry = _person_entry()
     await _load(hass, entry)
 
     _place_person(hass, None, None)
+    before = await _report(hass, entry)
+    assert _coverage(before) == (
+        "location_unavailable",
+        "location_unavailable",
+        True,
+        "earlier_check",
+    )
+    assert before["total_count"] == 1
+
     await _refresh(hass, entry)
     report = await _report(hass, entry)
 
@@ -376,6 +386,20 @@ async def test_gps_loss_after_success(hass: HomeAssistant, fetch: AsyncMock) -> 
         "unconfirmed",
     )
     assert report["total_count"] == 1
+
+    guide = Path(__file__).resolve().parents[1] / "docs" / "troubleshooting.md"
+    rows = [
+        line.split("|")[1:-1] for line in guide.read_text().splitlines() if line.startswith("|")
+    ]
+    examples = {
+        row[0].strip(): row[1].strip().strip("`")
+        for row in rows
+        if len(row) == 2 and row[0].strip().startswith("GPS loss:")
+    }
+    assert examples == {
+        "GPS loss: before the next refresh": before["counts_basis"],
+        "GPS loss: after a refresh retains the warning without a fix": report["counts_basis"],
+    }
 
 
 async def test_gps_never_available(hass: HomeAssistant, fetch: AsyncMock) -> None:

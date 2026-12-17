@@ -406,13 +406,20 @@ Review the printed JSON before sharing it. This is an optional local summary of 
 | `counts_basis` | Meaning |
 |---|---|
 | `latest_check` | From the latest check. Completeness is not verified. |
-| `unconfirmed` | Warnings seen or retained. There can be more, and a retained one may no longer be active. |
-| `earlier_check` | From an earlier check: the latest one failed or lists none here. Kept until a later check without a gap lists none, or a restart. |
+| `unconfirmed` | Warnings seen or retained in the latest snapshot despite a known gap, such as a refresh without a usable GPS fix. There can be more, and a retained warning may no longer be active. |
+| `earlier_check` | Counts from a previous check, not verified for the current location. For example, the latest check failed, the live person fix changed after the poll, or the latest snapshot lists no warnings and diagnostics report previously seen warnings instead. |
 | `null` | No data. |
 
 A zero or "not inside" value is always reported as `null`, because it proves nothing. Event types that the integration does not know are counted as `unrecognised`.
 
-In person mode, `last_refresh_succeeded` describes the last refresh, not the current location. Downloading diagnostics does not start a refresh. If the current fix is unavailable or does not match the fix used by the last check, any retained counts are from an `earlier_check`; they do not describe the current location. A Home Assistant state revision is a best-effort check: an attribute change unrelated to location can make it unverified, and a move and return that reuses both the revision timestamp and context may go undetected. `latest_check` describes the last successful poll, not continuous coverage between polls.
+In person mode, `last_refresh_succeeded` describes the last refresh, not the current location. Downloading diagnostics does not start a refresh. If a usable fix is lost or changes after a successful poll, the counts from that poll are marked as `earlier_check`. If a subsequent refresh without a fix retains those warnings in its snapshot, the counts are marked `unconfirmed`. If that snapshot lists no warnings but diagnostics still report previously seen warnings, those counts are `earlier_check` instead. None of these counts establish what is happening at the person's current location.
+
+| Person diagnostics example | `counts_basis` |
+|---|---|
+| GPS loss: before the next refresh | `earlier_check` |
+| GPS loss: after a refresh retains the warning without a fix | `unconfirmed` |
+
+A Home Assistant state revision is a best-effort check: an attribute change unrelated to location can make it unverified, and a move and return that reuses both the revision timestamp and context may go undetected. `latest_check` describes the last successful poll, not continuous coverage between polls.
 
 ### Marker registry counts
 

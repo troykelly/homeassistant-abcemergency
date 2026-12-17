@@ -2569,11 +2569,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             }
         )
 
-        # This legacy event is consumed as an ordered AWS transition by native
-        # automations and Logbook. Never publish it for an unranked axis.
-        if current_priority == 0 or previous_priority == current_priority:
-            return
-
+        # Callers only reach this method for an official-tier transition with
+        # distinct, ranked compatibility priorities.
         self.hass.bus.async_fire("abc_emergency_containment_severity_changed", event_data)
 
         direction = "escalated" if escalated else "de-escalated"

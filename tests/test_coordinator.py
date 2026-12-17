@@ -7440,6 +7440,7 @@ class TestIssue247BoundedStateFetch:
 
         coordinator = MagicMock()
         coordinator.last_update_success = True
+        coordinator.setup_interrupted = False
         coordinator.data = CoordinatorData(feed_incomplete=True, alert_unclassified=True)
         entities = {
             desc.key: ABCEmergencyBinarySensor(coordinator, mock_config_entry_zone, desc)

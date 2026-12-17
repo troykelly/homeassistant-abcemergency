@@ -458,7 +458,15 @@ class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
             attrs = self.entity_description.attr_fn(self.data)
             # Add containing_entity_ids for any sensor with an incidents list
             if "incidents" in attrs:
-                attrs["containing_entity_ids"] = self._marker_entity_ids(attrs["incidents"])
+                # An unmatched marker shows the nearby observation, not proof of
+                # containment. Keep the sensor and incident attributes positive.
+                attrs["containing_entity_ids"] = self._marker_entity_ids(
+                    [
+                        incident
+                        for incident in attrs["incidents"]
+                        if incident["id"] not in self.data.unmatched_containment_marker_ids
+                    ]
+                )
             return attrs
         return None
 

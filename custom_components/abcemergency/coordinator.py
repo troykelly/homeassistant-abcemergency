@@ -22,8 +22,22 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
-from homeassistant.const import ATTR_LATITUDE, ATTR_LONGITUDE, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
+from homeassistant.const import (
+    ATTR_LATITUDE,
+    ATTR_LONGITUDE,
+    EVENT_STATE_CHANGED,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import (
+    CALLBACK_TYPE,
+    CoreState,
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    State,
+    callback,
+)
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.json import json_bytes
 from homeassistant.helpers.storage import Store
@@ -264,6 +278,40 @@ async def _async_fetch_state(
             request.task.cancel()
     # The last caller can take the original; the others need their own copy
     return _copy_response(response) if request.waiters else response
+
+
+class _PersonSourceChanged(Exception):
+    """The location used by a person poll changed before its result was ready."""
+
+
+class _PersonFix(NamedTuple):
+    """Exact source of a person poll, independent of presentation attributes."""
+
+    latitude: float
+    longitude: float
+    person_id: object
+    source: object
+
+
+def _person_fix(state: State | None) -> _PersonFix | None:
+    """Read a valid location from a captured or live HA state."""
+    if state is None or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+        return None
+    latitude: object = state.attributes.get(ATTR_LATITUDE)
+    longitude: object = state.attributes.get(ATTR_LONGITUDE)
+    # Bounded comparisons also reject NaN and infinities before geometry work.
+    if (
+        not isinstance(latitude, (int, float))
+        or isinstance(latitude, bool)
+        or not -90 <= latitude <= 90
+        or not isinstance(longitude, (int, float))
+        or isinstance(longitude, bool)
+        or not -180 <= longitude <= 180
+    ):
+        return None
+    return _PersonFix(
+        latitude, longitude, state.attributes.get("id"), state.attributes.get("source")
+    )
 
 
 class _ContainmentSummary(TypedDict):
@@ -937,7 +985,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         elif self._instance_type == INSTANCE_TYPE_ZONE:
             data = await self._update_zone_mode()
         elif self._instance_type == INSTANCE_TYPE_PERSON:
-            data = await self._update_person_mode()
+            try:
+                data = await self._update_person_mode()
+            except _PersonSourceChanged:
+                # This poll had a fix, but cannot vouch for observations based on it.
+                # Do not treat it as a sighting, expiry, or containment transition.
+                return self._unavailable_person_snapshot()
         else:
             raise UpdateFailed("Unknown instance type")
         if not data.feed_incomplete:
@@ -1401,50 +1454,35 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._last_successful_feed_check = datetime.now(UTC)
         return data
 
+    def _unavailable_person_snapshot(self) -> CoordinatorData:
+        """Retain last known positives without confirming a location or clear."""
+        return replace(
+            self.data if self.data is not None else CoordinatorData(),
+            instance_type=INSTANCE_TYPE_PERSON,
+            location_available=False,
+            feed_incomplete=True,
+            alert_unclassified=True,
+            notification_incident=None,
+        )
+
     async def _update_person_mode(self) -> CoordinatorData:
         """Fetch data for person mode (incidents near a person's location)."""
-        if not self._person_entity_id:
+        entity_id = self._person_entity_id
+        if not entity_id:
             raise UpdateFailed("No person entity configured")
+        entity_id = entity_id.lower()
 
-        # Get person's current location
-        person_state = self.hass.states.get(self._person_entity_id)
+        person_state = self.hass.states.get(entity_id)
         if person_state is None:
             raise PersonEntityNotFoundError("Configured person entity was not found")
 
-        latitude: object = person_state.attributes.get(ATTR_LATITUDE)
-        longitude: object = person_state.attributes.get(ATTR_LONGITUDE)
-
-        # A person state can retain coordinates even when its location is unknown.
-        # Bounded comparisons also reject NaN and infinities before geometry work.
-        if (
-            person_state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE)
-            or not isinstance(latitude, (int, float))
-            or isinstance(latitude, bool)
-            or not -90 <= latitude <= 90
-            or not isinstance(longitude, (int, float))
-            or isinstance(longitude, bool)
-            or not -180 <= longitude <= 180
-        ):
-            # Unknown location cannot prove that any previously known alert cleared.
-            # Keep last known snapshot; entity availability communicates stale data.
+        fix = _person_fix(person_state)
+        if fix is None:
             _LOGGER.debug("Configured person has no valid location data")
-            if self.data is not None:
-                return replace(
-                    self.data,
-                    instance_type=INSTANCE_TYPE_PERSON,
-                    location_available=False,
-                    feed_incomplete=True,
-                    # Never carry a stale winner for an unknown location.
-                    notification_incident=None,
-                    # This refresh fetched nothing: it confirms no feed (#124).
-                )
-            return CoordinatorData(
-                instance_type=INSTANCE_TYPE_PERSON,
-                location_available=False,
-                feed_incomplete=True,
-            )
+            return self._unavailable_person_snapshot()
 
         # Fetch every state whose box meets the largest configured radius (Issue #122)
+        latitude, longitude = fix.latitude, fix.longitude
         states = get_states_for_radius(latitude, longitude, max(self._radii.values()))
         if not states:
             # Coordinates are known but outside supported coverage, so absence
@@ -1462,16 +1500,48 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 current_longitude=longitude,
             )
 
-        _LOGGER.debug("Fetching emergency data for configured person")
-        filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(states)
+        source_changed = False
 
-        data = await self._async_process_location_emergencies(
-            filtered_emergencies,
-            latitude,
-            longitude,
-            INSTANCE_TYPE_PERSON,
-            features,
+        @callback
+        def is_person(event_data: EventStateChangedData) -> bool:
+            return event_data["entity_id"] == entity_id
+
+        @callback
+        def observe_source(event: Event[EventStateChangedData]) -> None:
+            nonlocal source_changed
+            if _person_fix(event.data["new_state"]) != fix:
+                source_changed = True
+
+        def check_source() -> None:
+            # The live read also catches changes not yet seen by the callback.
+            if _person_fix(self.hass.states.get(entity_id)) != fix or source_changed:
+                raise _PersonSourceChanged
+
+        # Listen inline as older Core's indexed helper defers state callbacks.
+        # Re-reading only after awaits would miss a fix that leaves and returns.
+        unsubscribe = self.hass.bus.async_listen(
+            EVENT_STATE_CHANGED, observe_source, event_filter=is_person
         )
+        try:
+            try:
+                _LOGGER.debug("Fetching emergency data for configured person")
+                filtered_emergencies, features, feed_complete = await self._fetch_states_filtered(
+                    states
+                )
+            except UpdateFailed:
+                check_source()
+                raise
+            check_source()
+            data = await self._async_process_location_emergencies(
+                filtered_emergencies,
+                latitude,
+                longitude,
+                INSTANCE_TYPE_PERSON,
+                features,
+            )
+            check_source()
+        finally:
+            unsubscribe()
         data = replace(data, feed_incomplete=data.feed_incomplete or not feed_complete)
         if not feed_complete:
             data = replace(

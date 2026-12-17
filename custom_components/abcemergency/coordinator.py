@@ -2278,6 +2278,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     alert_level=inc.alert_level,
                     alert_text=inc.alert_text,
                     official_warning_tier=inc.official_warning_tier,
+                    # First observation establishes a baseline; it does not
+                    # break continuity with any warning previously observed.
+                    tier_continuity_unknown=False,
                 )
                 for inc in data.containing_incidents
             }
@@ -2358,13 +2361,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             newly_official = (
                 previous_tier is None
                 and current_tier is not None
-                and previous_priority < ALERT_LEVEL_PRIORITY[AlertLevel.ADVICE]
+                and not prev_state.get("tier_continuity_unknown", False)
             )
             known_tier_change = (
                 previous_tier is not None
                 and current_tier is not None
                 and previous_tier != current_tier
                 and previous_priority != current_priority
+                and not prev_state.get("tier_continuity_unknown", False)
             )
             if newly_official or known_tier_change:
                 self._fire_severity_changed_event(
@@ -2395,7 +2399,23 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 was_containing=is_containing,
                 alert_level=incident.alert_level,
                 alert_text=incident.alert_text,
-                official_warning_tier=incident.official_warning_tier,
+                official_warning_tier=(
+                    incident.official_warning_tier
+                    if incident.official_warning_tier is not None
+                    else previous_state.get("official_warning_tier")
+                    if previous_state is not None
+                    else None
+                ),
+                tier_continuity_unknown=(
+                    incident.official_warning_tier is None
+                    and (
+                        previous_state is not None
+                        and (
+                            previous_state.get("tier_continuity_unknown", False)
+                            or previous_state.get("official_warning_tier") is not None
+                        )
+                    )
+                ),
             )
 
         if data.feed_incomplete:

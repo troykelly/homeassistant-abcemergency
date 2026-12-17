@@ -4516,6 +4516,55 @@ class TestContainmentEventEdgeCases:
         assert events[0].data["previous_official_warning_tier"] is None
         assert events[0].data["new_official_warning_tier"] == "Emergency Warning"
 
+    @pytest.mark.parametrize(
+        ("first_tier", "last_tier"),
+        [
+            ("Emergency Warning", "Emergency Warning"),
+            ("Advice", "Advice"),
+            ("Emergency Warning", "Advice"),
+        ],
+    )
+    async def test_unclassified_poll_breaks_tier_transition_continuity(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+        first_tier: str,
+        last_tier: str,
+    ) -> None:
+        """An unclassified poll prevents an assumed transition on recovery."""
+        api_level = {
+            "Emergency Warning": "extreme",
+            "Advice": "moderate",
+        }
+        first = self._create_api_response(
+            "tier-gap", polygon_containing_sydney, api_level[first_tier], first_tier
+        )
+        missing = self._create_api_response("tier-gap", polygon_containing_sydney, "extreme", "")
+        recovered = self._create_api_response(
+            "tier-gap", polygon_containing_sydney, api_level[last_tier], last_tier
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=[first, missing, missing, recovered]
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen(
+            "abc_emergency_containment_severity_changed", lambda event: events.append(event)
+        )
+        for _ in range(4):
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert events == []
+
     async def test_minor_to_untiered_extreme_does_not_emit_directional_event(
         self,
         hass: HomeAssistant,
@@ -7788,7 +7837,7 @@ class TestIssue247BoundedStateFetch:
         mock_client: MagicMock,
         mock_config_entry_zone: MockConfigEntry,
     ) -> None:
-        """Partial outside escalation must be reported after positive return."""
+        """First positive official warning after unknown state is retained."""
         from custom_components.abcemergency.const import ContainmentState
 
         incident = EmergencyIncident(
@@ -7842,7 +7891,8 @@ class TestIssue247BoundedStateFetch:
         )
         with patch.object(coordinator, "_fire_severity_changed_event") as changed:
             coordinator._fire_containment_events(returned)
-        changed.assert_not_called()
+        changed.assert_called_once()
+        assert changed.call_args.kwargs["previous_official_warning_tier"] is None
 
     async def test_partial_outside_upgrade_keeps_containment_tiers_consistent(
         self,
@@ -8031,6 +8081,8 @@ class TestIssue247BoundedStateFetch:
                 was_containing=True,
                 alert_level=AlertLevel.EMERGENCY,
                 alert_text="Emergency Warning",
+                official_warning_tier=None,
+                tier_continuity_unknown=True,
             )
         }
         coordinator._previously_containing_incidents = {incident.id: incident}

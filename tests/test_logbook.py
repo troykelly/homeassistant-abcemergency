@@ -977,15 +977,22 @@ async def test_queued_example_is_not_lossless(
 
 
 def _documented_recorder_filter(index: int = 0, keep_anchor: bool = True) -> dict[str, object]:
-    """Return a published Recorder filter, optionally with the anchor taken out."""
+    """Test each published filter with and without the Person anchor."""
     text = (Path(__file__).parents[1] / "docs" / "activity-timeline.md").read_text()
     blocks = [b for b in re.findall(r"```yaml\n(.*?)```", text, re.S) if b.startswith("recorder:")]
     if len(blocks) <= index:
         return {}
     config: dict[str, object] = yaml.safe_load(blocks[index])["recorder"]
-    if not keep_anchor:
-        config["include"]["entities"].remove("sensor.abc_emergency_alex_warning_activity")
-        if not config["include"]["entities"]:
+    anchor = "sensor.abc_emergency_alex_warning_activity"
+    entities = config["include"]["entities"]
+    if index == 1:
+        # An installation-specific entity alongside the zone examples.
+        entities.append("sensor.unrelated")
+    if keep_anchor and anchor not in entities:
+        entities.append(anchor)
+    elif not keep_anchor and anchor in entities:
+        entities.remove(anchor)
+        if not entities:
             del config["include"]
     return config
 

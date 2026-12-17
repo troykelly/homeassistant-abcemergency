@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Safety advisory
+
+- Do not use the Emergency Briefing example. It can give a false all-clear. Check official warnings and stop calling copied scripts. Updates do not change your copies ([#281](https://github.com/troykelly/homeassistant-abcemergency/issues/281)).
+
 ### Added
 
 - **`notification_incident` gains `notice_id`** - The number changes when a tiered feed record is selected for the first time, at a new level, or when its area starts to cover the location. It does not mean that the warning is newly issued, and it relies on the source ID. Your own automations can use it to see a second warning at the same level. It does not prove delivery, and the shipped blueprints do not use it yet (#286)

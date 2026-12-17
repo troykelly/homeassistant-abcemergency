@@ -209,7 +209,7 @@ automation:
 | [Dashboard Walkthrough](docs/dashboard-walkthrough.md) | No-custom-card warning-state dashboard view |
 | [Events](docs/automations.md#event-based-automations) | Event-based per-incident alerting |
 | [Notifications](docs/notifications.md) | Mobile alerts, critical notifications, TTS |
-| [Scripts](docs/scripts.md) | Emergency briefings, evacuation checklists |
+| [Scripts](docs/scripts.md) | **Do not use Emergency Briefing.** It can give a false all-clear. |
 | [Troubleshooting](docs/troubleshooting.md) | Common issues and solutions |
 | [FAQ](docs/faq.md) | Frequently asked questions |
 | [Glossary](docs/glossary.md) | Term definitions |

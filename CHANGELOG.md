@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **Recorder filters for person entries** - Both new-incident events now include the enabled warning activity sensor's `entity_id`. Recorder filters that omit this anchor stop storing these events. Live events still fire. Check consumers that expect no `entity_id`. Disabling the sensor leaves events unlinked and can allow recording again. This does not erase history. See [Location privacy](docs/activity-timeline.md#location-privacy) (#276).
 - **Diagnostics report leftover map markers** - The diagnostics download now counts this entry's `geo_location` registry rows in `marker_registry`, without names or IDs. It is read-only and removes nothing. See [Troubleshooting](docs/troubleshooting.md#marker-registry-counts) (#124)
 - **Events of person entries no longer give any position** - new-incident events set `latitude`, `longitude`, `distance_km`, `direction` and `bearing` to none; containment events set `latitude`, `longitude`, `monitored_latitude` and `monitored_longitude` to none, and several events fire in incident ID order. A person automation that filters on `distance_km` stops passing until you change it; read live values from the entry's sensors instead. Zone and state entries do not change. Events already in the Recorder keep the old values until they expire. See [Activity timeline](docs/activity-timeline.md#location-privacy) (#151)
 

@@ -449,6 +449,7 @@ async def test_person_events_do_not_depend_on_the_position(
         assert len({event.event_type for event in live}) == 6
         documented = _documented_position_fields()
         for event in live:
+            assert event.data["entity_id"] == "sensor.abc_emergency_alex_warning_activity"
             present = {key: event.data[key] for key in POSITION_FIELDS if key in event.data}
             kind = "New incident" if "_new_" in event.event_type else "Containment"
             assert set(present) == documented[kind], event.event_type
@@ -464,11 +465,56 @@ async def test_person_events_do_not_depend_on_the_position(
     assert {row.split(" ", 1)[0] for row in first} == {event.event_type for event in live}
 
 
+async def test_person_sighting_keeps_one_anchor_across_inline_rename(
+    hass: HomeAssistant, feed: Feed, recorder_mock: Recorder
+) -> None:
+    """An inline listener cannot split one sighting across two filter keys."""
+    hass.states.async_set(
+        "person.alex", "not_home", {"latitude": SYDNEY[0], "longitude": SYDNEY[1]}
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=3,
+        title="ABC Emergency (Alex)",
+        unique_id="abc_emergency_person_alex",
+        data={
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+            CONF_PERSON_ENTITY_ID: "person.alex",
+            CONF_PERSON_NAME: "Alex",
+        },
+    )
+    entry.add_to_hass(hass)
+    await _setup(hass, entry)
+    original = "sensor.abc_emergency_alex_warning_activity"
+    renamed = "sensor.renamed_activity"
+    pairs: list[tuple[str, str]] = []
+
+    @callback
+    def capture(event: Event) -> None:
+        pairs.append((event.event_type, event.data["entity_id"]))
+        if len(pairs) == 1:
+            er.async_get(hass).async_update_entity(original, new_entity_id=renamed)
+
+    names = ("abc_emergency_new_incident", "abc_emergency_new_bushfire")
+    for name in names:
+        hass.bus.async_listen(name, capture)
+    feed.incidents = [_nearby(_incident(key, ADVICE, "Road")) for key in ("A", "B")]
+    await _poll(hass, entry)
+    await async_wait_recording_done(hass)
+    assert pairs == [(name, anchor) for anchor in (original, renamed) for name in names]
+    stored = await recorder_mock.async_add_executor_job(_stored_events, hass)
+    assert sorted(
+        (name, json.loads(data)["entity_id"]) for name, data in stored if name in names
+    ) == sorted(pairs)
+
+
 async def test_zone_events_keep_their_position_fields(hass: HomeAssistant, feed: Feed) -> None:
     """A configured zone is not a person; its events do not change."""
     live = await _run_transitions(hass, feed, _zone_entry(hass))
 
     for event in live:
+        if "_new_" in event.event_type:
+            assert "entity_id" not in event.data
         for key in POSITION_FIELDS:
             if key in event.data:
                 assert event.data[key] is not None, (event.event_type, key)
@@ -1054,6 +1100,15 @@ async def test_documented_recorder_filter_keeps_activity_only_with_the_anchor(
     entry.add_to_hass(hass)
     zone = _zone_entry(hass)
     await _setup(hass, entry, zone)
+    sightings: list[Event] = []
+
+    @callback
+    def capture(event: Event) -> None:
+        if event.data["config_entry_id"] == entry.entry_id:
+            sightings.append(event)
+
+    for suffix in ("incident", "bushfire", "bush_fire"):
+        hass.bus.async_listen(f"abc_emergency_new_{suffix}", capture)
     hass.states.async_set("sensor.unrelated", "2")
     feed.incidents = [_nearby(_incident("A", ADVICE, "Lane Cove Road"))]
     if as_published_zone_allowlist:
@@ -1069,6 +1124,21 @@ async def test_documented_recorder_filter_keeps_activity_only_with_the_anchor(
     recorded = await recorder_mock.async_add_executor_job(_recorded_entity_ids, hass)
 
     assert len(found) == (1 if rows_survive else 0)
+    assert len(sightings) == 2 * len(feed.incidents)
+    assert all(event.data.get("entity_id") == anchor for event in sightings)
+    persisted = await recorder_mock.async_add_executor_job(_stored_events, hass)
+    person_events = [
+        (kind, payload)
+        for kind, data in persisted
+        if (payload := json.loads(data)).get("instance_type") == "person"
+    ]
+    if rows_survive:
+        assert all(payload["entity_id"] == anchor for _, payload in person_events)
+        assert sorted(kind for kind, _ in person_events if "_new_" in kind) == sorted(
+            event.event_type for event in sightings
+        )
+    else:
+        assert person_events == []
     # Nothing that locates the person is recorded, and other entities still are
     live = {e for e in hass.states.async_entity_ids() if "alex" in e and e != anchor}
     assert {e.split(".")[0] for e in live} >= {"person", "sensor", "binary_sensor", "geo_location"}
@@ -1082,11 +1152,24 @@ async def test_documented_recorder_filter_keeps_activity_only_with_the_anchor(
             HOME_ROWS,
         }
         assert len(await rows(HOME_ROWS)) == 2
+        # A disabled anchor cannot provide a link. The live events must still fire,
+        # and Recorder will keep the unlinked sightings even with this allowlist.
+        er.async_get(hass).async_update_entity(anchor, disabled_by=er.RegistryEntryDisabler.USER)
+        await hass.async_block_till_done()
+        feed.incidents = [_nearby(_incident("C", ADVICE, "Third Road"))]
+        other = _nearby(_incident("D", ADVICE, "Fourth Road"))
+        other["eventLabelPrepared"] = {"icon": "fire", "labelText": "Bush Fire"}
+        feed.incidents.append(other)
+        await _poll(hass, entry)
+        await async_wait_recording_done(hass)
+        assert len(sightings) == 8
+        assert all("entity_id" not in event.data for event in sightings[4:])
         persisted = await recorder_mock.async_add_executor_job(_stored_events, hass)
         observations = [
             (event_type, payload)
             for event_type, data in persisted
-            if (payload := json.loads(data)).get("instance_type") == "person"
+            if event_type.startswith("abc_emergency_new_")
+            and (payload := json.loads(data)).get("instance_type") == "person"
         ]
         assert len(observations) == 4
         assert {(event_type, payload["event_type"]) for event_type, payload in observations} == {

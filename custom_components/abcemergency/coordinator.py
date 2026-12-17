@@ -2618,6 +2618,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 "warning_url": incident.warning_url,
             }
 
+            # Recorder filters both halves of a Person sighting by the same
+            # anchor, even if a listener renames it during the first dispatch.
+            if self._instance_type == INSTANCE_TYPE_PERSON and (
+                anchor := activity_anchor_entity_id(self.hass, self._entry.entry_id)
+            ):
+                event_data["entity_id"] = anchor
+
             # Fire generic event
             self.hass.bus.async_fire(
                 "abc_emergency_new_incident",

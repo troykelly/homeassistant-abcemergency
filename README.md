@@ -222,6 +222,8 @@ automation:
 
 ### Tiered Notifications by Warning Level
 
+> **Supplemental alerts only.** The example below watches tier state changes, not individual warnings. The imported **ABC Emergency - Tiered Notifications** blueprint can also miss a same-tier replacement or newly covering warning and can repeat an alert after an outage. Keep other warnings enabled and see the [Tiered Notifications limits](docs/automations.md#tiered-notifications-by-warning-level).
+
 ```yaml
 automation:
   # Advice level - informational notification

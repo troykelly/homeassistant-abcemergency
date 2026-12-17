@@ -1,6 +1,6 @@
 # Scripts Guide
 
-Ready-to-use Home Assistant scripts for emergency response with ABC Emergency.
+Home Assistant script examples for ABC Emergency. **Do not use Emergency Briefing.**
 
 Scripts are reusable sequences of actions that can be triggered by automations, buttons, voice commands, or the UI.
 
@@ -8,7 +8,19 @@ Scripts are reusable sequences of actions that can be triggered by automations, 
 
 ## Emergency Briefing Script
 
-Get a spoken summary of current emergency conditions.
+> [!WARNING]
+> **Do not use Emergency Briefing.** Check official warnings and follow your
+> local emergency services' instructions. The script can say “No active
+> emergencies” even when a hazard covers a zone or person. The incident centre
+> can be outside the search radius. Incomplete data can also hide a hazard.
+
+If you copied this example, stop calling it from automations, voice routines
+and dashboard buttons. Check for renamed copies too. Keep other warning
+channels active. Updating the integration does not change your copies.
+Track the [briefing fix](https://github.com/troykelly/homeassistant-abcemergency/issues/281).
+
+<details>
+<summary>Old script for identifying existing copies only — do not install</summary>
 
 ```yaml
 script:
@@ -127,6 +139,8 @@ script:
                 {{ states('sensor.abc_emergency_nsw_incidents_total') }} incidents are
                 currently active across New South Wales.
 ```
+
+</details>
 
 ---
 
@@ -621,7 +635,8 @@ automation:
 
 ### Google Assistant / Alexa
 
-Create a routine that calls your script:
+**Do not use Emergency Briefing.** It can give a false all-clear.
+Remove this call from existing routines. [Read the warning](#emergency-briefing-script).
 
 ```yaml
 # In configuration.yaml, expose the script:
@@ -632,9 +647,9 @@ homeassistant:
       google_assistant_name: Emergency Briefing
 ```
 
-Then say: "Hey Google, activate Emergency Briefing"
-
 ### With Assist
+
+**Do not use Emergency Briefing.** Remove this call from existing intents.
 
 ```yaml
 intent_script:
@@ -649,7 +664,8 @@ intent_script:
 
 ## Script Dashboard Card
 
-Create a dashboard card with emergency scripts:
+**Do not use Emergency Briefing.** It can give a false all-clear.
+Remove the Briefing button from existing cards. [Read the warning](#emergency-briefing-script).
 
 ```yaml
 type: vertical-stack

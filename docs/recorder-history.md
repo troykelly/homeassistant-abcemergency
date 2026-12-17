@@ -38,6 +38,21 @@ recorder:
 ```
 This excludes history for all matching ABC Emergency markers, including state/zone markers, while leaving live marker entities available. Excluding a statistics-capable sensor may stop new statistics only if the installed Recorder version considers excluded entities ineligible; verify separately. Existing statistics require the explicit statistics-clear procedure above, and global Recorder retention purge is not a targeted substitute. If only person-associated markers are to be excluded, use the stable source-name slug in that installation's `geo_location.abc_emergency_<person-slug>_*` IDs; confirm the actual IDs in Developer Tools because renaming/configuration can affect them.
 
+## Automation traces
+
+Recorder filters do not control automation traces. A trace can include the trigger's live attributes, such as the distance to an incident, and the rendered alert. Home Assistant can save these traces when it stops and restore them after a restart. Treat trace downloads and backups as private.
+
+For example, a synthetic Person alert in Tiered Notifications on Core 2026.10.4 saved the nearest sensor's full distance value, direction and incident ID in the trace even though Recorder excluded the sensor. The trace survived removal of the ABC Emergency entry and a clean restart. These details can help someone infer a person's location.
+
+To stop keeping new traces for one automation, add this fragment to that automation's YAML at the same level as `id` or `use_blueprint`. If there is already a `trace` section, update it instead of adding a second one. Keep the existing triggers, conditions and actions. Do not put this under `recorder` or inside a blueprint's `input`.
+
+```yaml
+trace:
+  stored_traces: 0
+```
+
+Check the configuration before reloading automations. Reloading can interrupt running actions. Keep independent warning channels active and verify that the automation is enabled afterwards. You lose the trace used to troubleshoot missed alerts. Check other automations and scripts separately. This setting does not erase old copies, change Recorder filters or remove notifications from a phone.
+
 ## What you lose
 
 History, the logbook and history queries no longer show the excluded attributes for new rows. For example, you cannot look up a past polygon, a past incident list or past instruction text. Do not use history as a source for these values.

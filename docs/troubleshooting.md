@@ -375,10 +375,10 @@ This integration asks Home Assistant to redact the area names in that section. H
 If you choose to share diagnostics, use the standalone script from this repository. Download the ABC Emergency diagnostics file and keep it private. On your computer, with Python 3 installed, run this in a shell from the repository directory (replace the input path with your download):
 
 ```sh
-python3 scripts/diagnostics_summary.py < "path/to/diagnostics.json"
+python3 -I scripts/diagnostics_summary.py < "path/to/diagnostics.json"
 ```
 
-The script prints only the coverage status and reason codes, `loaded`, and the `last_refresh_succeeded` and `feed_incomplete` flags when known. It does not upload anything, write files, or modify the download or any Home Assistant repair. It accepts UTF-8 downloads up to 1 MiB with a recognized structure and coverage codes, but cannot verify where a file came from. If it reports an error, keep the original private.
+The script prints only the coverage status and reason codes, `loaded`, and the `last_refresh_succeeded` and `feed_incomplete` flags when known. It omits `selected_state`, incident counts, and marker registry details. It does not upload anything, write files, or modify the download or any Home Assistant repair. It accepts UTF-8 downloads up to 1 MiB with a recognized structure and coverage codes, but cannot verify where a file came from. If it reports an error, keep the original private.
 
 Review the printed JSON before sharing it. This is an optional local summary of the `data` section. It does not fix the upstream Home Assistant download or make the original file safe to share.
 
@@ -393,7 +393,7 @@ Review the printed JSON before sharing it. This is an optional local summary of 
 | `failed`, `setup_failed` | `connection_failed` | Check the internet connection of Home Assistant. Check your local emergency service until it recovers. |
 | `failed`, `setup_failed` | `api_error` | ABC Emergency returned an error. Check your local emergency service until it recovers. |
 | `failed`, `setup_failed` | `rate_limited` | ABC Emergency asked for fewer requests. Wait. Do not reload repeatedly. |
-| `failed`, `setup_failed` | `processing_error`, `update_failed` | Check your local emergency service. If it continues, report it with the `data` section of this file only. |
+| `failed`, `setup_failed` | `processing_error`, `update_failed` | Check your local emergency service. If it continues, you can include a [reviewed offline summary](#create-an-offline-summary-for-sharing) of the `data` section in your report. |
 | `failed`, `setup_failed` | `location_source_missing` | The configured person entity is missing. Restore it or reconfigure the entry. |
 | `location_unavailable` | `location_unavailable` | The person has no GPS position. Turn on location for that person. |
 | `outside_coverage` | `outside_supported_area` | The person is outside Australia. Use a local warning service. |
@@ -429,7 +429,7 @@ Only `total` appears when the entry is not loaded, the last refresh failed, the 
 
 `unmatched_restored` does not mean that an incident has ended. The incident can be outside your radius, or ABC can omit it from a response. Check official emergency sources.
 
-**When you report an issue, include this as part of the `data` section. Do not share the whole file.**
+Use these counts only for local troubleshooting. The [offline summary](#create-an-offline-summary-for-sharing) omits them; do not paste the marker registry or the raw `data` section into a report.
 
 ---
 

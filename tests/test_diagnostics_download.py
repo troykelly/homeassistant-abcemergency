@@ -268,6 +268,9 @@ _SUMMARY_PAYLOAD = {
         "last_refresh_succeeded": None,
         "feed_incomplete": None,
         "incident": "SECRET-MARKER",
+        "selected_state": "nsw",
+        "total_count": 12345,
+        "marker_registry": {"current": 67890},
     },
     "issues": [{"restore": "SECRET-MARKER"}],
 }
@@ -281,8 +284,8 @@ _SUMMARY_INPUT = json.dumps(_SUMMARY_PAYLOAD).encode()
         b"\xffSECRET-MARKER",
         b"[]",
         b"{}",
-        b"[" * 2000 + b"]" * 2000,
-        _SUMMARY_INPUT + b" " * (1024 * 1024),
+        pytest.param(b"[" * 2000 + b"]" * 2000, id="deeply-nested"),
+        pytest.param(_SUMMARY_INPUT + b" " * (1024 * 1024), id="over-size-limit"),
         _SUMMARY_INPUT.replace(b'"abcemergency"', b'"SECRET-MARKER"'),
         _SUMMARY_INPUT.replace(b'{"location": "SECRET-MARKER"}', b"[]"),
         _SUMMARY_INPUT.replace(b'{"domain": "abcemergency"}', b"[]"),
@@ -308,6 +311,8 @@ _SUMMARY_INPUT = json.dumps(_SUMMARY_PAYLOAD).encode()
 def test_summary_fails_closed(
     raw: bytes, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    result = _run_summary(raw)
+    assert (result.returncode, result.stdout, result.stderr) == (1, b"", SUMMARY_ERROR.encode())
     monkeypatch.setattr(sys, "stdin", TextIOWrapper(BytesIO(raw)))
     monkeypatch.setattr(sys, "argv", [str(SUMMARY_SCRIPT)])
     with pytest.raises(SystemExit) as exit_info:
@@ -322,7 +327,9 @@ def test_summary_preserves_only_allowlisted_booleans(
 ) -> None:
     payload = json.loads(_SUMMARY_INPUT)
     payload["data"]["feed_incomplete"] = incomplete
-    monkeypatch.setattr(sys, "stdin", TextIOWrapper(BytesIO(json.dumps(payload).encode())))
+    raw = json.dumps(payload).encode()
+    result = _run_summary(raw)
+    monkeypatch.setattr(sys, "stdin", TextIOWrapper(BytesIO(raw)))
     monkeypatch.setattr(sys, "argv", [str(SUMMARY_SCRIPT)])
     with pytest.raises(SystemExit) as exit_info:
         runpy.run_path(str(SUMMARY_SCRIPT), run_name="__main__")
@@ -337,3 +344,6 @@ def test_summary_preserves_only_allowlisted_booleans(
         expected["feed_incomplete"] = incomplete
     assert json.loads(stdout) == expected
     assert not stderr
+    assert result.returncode == 0
+    assert json.loads(result.stdout) == expected
+    assert not result.stderr

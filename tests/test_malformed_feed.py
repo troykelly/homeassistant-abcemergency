@@ -305,6 +305,49 @@ async def test_neighbor_feature_cannot_override_selected_warning(
     assert _sensor(hass, INSIDE) == "on"
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("scope", ["same-response", "neighbor-response"])
+@pytest.mark.parametrize("alert_type", ["warning", "other"])
+async def test_unreadable_duplicate_feature_cannot_replace_readable_authority(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_config_entry_data_zone: dict[str, object],
+    reverse: bool,
+    scope: str,
+    alert_type: str,
+) -> None:
+    good = _feature("valid", alertType=alert_type)
+    bad = {"id": "valid", "properties": []}
+    if scope == "same-response":
+        pair = [good, bad]
+        _respond(fetch, _feed(_card("valid"), features=pair[::-1] if reverse else pair))
+    else:
+        states = ["nsw", "qld"]
+        monkeypatch.setattr(
+            "custom_components.abcemergency.coordinator.get_states_for_radius",
+            lambda *_: states[::-1] if reverse else states,
+        )
+
+        async def response(state: str) -> object:
+            if state == "nsw":
+                return _feed(_card("valid"), features=[good])
+            return _feed(features=[bad])
+
+        fetch.side_effect = response
+
+    coordinator = await _load(hass, mock_config_entry_data_zone)
+    assert coordinator.data.feed_incomplete
+    assert [incident.id for incident in coordinator.data.containing_incidents] == ["valid"]
+    if alert_type == "warning":
+        assert _sensor(hass, NEARBY) == _sensor(hass, INSIDE) == "on"
+        assert _marker(hass, "valid")["official_warning_tier"] == "Emergency Warning"
+    else:
+        assert _sensor(hass, NEARBY) != "on"
+        assert _sensor(hass, INSIDE) != "on"
+        assert coordinator.data.containing_incidents[0].official_warning_tier is None
+
+
 @pytest.mark.parametrize(
     "feature",
     [

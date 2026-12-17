@@ -166,6 +166,8 @@ def _coverage(report: dict[str, object]) -> tuple[object, object, object, object
         ("missing", False),
         ("moved", True),
         ("replacement", True),
+        ("replacement-same-revision", True),
+        ("tracker-same-revision", True),
         ("gps-aba", True),
         ("identical", True),
     ],
@@ -215,6 +217,28 @@ async def test_http_diagnostics_after_live_person_change_without_poll(
         hass.states.async_set(
             PERSON, "not_home", {**attributes, "id": "private-replacement"}, timestamp=timestamp
         )
+    elif change in {"replacement-same-revision", "tracker-same-revision"}:
+        original = hass.states.get(PERSON)
+        assert original is not None
+        updates = (
+            {"id": "private-replacement"}
+            if change == "replacement-same-revision"
+            else {"source": "device_tracker.private_other"}
+        )
+        if change == "replacement-same-revision":
+            hass.states.async_remove(PERSON)
+        hass.states.async_set(
+            PERSON,
+            "not_home",
+            {**attributes, **updates},
+            context=original.context,
+            timestamp=timestamp,
+        )
+        changed = hass.states.get(PERSON)
+        assert changed is not None
+        assert changed.attributes != original.attributes
+        assert changed.last_updated == original.last_updated
+        assert changed.context.id == original.context.id
     elif change == "gps-aba":
         hass.states.async_set(
             PERSON, "not_home", {**attributes, "latitude": 51.5}, timestamp=timestamp

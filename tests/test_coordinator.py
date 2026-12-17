@@ -3164,7 +3164,8 @@ class TestContainmentDetection:
             person_entity_id="person.john",
         )
         coordinator._store.async_save = AsyncMock()
-        await coordinator._async_update_data()
+        # A full refresh includes the post-publication history checkpoint.
+        await coordinator.async_refresh()
         incident_id = api_response_with_containing_polygon["emergencies"][0]["id"]
         assert coordinator._store.async_save.await_count == 1
         coordinator._store.async_save.reset_mock()
@@ -3593,6 +3594,279 @@ class TestContainmentDetection:
         assert data.notification_incident is not None
         assert data.notification_incident.notice_id is None
         assert not events
+
+    @pytest.mark.parametrize("interruption", ["loss", "aba", "cancel", "reload", "write_failure"])
+    async def test_person_history_write_cannot_commit_invalidated_observations(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        api_response_with_containing_polygon: dict,
+        freezer: FrozenDateTimeFactory,
+        interruption: str,
+    ) -> None:
+        """Pause a real Store save after writing, before the poll can commit."""
+        person = "person.john"
+        fix = {"latitude": -33.8688, "longitude": 151.2093}
+        hass.states.async_set(person, "home", fix)
+        warning = deepcopy(api_response_with_containing_polygon)
+        new_id = "AUREMER-new-during-save"
+        warning["emergencies"][0]["id"] = new_id
+        warning["features"][0]["id"] = new_id
+        warning["features"][0]["properties"]["id"] = new_id
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+
+        def make_coordinator() -> ABCEmergencyCoordinator:
+            return ABCEmergencyCoordinator(
+                hass,
+                mock_client,
+                mock_config_entry_person,
+                instance_type=INSTANCE_TYPE_PERSON,
+                person_entity_id=person,
+            )
+
+        coordinator = make_coordinator()
+        with patch.object(
+            coordinator._store, "async_save", side_effect=coordinator_module.WriteError
+        ):
+            await coordinator.async_refresh()
+        previous = coordinator.data
+        assert previous.inside_emergency_warning
+        assert previous.last_successful_feed_check is not None
+        freezer.tick(delta=timedelta(minutes=5))
+        history = dict(coordinator._seen_incidents)
+        events: list[Event[object]] = []
+        for event_type in (
+            "abc_emergency_new_incident",
+            "abc_emergency_entered_polygon",
+            "abc_emergency_exited_polygon",
+        ):
+            hass.bus.async_listen(event_type, events.append)
+        started = asyncio.Event()
+        release = asyncio.Event()
+        save = coordinator._store.async_save
+        written: list[dict[str, dict[str, str] | list[str]]] = []
+
+        async def slow_save(data: dict[str, dict[str, str] | list[str]]) -> None:
+            written.append(data)
+            await save(data)
+            if not started.is_set():
+                started.set()
+                await release.wait()
+                if interruption == "write_failure":
+                    raise coordinator_module.WriteError("Synthetic checkpoint confirmation failure")
+
+        mock_client.async_get_emergencies_by_state.return_value = warning
+        with patch.object(coordinator._store, "async_save", side_effect=slow_save):
+            poll = hass.async_create_task(coordinator.async_refresh())
+            async with asyncio.timeout(5):
+                await started.wait()
+            if interruption == "cancel":
+                poll.cancel()
+            elif interruption == "reload":
+                coordinator.async_invalidate_geometry_cache()
+                retirement = hass.async_create_task(coordinator.async_retire_history())
+                await asyncio.sleep(0)
+                assert not retirement.done()
+            elif interruption in {"loss", "aba", "write_failure"}:
+                hass.states.async_set(person, "unknown", fix)
+                if interruption == "aba":
+                    hass.states.async_set(person, "home", fix)
+            release.set()
+            if interruption == "cancel":
+                with pytest.raises(asyncio.CancelledError):
+                    await poll
+            else:
+                await poll
+            if interruption == "reload":
+                await retirement
+        await hass.async_block_till_done()
+
+        assert written == [{"seen_incidents": history}]
+        assert not events
+        assert coordinator._seen_incidents == history
+        assert coordinator.data.incidents == previous.incidents
+        assert coordinator.data.last_successful_feed_check == previous.last_successful_feed_check
+        assert coordinator.data.inside_emergency_warning
+        if interruption in {"loss", "aba", "write_failure"}:
+            assert not coordinator.data.location_available
+            assert coordinator.data.feed_incomplete
+        # Read actual disk from a fresh store, and prove the same warning was not
+        # preemptively marked as seen by the rejected refresh.
+        restarted = make_coordinator()
+        await restarted.async_load_seen_incidents()
+        assert restarted._seen_incidents == history
+        hass.states.async_set(person, "home", fix)
+        await restarted.async_refresh()
+        await hass.async_block_till_done()
+        assert restarted.data.last_successful_feed_check is not None
+        assert restarted.data.last_successful_feed_check > previous.last_successful_feed_check
+        assert new_id in restarted._seen_incidents
+        new_events = [event for event in events if event.event_type == "abc_emergency_new_incident"]
+        assert len(new_events) == 1
+
+    async def test_person_refresh_can_fetch_while_previous_positive_saves(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        api_response_with_containing_polygon: dict,
+    ) -> None:
+        """The next observation does not become durable or fire on ABA during an older save."""
+        person = "person.john"
+        fix = {"latitude": -33.8688, "longitude": 151.2093}
+        hass.states.async_set(person, "home", fix)
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id=person,
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value={"emergencies": [], "features": []}
+        )
+        await coordinator.async_refresh()
+        events: list[Event[dict[str, object]]] = []
+        hass.bus.async_listen("abc_emergency_new_incident", events.append)
+        ready = asyncio.Event()
+        release = asyncio.Event()
+        next_checkpoint = asyncio.Event()
+        save = coordinator._store.async_save
+        queue_checkpoint = coordinator._queue_person_history_checkpoint
+        checkpoints = 0
+        first_id = api_response_with_containing_polygon["emergencies"][0]["id"]
+        second_id = "AUREMER-second-while-first-saves"
+        second_warning = deepcopy(api_response_with_containing_polygon)
+        second_warning["emergencies"][0]["id"] = second_id
+        second_warning["features"][0]["id"] = second_id
+        second_warning["features"][0]["properties"]["id"] = second_id
+
+        async def save_with_pause(data: dict[str, dict[str, str] | list[str]]) -> None:
+            if not ready.is_set():
+                assert set(data["seen_incidents"]) == {first_id}
+                ready.set()
+                await release.wait()
+            await save(data)
+
+        def queue_with_signal() -> asyncio.Task[None]:
+            nonlocal checkpoints
+            checkpoints += 1
+            task = queue_checkpoint()
+            if checkpoints == 2:
+                next_checkpoint.set()
+            return task
+
+        mock_client.async_get_emergencies_by_state.return_value = (
+            api_response_with_containing_polygon
+        )
+        with (
+            patch.object(coordinator._store, "async_save", side_effect=save_with_pause),
+            patch.object(
+                coordinator, "_queue_person_history_checkpoint", side_effect=queue_with_signal
+            ),
+        ):
+            first = hass.async_create_task(coordinator.async_refresh())
+            async with asyncio.timeout(5):
+                await ready.wait()
+                assert coordinator.data.inside_emergency_warning
+                mock_client.async_get_emergencies_by_state.return_value = second_warning
+                # Current Core holds its manual-refresh debouncer lock until
+                # the public call returns; scheduled refresh uses this path.
+                second = hass.async_create_task(coordinator._async_refresh(scheduled=True))
+                await next_checkpoint.wait()
+                hass.states.async_set(person, "unknown", fix)
+                hass.states.async_set(person, "home", fix)
+                release.set()
+                await asyncio.gather(first, second)
+
+        await hass.async_block_till_done()
+        assert not coordinator.data.location_available
+        assert coordinator.data.inside_emergency_warning
+        assert set(coordinator._seen_incidents) == {first_id}
+        assert [event.data["incident_id"] for event in events] == [first_id]
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert [event.data["incident_id"] for event in events] == [first_id, second_id]
+
+    async def test_person_retirement_does_not_resurrect_removed_history(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+    ) -> None:
+        """Repeated retirement cannot write after permanent removal, even after a failure."""
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id="person.john",
+        )
+        coordinator._seen_incidents["accepted"] = datetime.now(UTC).isoformat()
+        save = coordinator._store.async_save
+        with patch.object(
+            coordinator._store, "async_save", side_effect=coordinator_module.WriteError
+        ):
+            await coordinator.async_remove_storage()
+        with patch.object(coordinator._store, "async_save", wraps=save) as save_calls:
+            await coordinator.async_retire_history()
+        save_calls.assert_not_called()
+        assert await coordinator._store.async_load() is None
+
+    async def test_person_retirement_waits_for_cancelled_checkpoint_waiter(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_person: MockConfigEntry,
+        api_response_with_containing_polygon: dict,
+    ) -> None:
+        """Neither refresh nor retirement waiter cancellation releases a real write early."""
+        person = "person.john"
+        hass.states.async_set(person, "home", {"latitude": -33.8688, "longitude": 151.2093})
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_person,
+            instance_type=INSTANCE_TYPE_PERSON,
+            person_entity_id=person,
+        )
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            return_value=api_response_with_containing_polygon
+        )
+        started = asyncio.Event()
+        release = asyncio.Event()
+        save = coordinator._store.async_save
+
+        async def blocked_save(data: dict[str, dict[str, str] | list[str]]) -> None:
+            started.set()
+            await release.wait()
+            await save(data)
+
+        with patch.object(coordinator._store, "async_save", side_effect=blocked_save):
+            poll = hass.async_create_task(coordinator.async_refresh())
+            async with asyncio.timeout(5):
+                await started.wait()
+                assert coordinator.data.inside_emergency_warning
+                poll.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await poll
+                coordinator.async_invalidate_geometry_cache()
+                retire = hass.async_create_task(coordinator.async_retire_history())
+                await asyncio.sleep(0)
+                retire.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await retire
+                remove = hass.async_create_task(coordinator.async_remove_storage())
+                await asyncio.sleep(0)
+                assert not remove.done()
+                release.set()
+                await remove
+        await hass.async_block_till_done()
+        assert await coordinator._store.async_load() is None
+        assert coordinator._seen_incidents == coordinator._persisted_seen_incidents
 
     @pytest.mark.parametrize("fetch_outcome", ["success", "cancel", "error"])
     async def test_person_source_listener_cleanup_ignores_unrelated_updates(

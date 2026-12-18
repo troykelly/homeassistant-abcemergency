@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
+from typing import cast
 from unittest.mock import patch
 
 import pytest
@@ -21,7 +22,7 @@ from custom_components.abcemergency._attempt_binding import FixedBinding
 from custom_components.abcemergency._attempts_http import async_register_attempt_views
 from custom_components.abcemergency.const import DOMAIN
 
-from .test_attempts import NORTH
+from .test_attempts import NORTH, DeadlineSubclass, GenerationSubclass, SnapshotSubclass
 from .test_attempts_http import SEEN, HAClient, _private, _rows
 from .test_notification_incident import _RADII, _response
 
@@ -66,6 +67,48 @@ async def session(hass: HomeAssistant, hass_read_only_user: User) -> RefreshToke
 
 def snapshot() -> attempts.Snapshot:
     return attempts.Snapshot("synthetic-generation", monotonic() + 300, (NORTH,))
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize(
+    "observation",
+    [
+        object(),
+        SnapshotSubclass("synthetic-generation", monotonic() + 300, (NORTH,)),
+        replace(snapshot(), generation=cast(str, 42)),
+        replace(snapshot(), generation=GenerationSubclass("synthetic-generation")),
+        replace(snapshot(), generation="\ud800"),
+        replace(snapshot(), valid_until=10**400),
+        replace(snapshot(), valid_until=DeadlineSubclass(monotonic() + 300)),
+    ],
+)
+async def test_grant_holds_invalid_source_snapshot(
+    hass: HomeAssistant,
+    zone: MockConfigEntry,
+    session: RefreshToken,
+    observation: object,
+) -> None:
+    user = session.user
+    grant = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    current = snapshot()
+
+    def read_snapshot() -> attempts.Snapshot:
+        return current
+
+    journal = await grant.async_open(read_snapshot, initialize=True)
+    assert journal is not None and await journal.async_refresh()
+    assert await journal.async_attempt(NORTH, user.id, CHANNEL, lambda: attempts.Outcome.HANDED_OFF)
+    assert await journal.async_list(user.id)
+    current = cast(attempts.Snapshot, observation)
+    assert not await journal.async_list(user.id)
+    assert not await journal.async_refresh()
+    current = snapshot()
+    assert await journal.async_refresh()
+    assert (
+        await journal.async_attempt(NORTH, user.id, CHANNEL, lambda: attempts.Outcome.FAILED)
+        is None
+    )
 
 
 @pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")

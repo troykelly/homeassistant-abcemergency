@@ -36,7 +36,7 @@ from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN
 
-_VERSION = 1
+_VERSION = 2
 _MAX_INCIDENTS = 128
 _MAX_ATTEMPTS_PER_REVISION = 16
 _MAX_BYTES = 1024 * 1024
@@ -118,6 +118,7 @@ class _Revision:
     number: int
     attempts: dict[str, _Record]
     seen: frozenset[str]
+    source: str | None  # Absent only while reading a v1 journal.
 
 
 @dataclass(frozen=True, repr=False)
@@ -173,11 +174,19 @@ def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 def _decode(value: object) -> _State:
     root = _row(value, "version", "key", "revisions")
-    if _number(root["version"]) != _VERSION:
+    version = _number(root["version"])
+    if version not in (1, _VERSION):
         raise ValueError
     revisions: dict[str, _Revision] = {}
+    sources: set[str] = set()
+    extra = () if version == 1 else ("source",)
     for incident, item in _index(root["revisions"], _MAX_INCIDENTS).items():
-        revision = _row(item, "material", "source_time", "number", "attempts", "seen")
+        revision = _row(item, "material", "source_time", "number", "attempts", "seen", *extra)
+        source = None if version == 1 else _hex(revision["source"])
+        if source is not None:
+            if source in sources:
+                raise ValueError
+            sources.add(source)
         records: dict[str, _Record] = {}
         for scope, record in _index(revision["attempts"], _MAX_ATTEMPTS_PER_REVISION).items():
             fields = _row(record, "generation", "outcome")
@@ -196,7 +205,7 @@ def _decode(value: object) -> _State:
         if number > source_time:
             raise ValueError
         revisions[incident] = _Revision(
-            _hex(revision["material"]), source_time, number, records, seen_keys
+            _hex(revision["material"]), source_time, number, records, seen_keys, source
         )
     return _State(_hex(root["key"]), revisions)
 
@@ -239,6 +248,7 @@ class _Disk:
                 "key": data.key,
                 "revisions": {
                     incident: {
+                        "source": rev.source,
                         "material": rev.material,
                         "source_time": rev.source_time,
                         "number": rev.number,
@@ -302,7 +312,10 @@ async def async_remove_entry_journal(hass: HomeAssistant, entry: ConfigEntry) ->
 
 def _observe(state: _State, warning: Warning) -> tuple[str, str]:
     if (
-        not all(_label(part) for part in (warning.issuer, warning.feed, warning.source_id))
+        not all(
+            isinstance(part, str) and _label(part) and part.isprintable() and part == part.strip()
+            for part in (warning.issuer, warning.feed, warning.source_id)
+        )
         or warning.tier not in {"advice", "watch_and_act", "emergency_warning"}
         or warning.relation not in {"inside", "nearby"}
         or any(
@@ -518,29 +531,47 @@ class Attempts:
                 return False
             revisions = state.revisions.copy()
             visible: dict[str, str] = {}
+            # A bare ID is only a collision alarm, never evidence of equivalence.
+            # Do not allow a changed issuer or feed to bypass a durable fence.
+            sources = {rev.source: key for key, rev in revisions.items() if rev.source is not None}
             try:
                 for warning in current.warnings:
                     incident, material = _observe(state, warning)
-                    if incident in visible:
+                    source = state.digest("source", warning.source_id)
+                    if incident in visible or sources.setdefault(source, incident) != incident:
                         raise ValueError
                     visible[incident] = material
                     previous = revisions.get(incident)
                     if previous is None:
                         revisions[incident] = _Revision(
-                            material, warning.source_time, 1, {}, frozenset()
+                            material, warning.source_time, 1, {}, frozenset(), source
                         )
-                    elif warning.source_time < previous.source_time or (
+                        continue
+                    if previous.source not in (None, source):
+                        raise ValueError
+                    if warning.source_time < previous.source_time or (
                         material != previous.material
                         and warning.source_time == previous.source_time
                     ):
                         raise ValueError
-                    elif material != previous.material:
+                    if material != previous.material:
                         revisions[incident] = _Revision(
-                            material, warning.source_time, previous.number + 1, {}, frozenset()
+                            material,
+                            warning.source_time,
+                            previous.number + 1,
+                            {},
+                            frozenset(),
+                            source,
                         )
-                    elif warning.source_time > previous.source_time:
-                        revisions[incident] = replace(previous, source_time=warning.source_time)
-                if len(revisions) > _MAX_INCIDENTS:
+                    elif warning.source_time > previous.source_time or previous.source is None:
+                        revisions[incident] = replace(
+                            previous, source_time=warning.source_time, source=source
+                        )
+                # v1 retained only the fully scoped digest. Until every previous
+                # identity can be matched, a new one could be a renamed source.
+                if len(revisions) > _MAX_INCIDENTS or any(
+                    rev.source is None for rev in revisions.values()
+                ):
                     raise ValueError
             except ValueError:
                 self._hold()

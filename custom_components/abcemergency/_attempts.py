@@ -463,6 +463,11 @@ class Attempts:
             and self._hass.config_entries.async_get_entry(self._entry.entry_id) is self._entry
         )
 
+    @property
+    def available(self) -> bool:
+        """Whether the journal is open, not whether a warning is eligible."""
+        return self._state is not None and self._is_available()
+
     async def async_close(self) -> None:
         """Invalidate handles and relinquish ownership after any pending I/O."""
         async with self._lock:

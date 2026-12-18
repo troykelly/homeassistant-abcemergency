@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic
 from unittest.mock import patch
@@ -12,13 +13,16 @@ import pytest
 from homeassistant.auth.models import RefreshToken, User
 from homeassistant.const import MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION
 from homeassistant.core import HomeAssistant
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency import _attempts as attempts
 from custom_components.abcemergency._attempt_binding import FixedBinding
+from custom_components.abcemergency._attempts_http import async_register_attempt_views
 from custom_components.abcemergency.const import DOMAIN
 
 from .test_attempts import NORTH
+from .test_attempts_http import SEEN, HAClient, _private, _rows
 from .test_notification_incident import _RADII, _response
 
 CHANNEL = "ab" * 16
@@ -62,6 +66,83 @@ async def session(hass: HomeAssistant, hass_read_only_user: User) -> RefreshToke
 
 def snapshot() -> attempts.Snapshot:
     return attempts.Snapshot("synthetic-generation", monotonic() + 300, (NORTH,))
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize("end", ["logout", "revoke", "reload", "close", "queued"])
+async def test_fixed_session_views(
+    hass: HomeAssistant,
+    zone: MockConfigEntry,
+    session: RefreshToken,
+    hass_client: Callable[[str], Awaitable[HAClient]],
+    end: str,
+) -> None:
+    assert await async_setup_component(hass, "http", {"http": {}})
+    user = session.user
+    alternate = await hass.auth.async_create_refresh_token(
+        user, client_id="https://example.invalid/"
+    )
+    grant = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    resolved = asyncio.Event()
+
+    def resolve(principal: str, session_id: str) -> attempts.Attempts | None:
+        result = grant.resolve(principal, session_id)
+        if result is not None:
+            resolved.set()
+        return result
+
+    async_register_attempt_views(hass, resolve)
+    owner = await hass_client(hass.auth.async_create_access_token(session))
+    other = await hass_client(hass.auth.async_create_access_token(alternate))
+    assert await _rows(owner) == []
+    current = snapshot()
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None and await journal.async_refresh()
+    try:
+        assert await journal.async_attempt(
+            NORTH, user.id, CHANNEL, lambda: attempts.Outcome.UNKNOWN
+        )
+        (row,) = await _rows(owner)
+        body = {"handle": row["handle"]}
+        assert await _rows(other) == []
+        _private(await other.post(SEEN, json=body), 404)
+        assert await _rows(owner) == [row]
+        _private(await owner.post(SEEN, json=body), 200)
+        _private(await owner.post(SEEN, json=body), 404)
+        assert not await _rows(owner)
+        updated = replace(NORTH, source_time=11, instructions="Synthetic revision")
+        current = attempts.Snapshot("synthetic-generation", monotonic() + 300, (updated,))
+        assert await journal.async_refresh()
+        assert await journal.async_attempt(
+            updated, user.id, CHANNEL, lambda: attempts.Outcome.UNKNOWN
+        )
+        (next_row,) = await _rows(owner)
+        assert next_row["revision"] == 2
+        if end == "logout":
+            hass.auth.async_remove_refresh_token(session)
+        elif end == "revoke":
+            grant.revoke()
+        elif end == "close":
+            await journal.async_close()
+        elif end == "queued":
+            resolved.clear()
+            async with journal._lock:
+                pending = asyncio.ensure_future(
+                    owner.post(SEEN, json={"handle": next_row["handle"]})
+                )
+                await asyncio.wait_for(resolved.wait(), timeout=5)
+                grant.revoke()
+            _private(await pending, 404)
+        else:
+            assert await hass.config_entries.async_reload(zone.entry_id)
+        assert not grant.resolve(user.id, session.id)
+        assert not await _rows(other)
+        assert (await owner.post(SEEN, json={"handle": next_row["handle"]})).status == (
+            401 if end == "logout" else 404
+        )
+    finally:
+        await journal.async_close()
 
 
 async def test_no_implicit_grant(

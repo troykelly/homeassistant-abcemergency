@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, CONF_RADIUS, UnitOfLength
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -1143,6 +1144,42 @@ def _synthetic_incident(index: int, headline: str | None = None) -> EmergencyInc
         bearing=90.0,
         direction="E",
     )
+
+
+@pytest.mark.parametrize("person_mode", [False, True])
+def test_omitted_markers_release_old_incidents_and_recover(
+    hass: HomeAssistant, person_mode: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the marker and its name, not each missing incident and its polygons."""
+    import weakref
+
+    coordinator = MagicMock(last_update_success=True)
+    add = MagicMock()
+    manager = ABCEmergencyGeoLocationManager(hass, coordinator, add, person_mode=person_mode)
+    monkeypatch.setattr(ABCEmergencyGeolocationEvent, "async_write_ha_state", lambda self: None)
+    coordinator.data = CoordinatorData(
+        incidents=[_synthetic_incident(i) for i in range(3000)], total_count=3000, nearby_count=3000
+    )
+    old = [weakref.ref(item) for item in coordinator.data.incidents]
+    manager.async_update()
+    fresh = _synthetic_incident(0, "Updated")
+    marker = manager._entities[fresh.id]
+    uid = marker.unique_id
+    coordinator.data = CoordinatorData(incidents=[], total_count=0, nearby_count=0)
+    manager.async_update()
+    for entity in manager._entities.values():
+        entity._handle_coordinator_update()
+    assert sum(ref() is not None for ref in old) == 0
+    assert len(manager._entities) == 3000
+    assert not marker.available and marker.name == "Synthetic incident 0"
+    assert marker._build_geojson() is None
+    marker._handle_coordinator_update()
+    coordinator.data = CoordinatorData(incidents=[fresh], total_count=1, nearby_count=1)
+    manager.async_update()
+    marker._handle_coordinator_update()
+    add.assert_called_once()
+    assert manager._entities[fresh.id] is marker and marker.unique_id == uid
+    assert marker.available and marker.name == "Updated" and marker.distance == fresh.distance_km
 
 
 class TestManagerIndexesIncidentsOncePerRefresh:

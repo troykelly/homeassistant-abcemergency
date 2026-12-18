@@ -597,6 +597,7 @@ class ABCEmergencyPersonSensor(ABCEmergencySensor):
             "nearest_distance_km",
             "distance_km",
             "nearest_direction",
+            "entity_ids",
             # Do not pair the native nearest distance with identifying feed text,
             # local links or a direct point-in-polygon result in the same row.
             "headline",

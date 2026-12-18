@@ -72,6 +72,7 @@ def test_person_recorder_documentation_matches_exclusions_and_remaining_risk() -
 
     assert "Person-only direction and nearest-distance attributes" in recorder
     assert "Person nearest incident history" in recorder
+    assert "Person marker links" in recorder
     assert "`headline`, `contains_point`" in recorder
     assert "native marker states and nearest-distance sensor states remain recorded" in recorder
     assert "preserves the `warning_activity` anchor" in recorder
@@ -326,14 +327,22 @@ async def test_recorder_clear_statistics_removes_matching_metadata_and_rows(
         assert selected_meta_id != preserve_meta_id
 
 
+@pytest.mark.parametrize("legacy_links", [True, False], ids=["previous-links", "private-links"])
 async def test_person_mode_recorder_exposes_location_derived_states(
     async_test_recorder: RecorderContext,
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
     monkeypatch: pytest.MonkeyPatch,
     mock_config_entry_data_person: dict[str, object],
+    legacy_links: bool,
 ) -> None:
     """Record synthetic two-position samples and characterize retained exposure."""
+    links = {"nearest_headline", "headline", "containing_entity_ids", "entity_ids"}
+    if legacy_links:
+        for cls in (ABCEmergencyPersonSensor, ABCEmergencyPersonBinarySensor):
+            field = "_Entity__combined_unrecorded_attributes"
+            restored = {"entity_ids"} if cls is ABCEmergencyPersonSensor else links - {"entity_ids"}
+            monkeypatch.setattr(cls, field, getattr(cls, field) - restored)
     freezer.move_to("2026-01-10 00:00:00+00:00")
     start = datetime.now(UTC)
     sample_times = (start, start + timedelta(minutes=5))
@@ -420,7 +429,15 @@ async def test_person_mode_recorder_exposes_location_derived_states(
             assert hass.states.get(marker_id) is not None
             assert hass.states.get(inside_state_id) is not None
             assert "nearest_distance_km" in hass.states.get(binary_state_id).attributes
-            assert "containing_entity_ids" in hass.states.get(inside_state_id).attributes
+            assert hass.states.get(binary_state_id).attributes["nearest_headline"]
+            assert marker_id in hass.states.get(inside_state_id).attributes["containing_entity_ids"]
+            assert any(
+                marker_id in state.attributes.get("entity_ids", [])
+                for state in hass.states.async_all("sensor")
+            )
+            after = await get_instance(hass).async_add_executor_job(
+                _stored_states, hass, person_entities
+            )
             assert "direction" in hass.states.get(person_state_id).attributes
             assert "direction" in hass.states.get(marker_id).attributes
             assert await hass.config_entries.async_unload(entry.entry_id)
@@ -464,11 +481,29 @@ async def test_person_mode_recorder_exposes_location_derived_states(
     warning_state_rows = recorded["sensor.abc_emergency_john_warning_state"]
     assert any("inside_count" in attrs for _, attrs in warning_state_rows)
     assert any("nearby_count" in attrs for _, attrs in warning_state_rows)
-    assert "nearest_headline" in recorded[binary_state_id][0][1]
     assert any(
-        "containing_entity_ids" in attrs
-        for _, attrs in recorded["binary_sensor.abc_emergency_john_inside_emergency_warning_zone"]
+        value == "on" and attrs.get("count") == 1 for value, attrs in recorded[inside_state_id]
     )
+    for snapshot in (recorded, after):
+        if legacy_links:
+            assert snapshot[binary_state_id][0][1]["nearest_headline"]
+            assert any(
+                marker_id in attrs.get("containing_entity_ids", [])
+                for _, attrs in snapshot[inside_state_id]
+            )
+            assert any(
+                marker_id in attrs.get("entity_ids", [])
+                for key, states in snapshot.items()
+                if key.startswith("sensor.")
+                for _, attrs in states
+            )
+        else:
+            assert all(
+                links.isdisjoint(attrs)
+                for key, states in snapshot.items()
+                if key.startswith(("binary_sensor.", "sensor."))
+                for _, attrs in states
+            )
     for entity_id, live_marker_attrs in (
         (marker_id, live_marker_attributes),
         (large_marker_id, live_large_marker_attributes),
@@ -829,6 +864,12 @@ async def test_recorder_rows_across_polls_and_restart(
             if state.state not in {"unknown", "unavailable"}
         )
         assert any("nearest_headline" in state.attributes for state in emergency)
+        assert any(
+            state.attributes.get("entity_ids")
+            for key, rows in recorded.items()
+            if key.startswith("sensor.")
+            for state in rows
+        )
         assert any("containing_entity_ids" in state.attributes for state in inside)
         assert "direction" in live_zone_marker_attributes
         # Without geometry the large marker stays under the size limit.

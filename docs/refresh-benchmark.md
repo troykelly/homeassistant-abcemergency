@@ -46,6 +46,14 @@ All eight pairs took longer to set up, saved 4,000 preparations across the two r
 
 A [separate executor profile](https://github.com/troykelly/homeassistant-abcemergency/issues/294#issuecomment-7817481223) on `59ac21a` measured 252 initial batches per run. Across three setups (2,370–2,875 ms), summed submit-to-start time was 77–351 ms, worker wall time 622–813 ms and return to the loop 143–252 ms. These include scheduling and instrumentation overhead. They do not isolate a single cause. Recheck on a quiet host before tuning batch size.
 
+### Repeat the historical comparison on a quiet runner
+
+Run `gh workflow run cold-setup.yml --ref main` from the repository. This manual job uses a fresh Ubuntu VM, Python 3.13 and the same hashed test lock for both historical checkouts. It runs four pairs in AB, BA, AB, BA order. It does not measure today's integration. A green job checks the revisions, clean trees, output digest, parity flags and repeat preparation counts. It does **not** assert that either version is faster.
+
+Before each process, three consecutive two-second samples must each show at least 88% idle time across the VM. The job stops after one minute without admission. It also checks the non-idle fraction minus child CPU time divided by total virtual CPU capacity over each process. It rejects values outside −2% to 12% (small negative values can result from accounting differences). This includes the separate memory pass. It cannot isolate setup alone or detect all physical host contention.
+
+Download `cold-setup` with `gh run download RUN_ID -n cold-setup` within 14 days. Use only a successful run with all eight reports. Compare `report.cases.1000.timing.setup_ms` and `unchanged_event_loop_delay_ms` for each pair. Report medians of the per-process values, not pooled percentiles. The JSON also includes the CPU samples and the synthetic benchmark outputs.
+
 ## Counts
 
 Each phase reports the sum over its polls, except the peak.

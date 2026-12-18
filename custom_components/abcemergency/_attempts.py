@@ -295,6 +295,28 @@ def _label(value: str) -> bool:
     return bool(value) and len(value) <= 256
 
 
+def _snapshot_generation(snapshot: Snapshot | None) -> bytes | None:
+    """Validate the snapshot type and generation before hashing or equality."""
+    if type(snapshot) is not Snapshot:
+        return None
+    generation = snapshot.generation
+    if type(generation) is not str or not _label(generation):
+        return None
+    try:
+        return generation.encode()
+    except UnicodeEncodeError:
+        return None
+
+
+def _finite_deadline(value: float) -> bool:
+    if type(value) is not float and type(value) is not int:
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _journal_key(entry_id: str) -> str:
     return "abcemergency.attempts." + hashlib.sha256(entry_id.encode()).hexdigest()
 
@@ -554,8 +576,8 @@ class Attempts:
         current = self._current_snapshot()
         if (
             current is None
-            or not _label(current.generation)
-            or not math.isfinite(current.valid_until)
+            or _snapshot_generation(current) is None
+            or not _finite_deadline(current.valid_until)
             or not current.valid_until > self._clock()
             or type(current.warnings) is not tuple
             or len(current.warnings) > _MAX_INCIDENTS
@@ -565,7 +587,7 @@ class Attempts:
         return current
 
     def _matches(self) -> bool:
-        if self._active is None or self._snapshot() != self._active:
+        if self._active is None or (current := self._snapshot()) is None or current != self._active:
             self._hold()
             return False
         return True

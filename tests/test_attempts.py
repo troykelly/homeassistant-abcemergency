@@ -10,6 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from stat import S_IMODE
 from time import monotonic
+from typing import cast
 
 import pytest
 from homeassistant.config_entries import ConfigEntryDisabler
@@ -701,6 +702,113 @@ async def test_policy_changed_during_reservation_prevents_handoff(
     ctx.alice_bound = True
     ctx.set(NORTH)
     assert await store.async_refresh()
+    assert await store.async_attempt(NORTH, ALICE, CHANNEL, send()) is None
+
+
+class SnapshotSubclass(attempts.Snapshot):
+    def __eq__(self, other: object) -> bool:
+        return True
+
+
+class GenerationSubclass(str):
+    def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+        pytest.fail("must not encode a generation subclass")
+
+
+class DeadlineSubclass(float):
+    def __eq__(self, other: object) -> bool:
+        return True
+
+
+class IntegerDeadlineSubclass(int): ...
+
+
+@pytest.mark.parametrize(
+    "generation",
+    [42, b"generation", GenerationSubclass("g1"), "\ud800", "", "x" * 257],
+    ids=["int", "bytes", "subclass", "surrogate", "empty", "overlong"],
+)
+async def test_journal_rejects_unsafe_generation(
+    backend: tuple[Context, attempts.Attempts], generation: object
+) -> None:
+    ctx, store = backend
+    ctx.snapshot = attempts.Snapshot(cast(str, generation), 610, (NORTH,))
+    assert not await store.async_refresh()
+    assert not await store.async_list(ALICE)
+
+
+@pytest.mark.parametrize(
+    "deadline",
+    [
+        True,
+        "610",
+        10**400,
+        float("nan"),
+        float("inf"),
+        10,
+        DeadlineSubclass(610),
+        IntegerDeadlineSubclass(610),
+    ],
+    ids=["bool", "str", "overflow", "nan", "infinite", "expired", "float-subclass", "int-subclass"],
+)
+async def test_journal_rejects_invalid_deadline(
+    backend: tuple[Context, attempts.Attempts], deadline: object
+) -> None:
+    ctx, store = backend
+    ctx.now = 0
+    if type(deadline) is int and deadline == 10:
+        ctx.now = 10  # Exact expiry is also ineligible.
+    ctx.snapshot = attempts.Snapshot("g1", cast(float, deadline), (NORTH,))
+    assert not await store.async_refresh()
+
+
+async def test_journal_accepts_exact_integer_deadline(
+    backend: tuple[Context, attempts.Attempts],
+) -> None:
+    ctx, store = backend
+    ctx.snapshot = attempts.Snapshot("g\N{SNOWMAN}", 610, (NORTH,))
+    assert await store.async_refresh()
+    assert await store.async_attempt(NORTH, ALICE, CHANNEL, send())
+
+
+@pytest.mark.parametrize("invalid", ["snapshot", "generation", "deadline"])
+async def test_invalid_snapshot_at_reservation_cannot_compare_equal(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: tuple[Context, attempts.Attempts],
+    invalid: str,
+) -> None:
+    ctx, store = backend
+    ctx.set(NORTH)
+    assert await store.async_refresh()
+    original = hass.async_add_executor_job
+
+    async def invalidate(func: Callable[..., None], *args: object) -> None:
+        await original(func, *args)
+        assert ctx.snapshot is not None
+        generation, deadline, warnings = (
+            ctx.snapshot.generation,
+            ctx.snapshot.valid_until,
+            ctx.snapshot.warnings,
+        )
+        cls = SnapshotSubclass if invalid == "snapshot" else attempts.Snapshot
+        ctx.snapshot = cls(
+            GenerationSubclass(generation) if invalid == "generation" else generation,
+            DeadlineSubclass(deadline) if invalid == "deadline" else deadline,
+            warnings,
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hass, "async_add_executor_job", invalidate)
+        assert (
+            await store.async_attempt(NORTH, ALICE, CHANNEL, lambda: pytest.fail("unsafe handoff"))
+            is None
+        )
+    assert not await store.async_list(ALICE)
+    ctx.set(NORTH)
+    assert await store.async_refresh()
+    (row,) = await store.async_list(ALICE)
+    assert row.outcome is attempts.Outcome.UNKNOWN
     assert await store.async_attempt(NORTH, ALICE, CHANNEL, send()) is None
 
 

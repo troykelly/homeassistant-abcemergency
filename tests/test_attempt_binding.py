@@ -1,0 +1,226 @@
+"""Synthetic fixed-entry consent with real Home Assistant users and journal (#304)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from pathlib import Path
+from time import monotonic
+from unittest.mock import patch
+
+import pytest
+from homeassistant.auth.models import RefreshToken, User
+from homeassistant.const import MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION
+from homeassistant.core import HomeAssistant
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.abcemergency import _attempts as attempts
+from custom_components.abcemergency._attempt_binding import FixedBinding
+from custom_components.abcemergency.const import DOMAIN
+
+from .test_attempts import NORTH
+from .test_notification_incident import _RADII, _response
+
+CHANNEL = "ab" * 16
+LEGACY = not PATCH_VERSION.isdecimal() or (MAJOR_VERSION, MINOR_VERSION, int(PATCH_VERSION)) < (
+    2026,
+    2,
+    3,
+)
+
+
+@pytest.fixture
+async def zone(
+    hass: HomeAssistant, enable_custom_integrations: None, tmp_path: Path
+) -> AsyncIterator[MockConfigEntry]:
+    hass.config.config_dir = str(tmp_path)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=3,
+        data={
+            "instance_type": "zone",
+            "latitude": -37.1,
+            "longitude": 144.1,
+            "zone_name": "Synthetic",
+            **_RADII,
+        },
+    )
+    entry.add_to_hass(hass)
+    with patch("custom_components.abcemergency.ABCEmergencyClient", autospec=True) as client:
+        client.return_value.async_get_emergencies_by_state.return_value = _response()
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        yield entry
+
+
+@pytest.fixture
+async def session(hass: HomeAssistant, hass_read_only_user: User) -> RefreshToken:
+    return await hass.auth.async_create_refresh_token(
+        hass_read_only_user, client_id="https://example.invalid/"
+    )
+
+
+def snapshot() -> attempts.Snapshot:
+    return attempts.Snapshot("synthetic-generation", monotonic() + 300, (NORTH,))
+
+
+async def test_no_implicit_grant(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, hass_admin_user: User
+) -> None:
+    for channel in ("", "notify.all", "A" * 32, CHANNEL + " "):
+        assert (
+            FixedBinding.create(hass, zone, session.user, session.id, channel, consent=True) is None
+        )
+    assert FixedBinding.create(hass, zone, session.user, session.id, CHANNEL) is None
+    assert (
+        FixedBinding.create(hass, zone, hass_admin_user, session.id, CHANNEL, consent=True) is None
+    )
+    assert FixedBinding.create(hass, zone, session.user, "missing", CHANNEL, consent=True) is None
+    person = MockConfigEntry(domain=DOMAIN, data={"instance_type": "person"})
+    person.add_to_hass(hass)
+    assert (
+        FixedBinding.create(hass, person, session.user, session.id, CHANNEL, consent=True) is None
+    )
+    system = await hass.auth.async_create_system_user("synthetic")
+    token = await hass.auth.async_create_refresh_token(system)
+    assert FixedBinding.create(hass, zone, system, token.id, CHANNEL, consent=True) is None
+
+
+async def test_session_floor(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken
+) -> None:
+    grant = FixedBinding.create(hass, zone, session.user, session.id, CHANNEL, consent=True)
+    await hass.auth.async_deactivate_user(session.user)
+    await hass.auth.async_activate_user(session.user)
+    if LEGACY:
+        assert grant is None
+        assert (
+            FixedBinding.create(hass, zone, session.user, session.id, CHANNEL, consent=True) is None
+        )
+    else:
+        assert grant is not None and not grant.channels(session.user.id)
+
+
+@pytest.mark.parametrize(
+    "change", ["logout", "disable", "delete", "unload", "options", "expire", "revoke"]
+)
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+async def test_revoke(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, change: str
+) -> None:
+    user = session.user
+    grant = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    assert grant.channels(user.id) == (CHANNEL,)
+    assert not grant.channels("different")
+    for private in (zone.entry_id, user.id, session.id, CHANNEL):
+        assert private not in repr(grant)
+    if change == "logout":
+        hass.auth.async_remove_refresh_token(session)
+    elif change == "disable":
+        await hass.auth.async_deactivate_user(user)
+        await hass.auth.async_activate_user(user)
+    elif change == "delete":
+        await hass.auth.async_remove_user(user)
+    elif change == "unload":
+        assert await hass.config_entries.async_reload(zone.entry_id)
+    elif change == "options":
+        hass.config_entries.async_update_entry(zone, options={"synthetic": True})
+    elif change == "expire":
+        session.expire_at = 1
+    else:
+        grant.revoke()
+    assert not grant.channels(user.id)
+    assert await grant.async_open(snapshot, initialize=True) is None
+    await hass.async_block_till_done()
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+async def test_same_channel_reconsent_does_not_reveal_or_resend(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken
+) -> None:
+    user = session.user
+    current = snapshot()
+    grant = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None and await journal.async_refresh()
+
+    def sent() -> attempts.Outcome:
+        return attempts.Outcome.HANDED_OFF
+
+    assert await journal.async_attempt(NORTH, user.id, "wrong", sent) is None
+    assert await journal.async_attempt(NORTH, user.id, CHANNEL, sent) is attempts.Outcome.HANDED_OFF
+    (row,) = await journal.async_list(user.id)
+    grant.revoke()
+    assert not await journal.async_seen(user.id, row.handle)
+    assert not await journal.async_list(user.id)
+    await journal.async_close()
+    fresh = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
+    assert fresh is not None
+    journal = await fresh.async_open(lambda: current)
+    assert journal is not None and await journal.async_refresh()
+    assert not await journal.async_list(user.id)
+    assert await journal.async_attempt(NORTH, user.id, CHANNEL, sent) is None
+    await journal.async_close()
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+async def test_logout_at_reservation(
+    hass: HomeAssistant,
+    zone: MockConfigEntry,
+    session: RefreshToken,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current: attempts.Snapshot | None = None
+    grant = FixedBinding.create(hass, zone, session.user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None and not await journal.async_refresh()
+    current = snapshot()
+    assert await journal.async_refresh()
+    save = journal._save
+
+    async def logout(state: attempts._State) -> bool:
+        result = await save(state)
+        hass.auth.async_remove_refresh_token(session)
+        return result
+
+    monkeypatch.setattr(journal, "_save", logout)
+    reached = asyncio.Event()
+
+    def handoff() -> attempts.Outcome:
+        reached.set()
+        return attempts.Outcome.HANDED_OFF
+
+    assert await journal.async_attempt(NORTH, session.user.id, CHANNEL, handoff) is None
+    assert not reached.is_set()
+    await journal.async_close()
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+async def test_no_direct_or_interrupted_open(
+    hass: HomeAssistant,
+    zone: MockConfigEntry,
+    session: RefreshToken,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user = session.user
+    direct = FixedBinding(hass, zone, user, session.id, CHANNEL)
+    assert not direct.channels(user.id)
+    grant = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    original = attempts._Disk.load
+    loop = asyncio.get_running_loop()
+
+    def revoke_on_load(disk: attempts._Disk, initialize: bool) -> attempts._State:
+        loop.call_soon_threadsafe(grant.revoke)
+        return original(disk, initialize)
+
+    monkeypatch.setattr(attempts._Disk, "load", revoke_on_load)
+    assert await grant.async_open(snapshot, initialize=True) is None
+    new = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
+    assert new is not None
+    journal = await new.async_open(snapshot)
+    assert journal is not None
+    await journal.async_close()

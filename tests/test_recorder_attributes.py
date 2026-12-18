@@ -71,6 +71,8 @@ def test_person_recorder_documentation_matches_exclusions_and_remaining_risk() -
     configuration = (docs / "configuration.md").read_text()
 
     assert "Person-only direction and nearest-distance attributes" in recorder
+    assert "Person nearest incident history" in recorder
+    assert "`headline`, `contains_point`" in recorder
     assert "native marker states and nearest-distance sensor states remain recorded" in recorder
     assert "preserves the `warning_activity` anchor" in recorder
     assert "omits direction and nearest-distance attributes" in activity
@@ -485,6 +487,99 @@ async def test_person_mode_recorder_exposes_location_derived_states(
             for state, _ in marker_rows
             if state not in {"unknown", "unavailable"}
         )
+
+
+async def test_nearest_distance_history_does_not_name_person_incident(
+    async_test_recorder: RecorderContext,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    mock_config_entry_data_person: dict[str, object],
+    mock_config_entry_data_zone: dict[str, object],
+) -> None:
+    """Do not save a direct location reference beside the exact Person distance (#276)."""
+    freezer.move_to("2026-01-10 00:00:00+00:00")
+    person = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            **mock_config_entry_data_person,
+            CONF_PERSON_ENTITY_ID: "person.synthetic",
+            CONF_PERSON_NAME: "Alex",
+            CONF_ENTITY_SOURCE: "abc_emergency_alex",
+        },
+        title="Alex",
+        unique_id="nearest-person",
+        version=3,
+    )
+    zone = MockConfigEntry(
+        domain=DOMAIN,
+        data={**mock_config_entry_data_zone, CONF_ENTITY_SOURCE: SOURCE},
+        title="Home",
+        unique_id="nearest-zone",
+        version=3,
+    )
+    original = "sensor.abc_emergency_alex_nearest_incident"
+    renamed = "sensor.renamed_private_distance"
+    fixed = "sensor.abc_emergency_home_nearest_incident"
+    details = {
+        "headline",
+        "event_type",
+        "contains_point",
+        "area_description",
+        "summary",
+        "source_name",
+        "source_url",
+        "abc_radio_station",
+        "abc_radio_url",
+    }
+    feed = _feed(datetime.now(UTC).isoformat(), "extreme")
+    feed["features"] = [
+        {
+            "id": key,
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [151.2093, -33.8688]},
+            "properties": {
+                "id": key,
+                "areaDesc": "Synthetic district",
+                "textSummary": "Synthetic local detail",
+                "orgName": "Synthetic service",
+                "orgWeb": "https://example.org/synthetic",
+                "affectedAbcRegion": {"region": "sydney", "brandName": "Synthetic station"},
+            },
+        }
+        for key in (SMALL_ID, LARGE_ID)
+    ]
+    async with async_test_recorder(hass):
+        with patch("custom_components.abcemergency.ABCEmergencyClient") as client:
+            client.return_value.async_get_emergencies_by_state = AsyncMock(return_value=feed)
+            hass.states.async_set(
+                "person.synthetic", "home", {"latitude": -33.9, "longitude": 151.25}
+            )
+            for entry in (zone, person):
+                entry.add_to_hass(hass)
+                assert await hass.config_entries.async_setup(entry.entry_id)
+            await _commit(hass)
+            for entity_id in (original, fixed):
+                assert details <= hass.states.get(entity_id).attributes.keys()
+            er.async_get(hass).async_update_entity(original, new_entity_id=renamed)
+            await _commit(hass)
+            freezer.tick(timedelta(minutes=5))
+            hass.states.async_set(
+                "person.synthetic", "not_home", {"latitude": -33.91, "longitude": 151.26}
+            )
+            assert await hass.config_entries.async_reload(person.entry_id)
+            await _commit(hass)
+            assert details <= hass.states.get(renamed).attributes.keys()
+            recorded = await get_instance(hass).async_add_executor_job(
+                _stored_states, hass, [original, renamed, fixed]
+            )
+            assert any(details <= attrs.keys() for _, attrs in recorded[fixed])
+            rows = recorded[original] + recorded[renamed]
+            assert (
+                len({float(value) for value, _ in rows if value not in {"unknown", "unavailable"}})
+                >= 2
+            )
+            assert any("official_warning_tier" in attrs for _, attrs in rows)
+            assert all(details.isdisjoint(attrs) for _, attrs in rows)
 
 
 @pytest.mark.parametrize("keep_activity", [True, False], ids=["keep-activity", "include-only"])

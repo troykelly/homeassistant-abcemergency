@@ -10,6 +10,7 @@ ABC Emergency entities publish their full attributes in the live state, for map 
 |----------|-------------------------|
 | `geo_location` markers | `geojson`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction`, `latitude`, `longitude` |
 | Sensors | `incidents`, `notification_incident`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction`, `distance_km`, `nearest_distance_km`, `nearest_direction` |
+| Person nearest incident sensor (additional exclusions) | `headline`, `contains_point`, `event_type`, `area_description`, `summary`, `source_name`, `source_url`, `abc_radio_station`, `abc_radio_url` |
 | Binary sensors | `incidents` (including nested `instructions` and `warning_age_text`); person-mode also excludes `nearest_distance_km`, `nearest_direction` |
 
 These attributes remain available in live states but are omitted from Recorder history for the applicable entry types. The additional position-derived attribute exclusions apply only to person-mode entities; zone Recorder attributes and all entity native states remain unchanged.
@@ -17,6 +18,10 @@ These attributes remain available in live states but are omitted from Recorder h
 Other attributes remain in Recorder unless covered by the broad Home Assistant size limit. In particular, applicable binary sensor `count`, `nearest_headline`, `containing_count`, warning level/tier fields, sensor `inside_count`/`nearby_count` and warning-tier summary fields, zone and state marker incident latitude/longitude, and published `entity_ids`/`containing_entity_ids` can remain recorded. Availability and incident presence affect which attributes exist on an individual row. Existing native entity state values are also retained normally.
 
 ## Person-location privacy limitation
+
+**Person nearest incident history still contains the exact distance.** New rows no longer put the incident headline, type, area, summary, source, local radio details or point-in-polygon result next to that distance. History tools that rely on those fields lose that detail. Live values and Zone history are unchanged. Old rows are not rewritten. A history query can include an older state at the start of the selected period. Check the time of the original write when verifying the change.
+
+This is not anonymity. A binary sensor's `nearest_headline`, marker history or a public warning can still identify the incident. Time, tier and distance can help link the records. A smaller row may now fit under the 16 KiB limit and retain other attributes. Exclude the sensor to stop recording its distance. Check existing statistics separately.
 
 New Person marker history omits the incident's `latitude` and `longitude` attributes. This removes the map point from the row that stores the person's distance to it. Live maps and automations still receive both coordinates. History tools that plot past Person markers from these attributes may no longer show them. Old rows, backups and traces are not changed.
 

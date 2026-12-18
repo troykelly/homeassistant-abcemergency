@@ -596,9 +596,15 @@ automation:
 
 ## All-Clear Notification
 
+Use this example only with a Zone or Person entry. Replace all four entity
+IDs with those from the **same entry**. Use **Inside Emergency Zone** for
+the last check, not **Inside Emergency Warning Zone**. An incident can cover
+the location even if its centre is outside the radius and it has no official tier.
+
 The example briefly waits and checks that the same `off` transition still
-holds, with `none` on the highest alert level and `off` on the emergency
-warning sensor, before sending a notification. Use sensors for the same location.
+holds, with `none` on the highest alert level and `off` on both Emergency
+Warning and Inside Emergency Zone. A missing or disabled sensor blocks the
+message. If the check fails, it does not retry when coverage changes.
 Brief false clears, new warnings, and unavailable data can prevent the
 notification. This cannot recall a notification already sent, and the absence
 of alerts here is not proof of safety. Update and reload any copy of this
@@ -626,6 +632,9 @@ automation:
         state: "none"
       - condition: state
         entity_id: binary_sensor.abc_emergency_home_emergency_warning
+        state: "off"
+      - condition: state
+        entity_id: binary_sensor.abc_emergency_home_inside_emergency_zone
         state: "off"
       - service: notify.mobile_app_your_phone
         data:

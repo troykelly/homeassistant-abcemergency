@@ -667,7 +667,7 @@ class TestABCEmergencyGeoLocationManager:
         assert manager._hass is hass
         assert manager._coordinator is mock_coordinator
         assert manager._async_add_entities is add_entities
-        assert manager._entities == {}
+        assert manager._submitted_ids == set()
 
     def test_async_update_adds_new_entities(
         self,
@@ -689,7 +689,7 @@ class TestABCEmergencyGeoLocationManager:
         add_entities.assert_called_once()
         added = add_entities.call_args[0][0]
         assert len(added) == 1
-        assert mock_incident_bushfire.id in manager._entities
+        assert manager._submitted_ids == {mock_incident_bushfire.id}
 
     def test_async_update_no_duplicate_entities(
         self,
@@ -732,8 +732,8 @@ class TestABCEmergencyGeoLocationManager:
         manager = ABCEmergencyGeoLocationManager(hass, mock_coordinator, add_entities)
         manager.async_update()
 
-        # Get the entity that was added
-        entity = manager._entities[mock_incident_bushfire.id]
+        # The add callback models platform ownership of the admitted entity.
+        entity = add_entities.call_args[0][0][0]
         entity.async_remove = AsyncMock()
         entity.async_write_ha_state = MagicMock()
 
@@ -748,7 +748,7 @@ class TestABCEmergencyGeoLocationManager:
         entity._handle_coordinator_update()
 
         # ABC does not guarantee that a successful snapshot includes all live IDs.
-        assert mock_incident_bushfire.id in manager._entities
+        assert mock_incident_bushfire.id in manager._submitted_ids
         assert entity.available is False
         assert entity.latitude is None
         assert entity.longitude is None
@@ -762,6 +762,8 @@ class TestABCEmergencyGeoLocationManager:
         )
         manager.async_update()
         entity._handle_coordinator_update()
+        add_entities.assert_called_once()
+        entity.async_remove.assert_not_called()
         assert entity.available is True
         assert entity._incident is mock_incident_bushfire
 
@@ -802,7 +804,11 @@ class TestABCEmergencyGeoLocationManager:
         add_entities.assert_called_once()
         added = add_entities.call_args[0][0]
         assert len(added) == 3
-        assert len(manager._entities) == 3
+        assert manager._submitted_ids == {
+            mock_incident_bushfire.id,
+            mock_incident_flood.id,
+            mock_incident_storm.id,
+        }
 
 
 class TestAsyncSetupEntry:
@@ -1162,15 +1168,18 @@ def test_omitted_markers_release_old_incidents_and_recover(
     )
     old = [weakref.ref(item) for item in coordinator.data.incidents]
     manager.async_update()
+    # Model HA retaining the admitted entities and delivering their updates.
+    entities = {entity._incident_id: entity for entity in add.call_args[0][0]}
     fresh = _synthetic_incident(0, "Updated")
-    marker = manager._entities[fresh.id]
+    marker = entities[fresh.id]
     uid = marker.unique_id
     coordinator.data = CoordinatorData(incidents=[], total_count=0, nearby_count=0)
     manager.async_update()
-    for entity in manager._entities.values():
+    for entity in entities.values():
         entity._handle_coordinator_update()
     assert sum(ref() is not None for ref in old) == 0
-    assert len(manager._entities) == 3000
+    assert manager._submitted_ids == set(entities)
+    assert len(manager._submitted_ids) == 3000
     assert not marker.available and marker.name == "Synthetic incident 0"
     assert marker._build_geojson() is None
     marker._handle_coordinator_update()
@@ -1178,7 +1187,7 @@ def test_omitted_markers_release_old_incidents_and_recover(
     manager.async_update()
     marker._handle_coordinator_update()
     add.assert_called_once()
-    assert manager._entities[fresh.id] is marker and marker.unique_id == uid
+    assert entities[fresh.id] is marker and marker.unique_id == uid
     assert marker.available and marker.name == "Updated" and marker.distance == fresh.distance_km
 
 
@@ -1212,7 +1221,7 @@ class TestManagerIndexesIncidentsOncePerRefresh:
             patch.object(ABCEmergencyGeolocationEvent, "async_remove", MagicMock()),
         ):
             manager.async_update()
-            entities = list(manager._entities.values())
+            entities = add_entities.call_args[0][0]
             assert len(entities) == 500
 
             # Refresh: change headlines of 10 markers, omit 5, and add 3.
@@ -1237,13 +1246,17 @@ class TestManagerIndexesIncidentsOncePerRefresh:
             assert spy.call_count <= 2, spy.call_count
 
         # Updated attributes applied to retained markers; behaviour unchanged.
-        renamed = manager._entities[_synthetic_incident(0).id]
+        renamed = next(e for e in entities if e._incident_id == _synthetic_incident(0).id)
         assert renamed.name == "Renamed 0"
         assert renamed._incident.headline == "Renamed 0"
         # Omitted markers remain registered, and added markers exist.
-        assert _synthetic_incident(495).id in manager._entities
-        assert _synthetic_incident(502).id in manager._entities
-        assert len(manager._entities) == 503
+        assert add_entities.call_count == 2
+        assert {e._incident_id for e in add_entities.call_args[0][0]} == {
+            incident.id for incident in added
+        }
+        assert _synthetic_incident(495).id in manager._submitted_ids
+        assert _synthetic_incident(502).id in manager._submitted_ids
+        assert len(manager._submitted_ids) == 503
 
 
 class TestPersonModeMarkerAvailabilityDuringGpsLoss:

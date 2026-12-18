@@ -6,6 +6,8 @@ All feeds are synthetic. References are ``entity_ids`` on sensors and
 
 from __future__ import annotations
 
+import gc
+import weakref
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -30,7 +32,10 @@ from custom_components.abcemergency.const import (
     DOMAIN,
     INSTANCE_TYPE_ZONE,
 )
+from custom_components.abcemergency.coordinator import ABCEmergencyCoordinator
 from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
+from custom_components.abcemergency.geo_location import ABCEmergencyGeolocationEvent, _MarkerIndex
+from custom_components.abcemergency.models import EmergencyIncident
 
 NEARBY = "AUREMER-NEAR"
 COVERING = "AUREMER-POLY"
@@ -270,12 +275,43 @@ async def test_absent_incident_is_not_referenced_but_kept(
     entry = _entry(hass, "Home")
     await _setup(hass, entry)
     cleared = _marker(hass, entry, NEARBY)
+    registry = er.async_get(hass)
+    original = registry.async_get(cleared)
+    assert original is not None
 
     await _refresh(hass, entry, client, [COVERING])
     assert _nearby_refs(hass, entry) == []
     assert _marker(hass, entry, NEARBY) == cleared
+    state = hass.states.get(cleared)
+    assert state is not None and state.state == STATE_UNAVAILABLE
+    assert "latitude" not in state.attributes and "longitude" not in state.attributes
 
-    await _refresh(hass, entry, client, BOTH)
+    # Unlike a rejected marker, an admitted but missing marker remains owned
+    # by HA, which re-adds the same object on a registry rename.
+    renamed = "geo_location.my_missing_marker"
+    registry.async_update_entity(cleared, new_entity_id=renamed)
+    await hass.async_block_till_done()
+    assert hass.states.get(cleared) is None
+    assert hass.states.get(renamed).state == STATE_UNAVAILABLE
+    assert _nearby_refs(hass, entry) == []
+
+    feed = _feed(BOTH)
+    feed["emergencies"][0].update(
+        headline="Updated synthetic warning",
+        geometry={"type": "Point", "coordinates": [151.27, -33.92]},
+    )
+    client.async_get_emergencies_by_state = AsyncMock(return_value=feed)
+    await hass.data[DOMAIN][entry.entry_id].async_refresh()
+    await hass.async_block_till_done()
+    assert _marker(hass, entry, NEARBY) == renamed
+    assert registry.async_get(renamed).id == original.id
+    state = hass.states.get(renamed)
+    assert state is not None
+    assert state.state != STATE_UNAVAILABLE
+    assert state.attributes["friendly_name"] == "Updated synthetic warning"
+    assert state.attributes["latitude"] == pytest.approx(-33.92)
+    assert state.attributes["longitude"] == pytest.approx(151.27)
+    assert hass.states.get(cleared) is None
     _assert_refs(hass, entry)
 
 
@@ -304,6 +340,89 @@ async def test_disabled_or_removed_marker_is_omitted(
     )
     await hass.async_block_till_done()
     assert _containing_refs(hass, entry) == []
+
+
+@pytest.mark.parametrize("disabled_at_setup", [True, False], ids=["rejected", "detached"])
+async def test_manager_does_not_retain_disabled_marker_payload(
+    hass: HomeAssistant,
+    client: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    disabled_at_setup: bool,
+) -> None:
+    """Only HA owns admitted markers; a disabled marker has no update listener (#124)."""
+    entry = _entry(hass, "Home")
+    registry = er.async_get(hass)
+    marker_row = registry.async_get_or_create(
+        "geo_location",
+        DOMAIN,
+        f"{entry.title}_{COVERING}",
+        config_entry=entry,
+        suggested_object_id="retired_marker",
+        disabled_by=er.RegistryEntryDisabler.USER if disabled_at_setup else None,
+    )
+    marker_id = marker_row.entity_id
+    marker_refs: list[weakref.ReferenceType[ABCEmergencyGeolocationEvent]] = []
+    payload_refs: list[weakref.ReferenceType[EmergencyIncident]] = []
+    original_init = ABCEmergencyGeolocationEvent.__init__
+
+    def observe_init(
+        self: ABCEmergencyGeolocationEvent,
+        coordinator: ABCEmergencyCoordinator,
+        incident: EmergencyIncident,
+        instance_source: str = "abc_emergency",
+        index: _MarkerIndex | None = None,
+    ) -> None:
+        original_init(self, coordinator, incident, instance_source, index)
+        if incident.id == COVERING:
+            assert incident.polygons
+            marker_refs.append(weakref.ref(self))
+            payload_refs.append(weakref.ref(incident))
+
+    # No mock call history or test-owned list may hold the marker or its payload.
+    monkeypatch.setattr(ABCEmergencyGeolocationEvent, "__init__", observe_init)
+    await _setup(hass, entry)
+    assert len(marker_refs) == 1
+    if not disabled_at_setup:
+        _assert_refs(hass, entry)
+        assert marker_refs[0]() is not None
+        registry.async_update_entity(marker_id, disabled_by=er.RegistryEntryDisabler.USER)
+        await hass.async_block_till_done()
+
+    assert hass.states.get(marker_id) is None
+    assert _containing_refs(hass, entry) == []
+    await _refresh(hass, entry, client, [NEARBY])
+    assert hass.data[DOMAIN][entry.entry_id].last_update_success
+    gc.collect()
+    assert (marker_refs[0](), payload_refs[0]()) == (None, None)
+    assert _marker(hass, entry, COVERING) == marker_id
+    assert registry.async_get(marker_id).id == marker_row.id
+    assert _nearby_refs(hass, entry) == [_marker(hass, entry, NEARBY)]
+
+    # The incident can return without a new submission or a false reference.
+    await _refresh(hass, entry, client, BOTH)
+    assert len(marker_refs) == 1
+    assert hass.states.get(marker_id) is None
+    assert _containing_refs(hass, entry) == []
+
+    # HA enables registry entities by reloading the config entry. Preserve its
+    # row and user-selected ID, and publish fresh live data on the new entity.
+    renamed = "geo_location.my_reenabled_polygon"
+    registry.async_update_entity(marker_id, new_entity_id=renamed, disabled_by=None)
+    feed = _feed(BOTH)
+    feed["emergencies"][1]["headline"] = "Reenabled synthetic warning"
+    client.async_get_emergencies_by_state = AsyncMock(return_value=feed)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert len(marker_refs) == 2
+    assert marker_refs[1]() is not None
+    assert marker_refs[0]() is None and payload_refs[0]() is None
+    assert registry.async_get(renamed).id == marker_row.id
+    assert hass.states.get(marker_id) is None
+    state = hass.states.get(renamed)
+    assert state is not None and state.state != STATE_UNAVAILABLE
+    assert state.attributes["friendly_name"] == "Reenabled synthetic warning"
+    assert state.attributes["geojson"]["type"] == "Polygon"
+    _assert_refs(hass, entry)
 
 
 async def test_removed_registry_row_is_omitted(hass: HomeAssistant, client: MagicMock) -> None:

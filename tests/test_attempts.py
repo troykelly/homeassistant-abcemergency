@@ -353,6 +353,81 @@ async def test_noncanonical_source_evidence_holds(
     assert not await store.async_refresh()
 
 
+@pytest.mark.parametrize("damage", ["scope", "entry", "key", "lost_record", "lost_checksum"])
+async def test_valid_json_damage_cannot_rearm(hass: HomeAssistant, damage: str) -> None:
+    ctx = Context()
+    ctx.set(NORTH)
+    store = await ctx.open(hass)
+    assert store is not None and await store.async_refresh()
+    assert await store.async_attempt(NORTH, ALICE, CHANNEL, send())
+    await store.async_close()
+    path = journal_path(hass, ENTRY)
+    original = path.read_bytes()
+    data = json.loads(original)
+    (revision,) = data["revisions"].values()
+    records = revision["attempts"]
+    if damage == "scope":
+        (scope,) = records
+        changed = f"{int(scope, 16) ^ 1:064x}"
+        records[changed] = records.pop(scope)
+    elif damage == "entry":
+        other = await ctx.open(hass, entry="synthetic-other-entry")
+        assert other is not None
+        await other.async_close()
+        data = json.loads(journal_path(hass, "synthetic-other-entry").read_bytes())
+    elif damage == "key":
+        data["key"] = f"{int(data['key'], 16) ^ 1:064x}"
+    elif damage == "lost_record":
+        records.clear()
+    else:
+        data.pop("checksum", None)
+    path.write_text(json.dumps(data))
+    damaged = path.read_bytes()
+    for initialize in (False, True):
+        with pytest.raises(attempts.AttemptsUnavailable):
+            await ctx.open(hass, initialize=initialize)
+        assert path.read_bytes() == damaged
+    path.write_bytes(original)
+    restored = await ctx.open(hass, initialize=False)
+    assert restored is not None and await restored.async_refresh()
+    assert await restored.async_attempt(NORTH, ALICE, CHANNEL, send()) is None
+    await restored.async_close()
+
+
+async def test_v2_upgrade_before_use(hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = Context()
+    ctx.set(NORTH)
+    store = await ctx.open(hass)
+    assert store is not None and await store.async_refresh()
+    assert await store.async_attempt(NORTH, ALICE, CHANNEL, send(attempts.Outcome.UNKNOWN))
+    await store.async_close()
+    path = journal_path(hass, ENTRY)
+    legacy = json.loads(path.read_bytes())
+    legacy.pop("checksum", None)
+    legacy["version"] = 2
+    path.write_text(json.dumps(legacy))
+    before = path.read_bytes()
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise OSError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(attempts, "write_utf8_file_atomic", fail)
+        with pytest.raises(attempts.AttemptsUnavailable):
+            await ctx.open(hass, initialize=False)
+    assert path.read_bytes() == before
+    for _ in range(2):
+        store = await ctx.open(hass, initialize=False)
+        assert store is not None and await store.async_refresh()
+        upgraded = json.loads(path.read_bytes())
+        assert upgraded["version"] == 3 and upgraded["checksum"]
+        assert upgraded["revisions"] == legacy["revisions"]
+        assert await store.async_attempt(NORTH, ALICE, CHANNEL, send()) is None
+        (row,) = await store.async_list(ALICE)
+        assert row.outcome is attempts.Outcome.UNKNOWN
+        await store.async_close()
+
+
 async def test_legacy_scope_requires_exact_reobservation(hass: HomeAssistant) -> None:
     ctx = Context()
     journal = await ctx.open(hass)
@@ -364,6 +439,7 @@ async def test_legacy_scope_requires_exact_reobservation(hass: HomeAssistant) ->
     path = journal_path(hass, ENTRY)
     legacy = json.loads(path.read_bytes())
     legacy["version"] = 1
+    legacy.pop("checksum")
     for revision in legacy["revisions"].values():
         revision.pop("source", None)
     path.write_text(json.dumps(legacy))
@@ -377,10 +453,13 @@ async def test_legacy_scope_requires_exact_reobservation(hass: HomeAssistant) ->
     assert path.read_bytes() == before
     ctx.set(SOUTH, NORTH)
     assert await journal.async_refresh()
-    assert json.loads(path.read_bytes())["version"] == 2
+    assert json.loads(path.read_bytes())["version"] == 3
     assert await journal.async_attempt(NORTH, ALICE, CHANNEL, send()) is None
     await journal.async_close()
     data = json.loads(path.read_bytes())
+    # Malformed legacy mappings still need semantic checks after migration.
+    data["version"] = 2
+    data.pop("checksum")
     a, b = data["revisions"].values()
     a["source"], b["source"] = b["source"], a["source"]
     path.write_text(json.dumps(data))
@@ -402,6 +481,8 @@ async def test_mismatched_source_digest_holds_on_reobservation(hass: HomeAssista
     await journal.async_close()
     path = journal_path(hass, ENTRY)
     data = json.loads(path.read_bytes())
+    data["version"] = 2
+    data.pop("checksum")
     (row,) = data["revisions"].values()
     row["source"] = "f" * 64
     path.write_text(json.dumps(data))
@@ -659,7 +740,7 @@ async def test_private_minimised_storage_and_entry_scope(hass: HomeAssistant) ->
     assert not await b.async_seen(ALICE, first.handle)
     for path in files(hass):
         raw = path.read_text(encoding="utf-8")
-        assert json.loads(raw)["version"] == 2
+        assert json.loads(raw)["version"] == 3
         for private in (
             ALICE,
             BOB,
@@ -823,9 +904,10 @@ async def test_ha_deletion_only_unlinks_the_target_journal(
     ctx.set(SOUTH)
     assert await neighbor.async_refresh()
     if kind == "valid":
-        # Create a structurally valid synthetic fixture without enabling the disabled entry.
-        target.write_bytes(journal_path(hass, "synthetic-other-entry").read_bytes())
-        target.chmod(0o600)
+        # A copy from the neighbour would have the wrong entry checksum.
+        disk = attempts._Disk(target)
+        initial = await hass.async_add_executor_job(disk.load, True)
+        assert await hass.async_add_executor_job(disk.load, False) == initial
     elif kind in {"unreadable", "corrupt"}:
         target.write_bytes(b"invalid synthetic bytes")
         target.chmod(0o000 if kind == "unreadable" else 0o600)

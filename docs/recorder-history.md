@@ -27,7 +27,11 @@ This is not anonymity. The marker's own history, an older binary sensor row or a
 
 New Person marker history omits the incident's `latitude` and `longitude` attributes. This removes the map point from the row that stores the person's distance to it. Live maps and automations still receive both coordinates. History tools that plot past Person markers from these attributes may no longer show them. Old rows, backups and traces are not changed.
 
-This does **not** make the distance anonymous. A marker ID, warning link, headline, public report or another entry's history may identify the same point. Removing attributes can also bring a row below Recorder's 16 KiB limit, so other details such as the incident summary may now be saved. Exclude the whole entity if you do not want its history.
+New Person marker **distance rows** also omit the friendly name, warning link, agency, area description, summary, source name and link, and local radio station and link. A history tool cannot recover a past title or open the warning from those attributes on the distance row. The live marker still has these details when supplied. Zone history does not change.
+
+Home Assistant can save the friendly name on an `unavailable` row during a reload. That row has no distance, but the same entity ID connects it to distance history.
+
+This does **not** make the distance anonymous. The marker ID can include the incident ID. The registry, an older row, a public report or another entry's history may identify the same point. Removing attributes can also bring a row below Recorder's 16 KiB limit, so other details such as the event type and update time may now be saved. Exclude the whole entity if you do not want its history.
 
 Person-mode live entities include values derived from the tracked person's current location. Recorder stores native entity states even when an entity excludes attributes. In particular, `sensor.*_nearest_incident` stores its numeric distance as its state, and each person-mode `geo_location.*` marker stores a distance state rounded to one decimal place (km). A marker's `latitude` and `longitude` identify the public incident, not the tracked person. Person-only direction and nearest-distance attributes are omitted from Recorder rows, but native marker states and nearest-distance sensor states remain recorded. Excluding a whole entity is required to keep native state values out of future history. Zone attribute and state history is preserved.
 

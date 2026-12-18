@@ -555,6 +555,20 @@ async def test_nearest_distance_history_does_not_name_person_incident(
     original = "sensor.abc_emergency_alex_nearest_incident"
     renamed = "sensor.renamed_private_distance"
     fixed = "sensor.abc_emergency_home_nearest_incident"
+    marker = "geo_location.abc_emergency_alex_synthetic_small"
+    renamed_marker = "geo_location.renamed_private_marker"
+    fixed_marker = "geo_location.abc_emergency_home_synthetic_small"
+    marker_details = {
+        "friendly_name",
+        "warning_url",
+        "agency",
+        "area_description",
+        "summary",
+        "source_name",
+        "source_url",
+        "abc_radio_station",
+        "abc_radio_url",
+    }
     details = {
         "headline",
         "event_type",
@@ -596,6 +610,9 @@ async def test_nearest_distance_history_does_not_name_person_incident(
             for entity_id in (original, fixed):
                 assert details <= hass.states.get(entity_id).attributes.keys()
             er.async_get(hass).async_update_entity(original, new_entity_id=renamed)
+            for entity_id in (marker, fixed_marker):
+                assert all(hass.states.get(entity_id).attributes[k] for k in marker_details)
+            er.async_get(hass).async_update_entity(marker, new_entity_id=renamed_marker)
             await _commit(hass)
             freezer.tick(timedelta(minutes=5))
             hass.states.async_set(
@@ -604,6 +621,25 @@ async def test_nearest_distance_history_does_not_name_person_incident(
             assert await hass.config_entries.async_reload(person.entry_id)
             await _commit(hass)
             assert details <= hass.states.get(renamed).attributes.keys()
+            assert all(hass.states.get(renamed_marker).attributes[k] for k in marker_details)
+            markers = await get_instance(hass).async_add_executor_job(
+                _stored_states, hass, [marker, renamed_marker, fixed_marker]
+            )
+            assert any(marker_details <= attrs.keys() for _, attrs in markers[fixed_marker])
+            assert markers[renamed_marker]
+            marker_rows = markers[marker] + markers[renamed_marker]
+            assert (
+                len({float(v) for v, _ in marker_rows if v not in {"unknown", "unavailable"}}) >= 2
+            )
+            assert any("official_warning_tier" in attrs for _, attrs in marker_rows)
+            for value, attrs in marker_rows:
+                # Core writes registry placeholders without the platform's
+                # exclusion list. They can name the incident but have no distance.
+                exposed = marker_details & attrs.keys()
+                if exposed:
+                    assert value == "unavailable"
+                    assert exposed == {"friendly_name"}
+                    assert attrs["friendly_name"] == f"Synthetic warning {SMALL_ID}"
             recorded = await get_instance(hass).async_add_executor_job(
                 _stored_states, hass, [original, renamed, fixed]
             )

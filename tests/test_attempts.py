@@ -239,6 +239,111 @@ async def test_bad_evidence_holds_without_reset(
     assert await store.async_attempt(NORTH, ALICE, CHANNEL, send()) is None
 
 
+@pytest.mark.parametrize("field", ["issuer", "feed"])
+async def test_source_namespace_drift_never_rearms_after_restart(
+    hass: HomeAssistant, field: str
+) -> None:
+    ctx = Context()
+    store = await ctx.open(hass)
+    assert store is not None
+    drift = replace(NORTH, **{field: "another"}, source_time=11)
+    for pair in ((NORTH, drift), (drift, NORTH)):
+        ctx.set(*pair)
+        assert not await store.async_refresh()
+    ctx.set(NORTH)
+    assert await store.async_refresh()
+    assert await store.async_attempt(NORTH, ALICE, CHANNEL, send())
+    ctx.set()
+    assert await store.async_refresh()
+    await store.async_close()
+    store = await ctx.open(hass, initialize=False)
+    assert store is not None
+    ctx.set(SOUTH, drift)
+    assert not await store.async_refresh()
+    assert await store.async_attempt(drift, ALICE, CHANNEL, send()) is None
+    assert await store.async_attempt(SOUTH, ALICE, CHANNEL, send()) is None
+    independent = replace(drift, source_id="another-id")
+    ctx.set(independent, NORTH)
+    assert await store.async_refresh()
+    assert await store.async_attempt(independent, ALICE, CHANNEL, send())
+    assert await store.async_attempt(NORTH, ALICE, CHANNEL, send()) is None
+    changed = replace(NORTH, source_time=11, instructions="new instructions")
+    ctx.set(changed)
+    assert await store.async_refresh()
+    assert await store.async_attempt(changed, ALICE, CHANNEL, send())
+    (row,) = await store.async_list(ALICE)
+    assert row.revision == 2
+    await store.async_close()
+
+
+@pytest.mark.parametrize("field", ["issuer", "feed", "source_id"])
+@pytest.mark.parametrize("value", [" ", " padded", "trailing\n", "embedded\x00", "\ud800"])
+async def test_noncanonical_source_evidence_holds(
+    backend: tuple[Context, attempts.Attempts], field: str, value: str
+) -> None:
+    ctx, store = backend
+    ctx.set(replace(NORTH, **{field: value}))
+    assert not await store.async_refresh()
+
+
+async def test_legacy_scope_requires_exact_reobservation(hass: HomeAssistant) -> None:
+    ctx = Context()
+    journal = await ctx.open(hass)
+    assert journal is not None
+    ctx.set(NORTH, SOUTH)
+    assert await journal.async_refresh()
+    assert await journal.async_attempt(NORTH, ALICE, CHANNEL, send())
+    await journal.async_close()
+    path = journal_path(hass, ENTRY)
+    legacy = json.loads(path.read_bytes())
+    legacy["version"] = 1
+    for revision in legacy["revisions"].values():
+        revision.pop("source", None)
+    path.write_text(json.dumps(legacy))
+    before = path.read_bytes()
+    journal = await ctx.open(hass, initialize=False)
+    assert journal is not None
+    ctx.set(replace(NORTH, issuer="another"), SOUTH)
+    assert not await journal.async_refresh()
+    ctx.set(NORTH)
+    assert not await journal.async_refresh()
+    assert path.read_bytes() == before
+    ctx.set(SOUTH, NORTH)
+    assert await journal.async_refresh()
+    assert json.loads(path.read_bytes())["version"] == 2
+    assert await journal.async_attempt(NORTH, ALICE, CHANNEL, send()) is None
+    await journal.async_close()
+    data = json.loads(path.read_bytes())
+    a, b = data["revisions"].values()
+    a["source"], b["source"] = b["source"], a["source"]
+    path.write_text(json.dumps(data))
+    journal = await ctx.open(hass, initialize=False)
+    assert journal is not None
+    assert not await journal.async_refresh()
+    await journal.async_close()
+    b["source"] = a["source"]
+    path.write_text(json.dumps(data))
+    with pytest.raises(attempts.AttemptsUnavailable):
+        await ctx.open(hass, initialize=False)
+
+
+async def test_mismatched_source_digest_holds_on_reobservation(hass: HomeAssistant) -> None:
+    ctx = Context()
+    ctx.set(NORTH)
+    journal = await ctx.open(hass)
+    assert journal is not None and await journal.async_refresh()
+    await journal.async_close()
+    path = journal_path(hass, ENTRY)
+    data = json.loads(path.read_bytes())
+    (row,) = data["revisions"].values()
+    row["source"] = "f" * 64
+    path.write_text(json.dumps(data))
+    journal = await ctx.open(hass, initialize=False)
+    assert journal is not None
+    assert not await journal.async_refresh()
+    await journal.async_close()
+
+
 async def test_gap_expiry_revocation_and_generation_never_rearm(
     backend: tuple[Context, attempts.Attempts],
 ) -> None:
@@ -487,7 +592,7 @@ async def test_private_minimised_storage_and_entry_scope(hass: HomeAssistant) ->
     assert not await b.async_seen(ALICE, first.handle)
     for path in files(hass):
         raw = path.read_text(encoding="utf-8")
-        assert json.loads(raw)["version"] == 1
+        assert json.loads(raw)["version"] == 2
         for private in (
             ALICE,
             BOB,

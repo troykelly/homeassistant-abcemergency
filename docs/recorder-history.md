@@ -9,11 +9,12 @@ ABC Emergency entities publish their full attributes in the live state, for map 
 | Entities | Attributes not recorded |
 |----------|-------------------------|
 | `geo_location` markers | `geojson`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction`, `latitude`, `longitude` |
+| Person marker distance rows (additional exclusions) | `friendly_name`, `warning_url`, `agency`, `area_description`, `summary`, `source_name`, `source_url`, `abc_radio_station`, `abc_radio_url` |
 | Sensors | `incidents`, `notification_incident`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction`, `distance_km`, `nearest_distance_km`, `nearest_direction`, `entity_ids` |
 | Person nearest incident sensor (additional exclusions) | `headline`, `contains_point`, `event_type`, `area_description`, `summary`, `source_name`, `source_url`, `abc_radio_station`, `abc_radio_url` |
 | Binary sensors | `incidents` (including nested `instructions` and `warning_age_text`); person-mode also excludes `nearest_distance_km`, `nearest_direction`, `nearest_headline`, `headline`, `containing_entity_ids` |
 
-These attributes remain available in live states but are omitted from Recorder history for the applicable entry types. The additional position-derived attribute exclusions apply only to person-mode entities; zone Recorder attributes and all entity native states remain unchanged.
+These attributes remain available in live states but are omitted from new rows written by the applicable entities. Home Assistant can still record a marker's `friendly_name` on an `unavailable` placeholder. The additional position-derived attribute exclusions apply only to person-mode entities; zone Recorder attributes and all entity native states remain unchanged.
 
 Other attributes can remain in Recorder. These include counts, warning levels and tiers. Zone and State entries can also retain marker coordinates, incident headlines and marker references where published. Availability, incident presence and the Home Assistant size limit affect which attributes exist on an individual row. Native entity state values are still recorded normally.
 

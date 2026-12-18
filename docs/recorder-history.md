@@ -54,6 +54,16 @@ recorder:
 ```
 This excludes history for all matching ABC Emergency markers, including state/zone markers, while leaving live marker entities available. Excluding a statistics-capable sensor may stop new statistics only if the installed Recorder version considers excluded entities ineligible; verify separately. Existing statistics require the explicit statistics-clear procedure above, and global Recorder retention purge is not a targeted substitute. If only person-associated markers are to be excluded, use the stable source-name slug in that installation's `geo_location.abc_emergency_<person-slug>_*` IDs; confirm the actual IDs in Developer Tools because renaming/configuration can affect them.
 
+## Incident history outside Recorder
+
+ABC Emergency keeps a file for each entry in Home Assistant's `.storage` directory. It uses incident IDs and UTC times to avoid repeat announcements after a restart. Recorder filters and purges do not affect this file.
+
+For a Person entry, the file can link nearby incident IDs to the entry. It does not store GPS coordinates or distances. Someone with access to the file, entry settings and public reports can still infer a location. Each ID has one time, not a list of visits. A partial feed can renew the time of a retained incident. The time does not prove the person was there or that ABC issued an update.
+
+The integration checks for times older than 30 days on load and during refreshes. This is not an erasure deadline. Renewals, an inactive entry or failed writes can keep records longer. Removing the entry requests deletion of this file, not its backups or Recorder history. Do not edit or delete the file to clear history. That can disrupt new-incident alerts.
+
+New successful writes request private file permissions for all entry types (owner only, `0600` on tested Linux systems). A read alone does not change an older file's permissions. Backup tools that run under a different account may lose access. Check backup coverage and restrict access to the configuration directory and backups. File permissions do not encrypt the contents or restrict Home Assistant itself.
+
 ## Automation traces
 
 Recorder filters do not control automation traces. A trace can include the trigger's live attributes, such as the distance to an incident, and the rendered alert. Home Assistant can save these traces when it stops and restore them after a restart. Treat trace downloads and backups as private.

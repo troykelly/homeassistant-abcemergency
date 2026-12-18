@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import threading
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
+from stat import S_IMODE
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -409,6 +411,44 @@ async def test_person_private_refresh_does_not_write_unpublished_history(
     await coordinator.async_refresh()
     assert coordinator.data is not None
     assert _stored_ids(history_path) == {"A"}
+    assert S_IMODE(history_path.stat().st_mode) == 0o600
+
+
+async def test_person_history_private_on_next_successful_replace(
+    hass: HomeAssistant, history_path: Path, replace: _Replace
+) -> None:
+    """A legacy mode survives reads and failed saves but not a successful write."""
+    fired = _record_new_incidents(hass)
+    _set_gps(hass, True)
+    entry = _entry(hass)
+    first = _person_coordinator(hass, entry, _client("A"))
+    await first.async_refresh()
+    history_path.chmod(0o644)
+    original = history_path.read_bytes()
+    restarted = _person_coordinator(hass, entry, _client("A", "B"))
+    await restarted.async_load_seen_incidents()
+    assert history_path.read_bytes() == original
+    replace.failures = 1
+    await restarted.async_refresh()
+    assert history_path.read_bytes() == original
+    assert S_IMODE(history_path.stat().st_mode) == 0o644
+    await restarted.async_refresh()
+    await hass.async_block_till_done()
+    assert fired == ["B"]
+    assert _stored_ids(history_path) == {"A", "B"}
+    assert S_IMODE(history_path.stat().st_mode) == 0o600
+
+
+async def test_invalid_history_time_does_not_log_private_values(
+    hass: HomeAssistant, history_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    coordinator = _person_coordinator(hass, _entry(hass), _client())
+    await coordinator._store.async_save({"seen_incidents": {"private-sighting": "private-time"}})
+    with caplog.at_level(logging.DEBUG, logger="custom_components.abcemergency.coordinator"):
+        await coordinator.async_load_seen_incidents()
+    assert _stored_ids(history_path) == set()
+    assert "private-sighting" not in caplog.text
+    assert "private-time" not in caplog.text
 
 
 @pytest.mark.parametrize(("days", "announced"), [(20, []), (31, ["A"])])
@@ -499,6 +539,7 @@ async def test_real_store_migrates_v1_incident_list_through_setup_and_restart(
     stored = json.loads(history_path.read_text())
     assert stored["version"] == 2
     assert set(stored["data"]["seen_incidents"]) == {"A", "B", "C"}
+    assert S_IMODE(history_path.stat().st_mode) == 0o600
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     with patch(CLIENT) as client_class:

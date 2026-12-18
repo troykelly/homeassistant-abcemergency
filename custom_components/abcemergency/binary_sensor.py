@@ -472,10 +472,16 @@ class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
 
 
 class ABCEmergencyPersonBinarySensor(ABCEmergencyBinarySensor):
-    """Person-mode binary sensor with distance attributes excluded from Recorder."""
+    """Keep Person proximity and incident references live but out of Recorder attributes."""
 
     _unrecorded_attributes = ABCEmergencyBinarySensor._unrecorded_attributes | frozenset(
-        {"nearest_distance_km", "nearest_direction"}
+        {
+            "nearest_distance_km",
+            "nearest_direction",
+            "nearest_headline",
+            "headline",
+            "containing_entity_ids",
+        }
     )
 
 

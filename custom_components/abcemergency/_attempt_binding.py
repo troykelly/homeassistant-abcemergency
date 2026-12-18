@@ -14,6 +14,7 @@ import secrets
 from collections.abc import Callable
 from dataclasses import replace
 from time import time
+from weakref import ref
 
 from homeassistant.auth.models import TOKEN_TYPE_NORMAL, User
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
@@ -47,6 +48,7 @@ class FixedBinding:
         self._session_id = session_id
         self._channel = channel
         self._epoch = secrets.token_bytes(32)
+        self._journal: ref[Attempts] | None = None
         self._revoked = True
 
     @classmethod
@@ -74,6 +76,14 @@ class FixedBinding:
     def revoke(self) -> None:
         """Withdraw consent without waiting for journal I/O."""
         self._revoked = True
+        self._journal = None
+
+    def resolve(self, principal: str, session_id: str) -> Attempts | None:
+        """Resolve only the journal opened by this grant, for its exact HA session."""
+        if session_id != self._session_id or not self.channels(principal) or self._journal is None:
+            return None
+        journal = self._journal()
+        return journal if journal is not None and journal.available else None
 
     def channels(self, principal: str) -> tuple[str, ...]:
         """Recheck the session and exact loaded configuration on every access."""
@@ -129,4 +139,6 @@ class FixedBinding:
         if journal is not None and not self.channels(self._user.id):
             await journal.async_close()
             return None
+        if journal is not None:
+            self._journal = ref(journal)
         return journal

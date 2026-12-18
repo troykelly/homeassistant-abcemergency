@@ -76,7 +76,7 @@ def _same_origin(request: web.Request) -> bool:
 
 
 class _AttemptsView(HomeAssistantView):
-    def __init__(self, action: str, resolve: Callable[[str], Attempts | None]) -> None:
+    def __init__(self, action: str, resolve: Callable[[str, str], Attempts | None]) -> None:
         self.url = f"/api/abcemergency/attempts/{action}"
         self.name = f"api:abcemergency:attempts:{action}"
         self._listing = action == "list"
@@ -94,10 +94,12 @@ class _AttemptsView(HomeAssistantView):
         if request.rel_url.raw_query_string:
             return _error(HTTPStatus.BAD_REQUEST, "invalid_request")
         user: object = request.get(KEY_HASS_USER)
+        session_id: object = request.get(KEY_HASS_REFRESH_TOKEN_ID)
         auth = request.headers.getall(hdrs.AUTHORIZATION, [])
         if (
             not request.get(KEY_AUTHENTICATED)
-            or not request.get(KEY_HASS_REFRESH_TOKEN_ID)
+            or not isinstance(session_id, str)
+            or not session_id
             or len(auth) != 1
             or not auth[0].startswith("Bearer ")
             or not isinstance(user, User)
@@ -122,7 +124,7 @@ class _AttemptsView(HomeAssistantView):
         if not user.is_active:
             return _error(HTTPStatus.UNAUTHORIZED, "unauthorized")
         try:
-            backend = self._resolve(user.id)
+            backend = self._resolve(user.id, session_id)
             if self._listing:
                 rows: list[_OutstandingRow] = []
                 if backend is not None:
@@ -136,7 +138,7 @@ class _AttemptsView(HomeAssistantView):
                     ]
                     if not user.is_active:
                         return _error(HTTPStatus.UNAUTHORIZED, "unauthorized")
-                    if self._resolve(user.id) is not backend:
+                    if self._resolve(user.id, session_id) is not backend:
                         rows = []
                 return web.json_response({"outstanding": rows}, headers=_HEADERS)
             if (
@@ -153,11 +155,11 @@ class _AttemptsView(HomeAssistantView):
 
 @callback
 def async_register_attempt_views(
-    hass: HomeAssistant, resolve: Callable[[str], Attempts | None]
+    hass: HomeAssistant, resolve: Callable[[str, str], Attempts | None]
 ) -> None:
     """Register once, by explicit opt-in, after HA HTTP setup.
 
-    The trusted resolver selects one enabled journal by explicit user binding,
+    The trusted resolver selects one enabled journal by HA user and session ID,
     never by request input, discovery, or implicit admin membership. The journal
     must recheck current channel bindings and generation on every operation.
     Binding revocation must update the journal callback synchronously, not just

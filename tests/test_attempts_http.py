@@ -56,9 +56,13 @@ class BoundJournal:
     enabled: bool = True
     fail: bool = False
 
-    def resolve(self, principal: str) -> attempts.Attempts | None:
+    session_id: str | None = None
+
+    def resolve(self, principal: str, session_id: str) -> attempts.Attempts | None:
         if self.fail:
             raise RuntimeError("synthetic binding failure detail")
+        if self.session_id and session_id != self.session_id:
+            return None
         return self.journal if self.enabled and principal == self.principal else None
 
     def bound(self, principal: str) -> tuple[str, ...]:
@@ -208,6 +212,28 @@ async def test_private_authenticated_seen_and_independent_revisions(
         hass_access_token,
     ):
         assert private not in caplog.text
+
+
+async def test_other_session_of_same_user_cannot_read_or_consume(
+    hass: HomeAssistant,
+    bound_journal: BoundJournal,
+    hass_client: Callable[[str], Awaitable[HAClient]],
+    hass_read_only_user: User,
+) -> None:
+    first, second = [
+        await hass.auth.async_create_refresh_token(
+            hass_read_only_user, client_id="https://example.invalid/"
+        )
+        for _ in range(2)
+    ]
+    bound_journal.session_id = first.id
+    owner = await hass_client(hass.auth.async_create_access_token(first))
+    other = await hass_client(hass.auth.async_create_access_token(second))
+    row, sibling = await _rows(owner)
+    assert await _rows(other) == []
+    _private(await other.post(SEEN, json={"handle": row["handle"]}), 404)
+    assert await _rows(owner) == [row, sibling]
+    _private(await owner.post(SEEN, json={"handle": row["handle"]}), 200)
 
 
 async def test_bearer_and_post_only(

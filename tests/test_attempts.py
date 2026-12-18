@@ -239,6 +239,73 @@ async def test_bad_evidence_holds_without_reset(
     assert await store.async_attempt(NORTH, ALICE, CHANNEL, send()) is None
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("instructions", ""),
+        ("instructions", " \t"),
+        ("instructions", "\u200b"),
+        ("instructions", "synthetic instructions "),
+        ("instructions", None),
+        ("instructions", ["bad"]),
+        ("affected_area", ""),
+        ("affected_area", "area\x00"),
+        ("action_link", "  "),
+        ("action_link", 1),
+        ("tier", []),
+        ("relation", {}),
+    ],
+)
+async def test_incomplete_update_does_not_replace_seen_revision(
+    backend: tuple[Context, attempts.Attempts], hass: HomeAssistant, field: str, value: object
+) -> None:
+    ctx, store = backend
+    ctx.set(NORTH)
+    assert await store.async_refresh()
+    assert await store.async_attempt(NORTH, ALICE, CHANNEL, send())
+    (row,) = await store.async_list(ALICE)
+    assert await store.async_seen(ALICE, row.handle)
+    path = journal_path(hass, ENTRY)
+    before = path.read_bytes()
+    ctx.set(SOUTH, replace(NORTH, source_time=11, **{field: value}))
+    assert not await store.async_refresh()
+    assert path.read_bytes() == before
+    assert await store.async_attempt(SOUTH, ALICE, CHANNEL, send()) is None
+    ctx.set(replace(NORTH, source_time=12))
+    assert await store.async_refresh()
+    assert await store.async_attempt(replace(NORTH, source_time=12), ALICE, CHANNEL, send()) is None
+    assert not await store.async_list(ALICE)
+
+
+async def test_attempt_rejects_non_integer_clock_and_mutable_collection(
+    backend: tuple[Context, attempts.Attempts],
+) -> None:
+    ctx, store = backend
+    ctx.set(NORTH)
+    assert await store.async_refresh()
+    invalid = replace(NORTH, source_time=10.0)
+    assert await store.async_attempt(invalid, ALICE, CHANNEL, send()) is None
+    ctx.snapshot = attempts.Snapshot("g1", 610, [NORTH])
+    assert not await store.async_refresh()
+
+
+async def test_time_type_change_invalidates_current_claim(
+    backend: tuple[Context, attempts.Attempts],
+) -> None:
+    ctx, store = backend
+    ctx.set(NORTH)
+    assert await store.async_refresh()
+    assert await store.async_attempt(NORTH, ALICE, CHANNEL, send())
+    (row,) = await store.async_list(ALICE)
+    # A float compares equal to the accepted integer, but cannot qualify.
+    ctx.set(replace(NORTH, source_time=10.0))
+    assert not await store.async_seen(ALICE, row.handle)
+    ctx.set(NORTH)
+    assert await store.async_refresh()
+    (current,) = await store.async_list(ALICE)
+    assert current.handle != row.handle
+
+
 @pytest.mark.parametrize("field", ["issuer", "feed"])
 async def test_source_namespace_drift_never_rearms_after_restart(
     hass: HomeAssistant, field: str

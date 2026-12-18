@@ -66,8 +66,9 @@ class Warning:
     """Qualified material fields of an individually eligible warning.
 
     Source time is a positive comparable integer within the issuer/feed identity.
-    Inputs are canonical upstream, including actionable links. They are not emitted
-    by this module. A material change must carry a strictly newer source time.
+    The provider must supply canonical, nonempty single-line material, including
+    a verified actionable link. This module checks shape, not meaning or origin.
+    A material change must carry a strictly newer source time.
     """
 
     issuer: str
@@ -310,16 +311,37 @@ async def async_remove_entry_journal(hass: HomeAssistant, entry: ConfigEntry) ->
     await asyncio.shield(task)
 
 
+def _typed_warning(warning: Warning) -> bool:
+    """Check immutable scalar types before equality (10.0 == 10 == 10+0j)."""
+    return (
+        type(warning) is Warning
+        and type(warning.source_time) is int
+        and all(
+            type(part) is str
+            for part in (
+                warning.issuer,
+                warning.feed,
+                warning.source_id,
+                warning.tier,
+                warning.relation,
+                warning.instructions,
+                warning.affected_area,
+                warning.action_link,
+            )
+        )
+    )
+
+
 def _observe(state: _State, warning: Warning) -> tuple[str, str]:
     if (
         not all(
-            isinstance(part, str) and _label(part) and part.isprintable() and part == part.strip()
+            _label(part) and part.isprintable() and part == part.strip()
             for part in (warning.issuer, warning.feed, warning.source_id)
         )
         or warning.tier not in {"advice", "watch_and_act", "emergency_warning"}
         or warning.relation not in {"inside", "nearby"}
         or any(
-            len(field) > 16384
+            not field or len(field) > 16384 or not field.isprintable() or field != field.strip()
             for field in (warning.instructions, warning.affected_area, warning.action_link)
         )
     ):
@@ -516,7 +538,9 @@ class Attempts:
             or not _label(current.generation)
             or not math.isfinite(current.valid_until)
             or not current.valid_until > self._clock()
+            or type(current.warnings) is not tuple
             or len(current.warnings) > _MAX_INCIDENTS
+            or not all(map(_typed_warning, current.warnings))
         ):
             return None
         return current
@@ -628,6 +652,7 @@ class Attempts:
                 state is None
                 or not self._matches()
                 or self._active is None
+                or not _typed_warning(warning)
                 or warning not in self._active.warnings
                 or not _label(principal)
                 or not _label(channel)

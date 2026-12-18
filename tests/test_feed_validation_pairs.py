@@ -123,7 +123,7 @@ def test_pair_conflicts_are_not_order_dependent(reverse: bool, changes: dict[str
         None,
         {"type": "MultiPolygon", "coordinates": []},
         _point(),
-        {"type": "Polygon", "coordinates": [[[150, -34], [151, -34], [151, -33], [150, -34]]]},
+        {"type": "Polygon", "coordinates": [[[150, -34], [151, -34], [151, -33], [149, -34]]]},
     ],
 )
 def test_distinct_shapes_outside_exact_pair_quarantined(reverse: bool, geometry: object) -> None:
@@ -133,6 +133,21 @@ def test_distinct_shapes_outside_exact_pair_quarantined(reverse: bool, geometry:
     validated = validate_search_feed(_feed(_card("a"), features=features))
     assert validated.malformed and "a" in validated.conflicting | validated.blocked
     assert not validated.features and not validated.emergencies
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_polygon_layer_is_not_card_geometry(reverse: bool) -> None:
+    point, area = _pair()
+    area["geometry"] = _card("a")["geometry"]
+    card = _card("a", geometry=_point(), cardBody={})
+    rows = [area, point] if reverse else [point, area]
+    result = validate_search_feed(_feed(card, features=rows))
+    assert not result.malformed
+    assert result.emergencies == [card]
+    assert result.features[0]["geometry"] == _point()
+    cast(dict[str, object], area["properties"])["alertType"] = "other"
+    conflict = validate_search_feed(_feed(card, features=rows))
+    assert conflict.malformed and not conflict.emergencies and not conflict.features
 
 
 def test_three_distinct_rows_quarantined() -> None:

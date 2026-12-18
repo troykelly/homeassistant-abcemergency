@@ -60,7 +60,7 @@ def _complementary_features(rows: list[dict[str, object]]) -> dict[str, object] 
     if not all(geometry_valid(geometry) for geometry in geometries):
         return None
     kinds = [cast(dict[str, object], geometry)["type"] for geometry in geometries]
-    if kinds not in (["Point", "MultiPolygon"], ["MultiPolygon", "Point"]):
+    if set(kinds) not in ({"Point", "Polygon"}, {"Point", "MultiPolygon"}):
         return None
     point, area = rows if kinds[0] == "Point" else rows[::-1]
     if not _same_json(

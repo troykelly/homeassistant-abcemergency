@@ -1,0 +1,42 @@
+name: Cold setup comparison
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: before
+          ref: 17909f0009fbf56f7fcdfab3aa73fdfa9d2c7e54
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: after
+          ref: b9b51082d2668b5df0e3c83d659c515c422341ac
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: |
+          python -m pip install --upgrade pip==26.3
+          python -m pip install --require-hashes -r requirements_test.lock
+      - run: python scripts/quiet_benchmark.py
+        env:
+          PYTHONHASHSEED: '0'
+          PYTHONDONTWRITEBYTECODE: '1'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cold-setup
+          path: measurements/*.json
+          retention-days: 14

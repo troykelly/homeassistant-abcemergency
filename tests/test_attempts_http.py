@@ -214,6 +214,81 @@ async def test_private_authenticated_seen_and_independent_revisions(
         assert private not in caplog.text
 
 
+@pytest.mark.parametrize("committed", [False, True], ids=["before-write", "after-write"])
+async def test_unconfirmed_seen_does_not_reveal_commit_or_rearm_attempts(
+    hass: HomeAssistant,
+    bound_journal: BoundJournal,
+    hass_client: Callable[[str], Awaitable[HAClient]],
+    hass_read_only_access_token: str,
+    monkeypatch: pytest.MonkeyPatch,
+    committed: bool,
+) -> None:
+    """The same HTTP responses can correspond to opposite durable Seen states."""
+    client = await hass_client(hass_read_only_access_token)
+    first, second = await _rows(client)
+    ctx = bound_journal
+    journal = ctx.journal
+    assert journal is not None
+    write = journal._disk.write
+
+    def interrupted(state: attempts._State) -> None:
+        if committed:
+            write(state)
+        raise OSError("synthetic journal interruption")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(journal._disk, "write", interrupted)
+        response = await client.post(SEEN, json={"handle": first["handle"]})
+    _private(response, 404)
+    assert await response.json() == {"error": "not_found"}
+    assert not journal.available
+    assert await _rows(client) == []
+    await journal.async_close()
+    reopened = await attempts.Attempts.async_open(
+        hass, ENTRY, enabled=True, current_snapshot=ctx.current, is_bound=ctx.bound
+    )
+    assert reopened is not None
+    ctx.journal = reopened
+    try:
+        assert await _rows(client) == []
+        assert await reopened.async_refresh()
+        rows = await _rows(client)
+        expected = [second] if committed else [first, second]
+        assert {(row["warning_ref"], row["revision"]) for row in rows} == {
+            (row["warning_ref"], row["revision"]) for row in expected
+        }
+        for old in (first, second):
+            _private(await client.post(SEEN, json={"handle": old["handle"]}), 404)
+        for warning in (NORTH, SOUTH):
+            assert (
+                await reopened.async_attempt(
+                    warning, ctx.principal, CHANNEL, lambda: pytest.fail("duplicate handoff")
+                )
+                is None
+            )
+    finally:
+        await reopened.async_remove()
+
+
+async def test_concurrent_seen_confirms_once_for_only_one_warning(
+    bound_journal: BoundJournal,
+    hass_client: Callable[[str], Awaitable[HAClient]],
+    hass_read_only_access_token: str,
+) -> None:
+    client = await hass_client(hass_read_only_access_token)
+    first, second = await _rows(client)
+    responses = await asyncio.gather(
+        *(client.post(SEEN, json={"handle": first["handle"]}) for _ in range(4))
+    )
+    assert sorted(response.status for response in responses) == [200, 404, 404, 404]
+    for response in responses:
+        _private(response, response.status)
+        assert await response.json() == (
+            {"seen": True} if response.status == 200 else {"error": "not_found"}
+        )
+    assert await _rows(client) == [second]
+
+
 async def test_other_session_of_same_user_cannot_read_or_consume(
     hass: HomeAssistant,
     bound_journal: BoundJournal,

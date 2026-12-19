@@ -603,8 +603,12 @@ the location even if its centre is outside the radius and it has no official tie
 
 The example briefly waits and checks that the same `off` transition still
 holds, with `none` on the highest alert level and `off` on both Emergency
-Warning and Inside Emergency Zone. A missing or disabled sensor blocks the
-message. If the check fails, it does not retry when coverage changes.
+Warning and Inside Emergency Zone. A missing sensor or one registered to a
+different entry blocks the message. Replace the trigger ID and all three IDs
+in the template. Check them again after renaming or replacing entities: the
+entry check cannot detect a wrong sensor from the same entry or all four IDs
+pointing to the wrong location. Use the integration entities directly, not
+template copies. If the check fails, it does not retry when coverage changes.
 Brief false clears, new warnings, and unavailable data can prevent the
 notification. This cannot recall a notification already sent, and the absence
 of alerts here is not proof of safety. Update and reload any copy of this
@@ -625,17 +629,17 @@ automation:
           milliseconds: 100
       - condition: template
         value_template: >-
-          {{ is_state(trigger.entity_id, 'off') and
-             states[trigger.entity_id].last_changed == trigger.to_state.last_changed }}
-      - condition: state
-        entity_id: sensor.abc_emergency_home_highest_alert_level
-        state: "none"
-      - condition: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        state: "off"
-      - condition: state
-        entity_id: binary_sensor.abc_emergency_home_inside_emergency_zone
-        state: "off"
+          {% set entry = config_entry_id(trigger.entity_id) %}
+          {% set level = 'sensor.abc_emergency_home_highest_alert_level' %}
+          {% set warning = 'binary_sensor.abc_emergency_home_emergency_warning' %}
+          {% set inside = 'binary_sensor.abc_emergency_home_inside_emergency_zone' %}
+          {{ entry is not none and
+             config_entry_id(level) == entry and
+             config_entry_id(warning) == entry and
+             config_entry_id(inside) == entry and
+             is_state(trigger.entity_id, 'off') and
+             states[trigger.entity_id].last_changed == trigger.to_state.last_changed and
+             is_state(level, 'none') and is_state(warning, 'off') and is_state(inside, 'off') }}
       - service: notify.mobile_app_your_phone
         data:
           title: "All Clear"

@@ -117,6 +117,41 @@ If a write failed partway through, earlier versions could leave a temporary file
 
 New successful writes request private file permissions for all entry types (owner only, `0600` on tested Linux systems). A read alone does not change an older file's permissions. Backup tools that run under a different account may lose access. Check backup coverage and restrict access to the configuration directory and backups. File permissions do not encrypt the contents or restrict Home Assistant itself.
 
+### Check for recovery files without printing names
+
+When Home Assistant cannot decode a history file, it can rename it and start
+again. **Removing the entry does not remove that recovery file.** In synthetic
+Person tests on Core 2024.12.0, 2026.2.3 and 2026.10.4, the renamed file kept
+the original bytes and permissions, including older group and other read bits.
+The log and a Home Assistant repair also referenced the path, which includes
+the entry ID. Treat those as private too. Keep recovery files available for
+restore. Check who can access the directory and any backups with your administrator.
+
+To check a trusted, offline Linux copy that preserves permissions, open a
+terminal in the copied configuration directory (the parent of `.storage`).
+Use Python 3.12 or later. Download [history_counts.py](../scripts/history_counts.py)
+from the repository, not the HACS ZIP. Keep it outside the copy. Substitute
+its absolute path below. Do not upload your configuration.
+
+```sh
+python3 -I -S /path/to/history_counts.py
+```
+
+The script checks filenames and permission bits without opening history files
+or changing them. It requires a regular `core.config_entries` file as a check
+on the directory. An incomplete check gives no counts. Keep the counts private.
+
+- `matching`: regular files starting with `abcemergency_seen_incidents_`, across
+  **all** entry types, including possible recovery files and manual copies.
+- `recovery_names`: how many of those names contain `.corrupt.`.
+- `group_or_other_read`: how many matching files have a group or other read bit.
+  This can overlap with `recovery_names`. It does not measure actual access.
+
+These are filename clues, not proof that a file is unused or safe to remove.
+Zero does not prove erasure. The check cannot identify a person, distinguish
+an active file from an orphan, or cover renamed copies outside that prefix,
+temporary files, traces, logs, Recorder or backups elsewhere.
+
 ## Automation traces
 
 Recorder filters do not control automation traces. A trace can include the trigger's live attributes, such as the distance to an incident, and the rendered alert. Home Assistant can save these traces when it stops and restore them after a restart. Treat trace downloads and backups as private.

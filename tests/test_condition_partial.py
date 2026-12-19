@@ -115,7 +115,9 @@ async def _add_zone(hass: HomeAssistant, point: tuple[float, float]) -> MockConf
     )
 
 
-async def _passes(hass: HomeAssistant, hazard: str | None = None) -> tuple[bool, bool]:
+async def _listen(
+    hass: HomeAssistant, trigger: dict[str, object], hazard: str | None = None
+) -> list[str]:
     """Run one automation behind the condition and one behind its negation."""
     options: dict[str, object] = {"config_entry_id": "watched"}
     if hazard is not None:
@@ -137,7 +139,7 @@ async def _passes(hass: HomeAssistant, hazard: str | None = None) -> tuple[bool,
                 {
                     "id": name,
                     "alias": name,
-                    "triggers": [{"trigger": "event", "event_type": RUN}],
+                    "triggers": [trigger],
                     "conditions": [item],
                     "actions": [{"event": RAN, "event_data": {"name": name}}],
                 }
@@ -149,9 +151,54 @@ async def _passes(hass: HomeAssistant, hazard: str | None = None) -> tuple[bool,
     for name in conditions:
         state = hass.states.get(f"automation.{name}")
         assert state is not None and state.state == "on"
+    return ran
+
+
+async def _passes(hass: HomeAssistant, hazard: str | None = None) -> tuple[bool, bool]:
+    ran = await _listen(hass, {"trigger": "event", "event_type": RUN}, hazard)
     hass.bus.async_fire(RUN)
     await hass.async_block_till_done()
     return "covered" in ran, "negated" in ran
+
+
+@pytest.mark.parametrize("before", ["complete", "partial", "failed"])
+@pytest.mark.parametrize("partial", [False, True])
+async def test_zone_entry_condition_sees_the_published_warning(
+    hass: HomeAssistant, feed: Feed, before: str, partial: bool
+) -> None:
+    entry = await _add_zone(hass, BORDER)
+    ran = await _listen(
+        hass, {"trigger": "abcemergency.warning_entered", "options": {"config_entry_id": "watched"}}
+    )
+    if before != "complete":
+        feed.failed = {"vic"} if before == "partial" else {"nsw", "vic"}
+        await _poll(hass, entry)
+        assert hass.data[DOMAIN][entry.entry_id].last_update_success is (before == "partial")
+
+    feed.failed = {"vic"} if partial else set()
+    feed.warnings = [_warning(BORDER)]
+    await _poll(hass, entry)
+    assert ran == ["covered"]
+    await _poll(hass, entry)
+    assert ran == ["covered"]
+
+
+async def test_zone_exit_callback_sees_the_current_snapshot(
+    hass: HomeAssistant, feed: Feed
+) -> None:
+    feed.warnings = [_warning(BORDER)]
+    entry = await _add_zone(hass, BORDER)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    seen: list[bool] = []
+
+    @callback
+    def on_exit(_: Event) -> None:
+        seen.append(bool(coordinator.data.containing_incidents))
+
+    hass.bus.async_listen("abc_emergency_exited_polygon", on_exit)
+    feed.warnings = []
+    await _poll(hass, entry)
+    assert seen == [False]
 
 
 async def _poll(hass: HomeAssistant, entry: MockConfigEntry) -> None:

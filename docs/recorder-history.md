@@ -57,6 +57,54 @@ recorder:
 ```
 This excludes history for all matching ABC Emergency markers, including state/zone markers, while leaving live marker entities available. Excluding a statistics-capable sensor may stop new statistics only if the installed Recorder version considers excluded entities ineligible; verify separately. Existing statistics require the explicit statistics-clear procedure above, and global Recorder retention purge is not a targeted substitute. If only person-associated markers are to be excluded, use the stable source-name slug in that installation's `geo_location.abc_emergency_<person-slug>_*` IDs; confirm the actual IDs in Developer Tools because renaming/configuration can affect them.
 
+## Count remaining SQLite rows without printing locations
+
+Use this check **before and after** a change to Recorder filters or a purge.
+It does not delete anything. Work on a trusted, consistent offline copy of
+the SQLite database. Do not copy just the main file from a running system:
+recent rows can still be in the write-ahead log. Use a supported backup and
+restore it in isolation. Keep the copy and results private. Do not upload them.
+
+Use Python 3.12 or later with SQLite JSON support. Download
+[the counts query](../scripts/recorder_counts.sql) from the same repository
+version. It is not in the HACS ZIP. Put it next to the offline database named
+`copy.db`. Save this code as `count_rows.py` there. In a private terminal,
+run `python3 -I count_rows.py` from that directory. Enter one exact entity ID
+at the prompt, not a glob. The script stops if it cannot hide your input.
+
+```python
+import getpass, sqlite3, warnings
+from pathlib import Path
+from contextlib import closing
+
+sql = Path("recorder_counts.sql").read_text(encoding="utf-8")
+warnings.simplefilter("error", getpass.GetPassWarning)
+entity = getpass.getpass("Exact entity ID: ")
+with closing(sqlite3.connect(Path("copy.db").resolve().as_uri() + "?mode=ro", uri=True)) as db:
+    db.row_factory = sqlite3.Row
+    row = db.execute(sql, {"entity_id": entity}).fetchone()
+    print(dict(row) if row else "No result. Check the entity ID.")
+```
+
+Repeat for the tracked person, their location sources, the integration's
+entities, each marker and the `warning_activity` anchor. Include old and
+renamed IDs. A rename may move history. An ID can also have had several owners.
+
+- `state_rows` counts all matching state rows, including `unavailable`.
+- `short_term_rows` and `long_term_rows` count statistics under that ID.
+- `linked_abc_events` counts `abc_emergency_*` events whose stored `entity_id`
+  string equals the ID. Check the anchor, not just the distance sensor.
+- `unresolved_abc_events_all_entries` counts events in that group with no
+  simple entity ID, including missing data. This total covers **all entries**.
+  Do not add it across runs or assume these events belong to the person.
+
+These are totals for the whole copy. Compare equivalent copies after a known
+change. Old rows can expire as new rows arrive. A zero is **not proof of erasure**:
+the query checks only the current normalized Recorder tables, not old inline
+data, references in other payloads, metadata alone, traces, backups or free
+disk space. A typo can also give zeros. Check a known recorded ID as a control.
+An error or missing result is not zero. This check is not for MariaDB or PostgreSQL.
+
 ## Incident history outside Recorder
 
 ABC Emergency keeps a file for each entry in Home Assistant's `.storage` directory. It uses incident IDs and UTC times to avoid repeat announcements after a restart. Recorder filters and purges do not affect this file.

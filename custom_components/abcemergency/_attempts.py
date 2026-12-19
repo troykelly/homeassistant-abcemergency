@@ -325,6 +325,14 @@ def _disk(hass: HomeAssistant, key: str) -> _Disk:
     return _Disk(Path(hass.config.path(STORAGE_DIR, key)))
 
 
+async def async_close_entry_journal(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Fence an unloaded entry before draining I/O. Do not delete its journal."""
+    owner = hass.data.get(_OWNERS, {}).get(_journal_key(entry.entry_id))
+    if owner is not None and owner._entry is entry:
+        owner._retire()
+        await asyncio.shield(hass.async_create_task(owner.async_close()))
+
+
 async def async_remove_entry_journal(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Retire and unlink one entry's journal without loading or creating it."""
     key = _journal_key(entry.entry_id)

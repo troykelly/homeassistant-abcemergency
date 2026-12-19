@@ -188,6 +188,71 @@ async def test_fixed_session_views(
         await journal.async_close()
 
 
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize("during_write", [False, True])
+async def test_reload_releases_owner_without_rearming(
+    hass: HomeAssistant,
+    zone: MockConfigEntry,
+    session: RefreshToken,
+    monkeypatch: pytest.MonkeyPatch,
+    during_write: bool,
+) -> None:
+    """Unload must drain the old owner and keep its durable duplicate fence."""
+    user = session.user
+    grant = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    current = snapshot()
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None and await journal.async_refresh()
+    calls: list[str] = []
+
+    def send() -> attempts.Outcome:
+        calls.append("sent")
+        return attempts.Outcome.UNKNOWN
+
+    if during_write:
+        saved = asyncio.Event()
+        release = asyncio.Event()
+        save = journal._save
+
+        async def pause(state: attempts._State) -> bool:
+            result = await save(state)
+            saved.set()
+            await release.wait()
+            return result
+
+        monkeypatch.setattr(journal, "_save", pause)
+        attempt = hass.async_create_task(journal.async_attempt(NORTH, user.id, CHANNEL, send))
+        await asyncio.wait_for(saved.wait(), 5)
+        reload_entry = hass.async_create_task(hass.config_entries.async_reload(zone.entry_id))
+        try:
+            async with asyncio.timeout(5):
+                while journal.available and not reload_entry.done():
+                    await asyncio.sleep(0)
+            assert not reload_entry.done()
+        finally:
+            release.set()
+        assert await attempt is None
+        assert await reload_entry
+    else:
+        assert (
+            await journal.async_attempt(NORTH, user.id, CHANNEL, send) is attempts.Outcome.UNKNOWN
+        )
+        (row,) = await journal.async_list(user.id)
+        assert await hass.config_entries.async_reload(zone.entry_id)
+        assert not await journal.async_seen(user.id, row.handle)
+    assert not journal.available
+    assert not grant.channels(user.id)
+    fresh = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
+    assert fresh is not None
+    reopened = await fresh.async_open(lambda: current)
+    assert reopened is not None and await reopened.async_refresh()
+    assert not await reopened.async_list(user.id)
+    assert await reopened.async_attempt(NORTH, user.id, CHANNEL, send) is None
+    assert calls == ([] if during_write else ["sent"])
+    await reopened.async_close()
+
+
 async def test_no_implicit_grant(
     hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, hass_admin_user: User
 ) -> None:

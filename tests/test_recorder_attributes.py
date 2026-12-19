@@ -584,12 +584,14 @@ async def test_person_mode_recorder_exposes_location_derived_states(
         )
 
 
+@pytest.mark.parametrize("severity", ["extreme", "Synthetic ridge sector 43"])
 async def test_nearest_distance_history_does_not_name_person_incident(
     async_test_recorder: RecorderContext,
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
     mock_config_entry_data_person: dict[str, object],
     mock_config_entry_data_zone: dict[str, object],
+    severity: str,
 ) -> None:
     """Do not save a direct location reference beside the exact Person distance (#276)."""
     freezer.move_to("2026-01-10 00:00:00+00:00")
@@ -649,6 +651,7 @@ async def test_nearest_distance_history_does_not_name_person_incident(
     stamp = "2026-01-09T23:59:57.314159+00:00"
     feed = _feed(stamp, "extreme")
     card = _emergency(SMALL_ID, 360, "extreme", stamp)
+    card["alertLevelInfoPrepared"]["level"] = severity
     card["eventLabelPrepared"] = {"icon": "district-icon", "labelText": "Synthetic ridge"}
     card["cardBody"] = {
         "status": "Fire at Synthetic pass",
@@ -731,6 +734,14 @@ async def test_nearest_distance_history_does_not_name_person_incident(
             )
             assert any(details <= attrs.keys() for _, attrs in recorded[fixed])
             rows = recorded[original] + recorded[renamed]
+            for entity_id in (renamed, renamed_marker, fixed, fixed_marker):
+                assert hass.states.get(entity_id).attributes["hazard_severity"] == severity
+            for history in (recorded[fixed], markers[fixed_marker]):
+                assert any(attrs.get("hazard_severity") == severity for _, attrs in history)
+            assert {
+                kind: [value for value, attrs in history if "hazard_severity" in attrs]
+                for kind, history in (("nearest", rows), ("marker", marker_rows))
+            } == {"nearest": [], "marker": []}
             assert (
                 len({float(value) for value, _ in rows if value not in {"unknown", "unavailable"}})
                 >= 2

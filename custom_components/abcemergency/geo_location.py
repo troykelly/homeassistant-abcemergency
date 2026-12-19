@@ -345,6 +345,7 @@ class ABCEmergencyPersonGeolocationEvent(ABCEmergencyGeolocationEvent):
             # The entry label, free-form card fields and exact source time
             # can identify a public warning even on a renamed marker.
             "source",
+            "hazard_severity",
             "event_type",
             "event_icon",
             "status",

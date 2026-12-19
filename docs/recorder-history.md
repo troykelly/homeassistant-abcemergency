@@ -11,6 +11,7 @@ ABC Emergency entities publish their full attributes in the live state, for map 
 | `geo_location` markers | `geojson`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction`, `latitude`, `longitude` |
 | Person marker distance rows (additional exclusions) | `friendly_name`, `warning_url`, `agency`, `area_description`, `summary`, `source_name`, `source_url`, `abc_radio_station`, `abc_radio_url` |
 | Person marker distance rows (entry and feed details) | `source`, `event_type`, `event_icon`, `status`, `size`, `updated` |
+| Person marker and nearest incident distance rows | `hazard_severity` |
 | Sensors | `incidents`, `notification_incident`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction`, `distance_km`, `nearest_distance_km`, `nearest_direction`, `entity_ids` |
 | Person nearest incident sensor (additional exclusions) | `headline`, `contains_point`, `event_type`, `area_description`, `summary`, `source_name`, `source_url`, `abc_radio_station`, `abc_radio_url` |
 | Binary sensors | `incidents` (including nested `instructions` and `warning_age_text`); person-mode also excludes `nearest_distance_km`, `nearest_direction`, `nearest_headline`, `headline`, `containing_entity_ids` |
@@ -20,6 +21,8 @@ These attributes remain available in live states but are omitted from new rows w
 Other attributes can remain in Recorder. These include counts, warning levels and tiers. Zone and State entries can also retain marker coordinates, incident headlines and marker references where published. Availability, incident presence and the Home Assistant size limit affect which attributes exist on an individual row. Native entity state values are still recorded normally.
 
 ## Person-location privacy limitation
+
+The raw `hazard_severity` attribute can contain arbitrary feed text, not just a known severity. New Person marker and nearest incident history omits it even for familiar values like `extreme`. History tools cannot recover that attribute from the official warning tier: the two can differ. Live attributes and the separate highest hazard severity sensor are unchanged.
 
 **Person nearest incident history still contains the exact distance.** New rows no longer put the incident headline, type, area, summary, source, local radio details or point-in-polygon result next to that distance. History tools that rely on those fields lose that detail. Live values and Zone history are unchanged. Old rows are not rewritten. A history query can include an older state at the start of the selected period. Check the time of the original write when verifying the change.
 

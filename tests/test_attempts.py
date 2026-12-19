@@ -13,6 +13,7 @@ from time import monotonic
 from typing import cast
 
 import pytest
+from atomicwrites import AtomicWriter
 from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -395,6 +396,52 @@ async def test_valid_json_damage_cannot_rearm(hass: HomeAssistant, damage: str) 
     await restored.async_close()
 
 
+@pytest.mark.parametrize("after_replace", [False, True])
+async def test_private_reservation_write_failure(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    after_replace: bool,
+) -> None:
+    """Neither a failed rename nor an ambiguous commit may log a journal identity."""
+    ctx = Context()
+    ctx.set(NORTH)
+    store = await ctx.open(hass)
+    assert store is not None and await store.async_refresh()
+    path = journal_path(hass, ENTRY)
+    before = path.read_bytes()
+    commit = AtomicWriter.commit
+
+    def fail(writer: AtomicWriter, stream: object) -> None:
+        if after_replace:
+            commit(writer, stream)
+        raise OSError(5, "synthetic storage failure", str(path))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AtomicWriter, "commit", fail)
+        assert (
+            await store.async_attempt(NORTH, ALICE, CHANNEL, lambda: pytest.fail("handoff")) is None
+        )
+    assert not store.available
+    await store.async_close()
+    assert (before != path.read_bytes()) is after_replace
+    assert S_IMODE(path.stat().st_mode) == 0o600
+    restored = await ctx.open(hass, initialize=False)
+    assert restored is not None and await restored.async_refresh()
+    if after_replace:
+        (row,) = await restored.async_list(ALICE)
+        assert row.outcome is attempts.Outcome.UNKNOWN
+        assert (
+            await restored.async_attempt(NORTH, ALICE, CHANNEL, lambda: pytest.fail("duplicate"))
+            is None
+        )
+    else:
+        assert await restored.async_list(ALICE) == ()
+    await restored.async_close()
+    assert path.name not in caplog.text
+    assert "synthetic storage failure" not in caplog.text
+
+
 async def test_v2_upgrade_before_use(hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch) -> None:
     ctx = Context()
     ctx.set(NORTH)
@@ -413,7 +460,7 @@ async def test_v2_upgrade_before_use(hass: HomeAssistant, monkeypatch: pytest.Mo
         raise OSError
 
     with monkeypatch.context() as patch:
-        patch.setattr(attempts, "write_utf8_file_atomic", fail)
+        patch.setattr(AtomicWriter, "commit", fail)
         with pytest.raises(attempts.AttemptsUnavailable):
             await ctx.open(hass, initialize=False)
     assert path.read_bytes() == before

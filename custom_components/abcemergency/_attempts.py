@@ -25,13 +25,14 @@ from functools import partial
 from pathlib import Path
 from stat import S_IMODE, S_ISREG
 from time import monotonic
-from typing import cast
+from typing import BinaryIO, cast
 from weakref import WeakValueDictionary
 
+# Core ships the untyped package; the isolated hook does not flag that import.
+from atomicwrites import AtomicWriter  # type: ignore[import-untyped,unused-ignore]
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import STORAGE_DIR
-from homeassistant.util.file import WriteError, write_utf8_file_atomic
 from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN
@@ -218,7 +219,8 @@ class _Disk:
     """Strict HA private storage, with synchronous failure visibility.
 
     Store.async_load may report corruption as missing and Store.async_save may
-    defer or absorb writes. Use HA's fsync-backed atomic file utility directly.
+    defer or absorb writes. Use the same fsync-backed writer as HA's file helper
+    without its error logging: even the filename is a stable entry identifier.
     One Home Assistant process must own the config directory.
 
     The v3 checksum detects accidental damage and misplaced journals. It cannot
@@ -288,7 +290,10 @@ class _Disk:
         encoded = json.dumps(payload, separators=(",", ":")).encode("ascii")
         if len(encoded) > _MAX_BYTES:
             raise ValueError
-        write_utf8_file_atomic(str(self.path), encoded, private=True, mode="wb")
+        # Keep the private temporary file's owner-only mode on replacement.
+        stream: BinaryIO
+        with AtomicWriter(str(self.path), mode="wb", overwrite=True).open() as stream:
+            stream.write(encoded)
 
     def remove(self) -> None:
         self.path.unlink(missing_ok=True)
@@ -498,7 +503,7 @@ class Attempts:
         except asyncio.CancelledError:
             await store.async_close()
             raise
-        except (OSError, ValueError, TypeError, RecursionError, WriteError):
+        except (OSError, ValueError, TypeError, RecursionError):
             await store.async_close()
             raise AttemptsUnavailable from None
         if not store._is_available():
@@ -519,7 +524,7 @@ class Attempts:
 
     async def _finish(self) -> None:
         if self._pending is not None:
-            with suppress(OSError, ValueError, TypeError, RecursionError, WriteError):
+            with suppress(OSError, ValueError, TypeError, RecursionError):
                 await asyncio.shield(self._pending)
             self._pending = None
 
@@ -575,7 +580,7 @@ class Attempts:
             await self._io(self._disk.write, state)
             self._state = state
             committed = True
-        except (OSError, ValueError, WriteError):
+        except (OSError, ValueError):
             return False
         finally:
             if not committed:

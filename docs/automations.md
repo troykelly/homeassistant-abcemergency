@@ -1476,6 +1476,19 @@ The visual automation editor offers these choices for one ABC Emergency entry:
 - **Currently covered by a warning** (`currently_covered`): true while the latest snapshot shows a covering warning. It never fetches the feed. It raises an explicit error when the data is unavailable.
 
 Each option takes a config entry and an optional hazard (`event_type`).
+Omit the hazard or use an empty string (`""`) to match all hazards for that
+entry. Other values must match exactly, including case and spaces. A space
+is not an empty string. An incorrect filter can silence warnings.
+
+**Before upgrading**, check automations with `event_type: ""` in these three
+options. They previously matched only an empty hazard. Actions may now start
+running, and a negated condition may stop passing. Disable the automation if
+you do not want it to run. Set a specific hazard if you only want one type.
+
+For simultaneous warnings use `queued` mode if actions must run in order.
+The default `single` mode can skip actions. Queues have a limit and do not
+survive a restart. In an action, `trigger.incident_id` and `trigger.headline`
+refer to the warning that caused that run.
 
 **Do not use this condition to declare an all-clear or to suppress a warning.**
 It checks the last published result, not the person's position right now.

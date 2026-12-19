@@ -225,6 +225,94 @@ async def _poll(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     await hass.async_block_till_done()
 
 
+async def test_empty_hazard_does_not_invert_a_reported_warning(
+    hass: HomeAssistant, feed: Feed
+) -> None:
+    feed.warnings = [_warning(BORDER)]
+    await _add_zone(hass, BORDER)
+    assert await _passes(hass, "") == (True, False)
+
+
+@pytest.mark.parametrize("hazard", [None, "", "Flood", " "])
+@pytest.mark.parametrize("kind", ["warning_entered", "warning_escalated"])
+async def test_optional_hazard_keeps_matching_incident_details(
+    hass: HomeAssistant, feed: Feed, kind: str, hazard: str | None
+) -> None:
+    """Run both triggers through HA with two warnings and an unrelated entry."""
+    entry = await _add_zone(hass, BORDER)
+    options = {"config_entry_id": entry.entry_id}
+    if hazard is not None:
+        options["event_type"] = hazard
+    ran: list[tuple[str, str]] = []
+
+    @callback
+    def record(event: Event) -> None:
+        ran.append((event.data["key"], event.data["title"]))
+
+    hass.bus.async_listen(RAN, record)
+    assert await async_setup_component(
+        hass,
+        "automation",
+        {
+            "automation": {
+                "alias": "hazards",
+                "mode": "queued",
+                "triggers": [{"trigger": f"abcemergency.{kind}", "options": options}],
+                "actions": [
+                    {
+                        "event": RAN,
+                        "event_data": {
+                            "key": "{{ trigger.incident_id }}",
+                            "title": "{{ trigger.headline }}",
+                        },
+                    }
+                ],
+            }
+        },
+    )
+    await hass.async_block_till_done()
+    assert hass.states.is_state("automation.hazards", "on")
+    for suffix in ("entered_polygon", "containment_severity_changed"):
+        hass.bus.async_fire(
+            f"abc_emergency_{suffix}",
+            {
+                "config_entry_id": "other",
+                "incident_id": "foreign",
+                "headline": "Other",
+                "event_type": "Flood",
+                "escalated": True,
+            },
+        )
+    flood = {
+        **_warning(BORDER, "Flood"),
+        "id": "two",
+        "headline": "Second warning",
+        "to": "/emergency/warning/two",
+    }
+    feed.warnings = [_warning(BORDER), flood]
+    await _poll(hass, entry)
+    if kind == "warning_escalated":
+        assert not ran
+        feed.warnings = [
+            {
+                **item,
+                "alertLevelInfoPrepared": {
+                    "level": "extreme",
+                    "text": "Emergency",
+                    "style": "extreme",
+                },
+            }
+            for item in feed.warnings
+        ]
+        await _poll(hass, entry)
+    expected = [("one", "Headline one"), ("two", "Second warning")]
+    if hazard == "Flood":
+        expected = expected[1:]
+    elif hazard == " ":
+        expected = []
+    assert sorted(ran) == expected
+
+
 async def test_complete_feed_without_warning_is_not_covered(
     hass: HomeAssistant, feed: Feed
 ) -> None:

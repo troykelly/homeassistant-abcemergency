@@ -6,6 +6,7 @@ All feeds are synthetic. References are ``entity_ids`` on sensors and
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import weakref
 from datetime import UTC, datetime
@@ -313,6 +314,52 @@ async def test_absent_incident_is_not_referenced_but_kept(
     assert state.attributes["longitude"] == pytest.approx(151.27)
     assert hass.states.get(cleared) is None
     _assert_refs(hass, entry)
+
+
+@pytest.mark.parametrize("omitted", [True, False])
+async def test_renamed_marker_rejoins_latest_snapshot(
+    hass: HomeAssistant, client: MagicMock, omitted: bool
+) -> None:
+    """A poll while detached must not leave stale coordinates on the renamed marker."""
+    entry = _entry(hass, "Home")
+    await _setup(hass, entry)
+    before = _marker(hass, entry, NEARBY)
+    after = "geo_location.renamed_during_poll"
+    paused, resume = asyncio.Event(), asyncio.Event()
+    original = ABCEmergencyGeolocationEvent.async_added_to_hass
+
+    async def delayed(marker: ABCEmergencyGeolocationEvent) -> None:
+        paused.set()
+        await resume.wait()
+        await original(marker)
+
+    with patch.object(ABCEmergencyGeolocationEvent, "async_added_to_hass", delayed):
+        er.async_get(hass).async_update_entity(before, new_entity_id=after)
+        try:
+            await asyncio.wait_for(paused.wait(), 5)
+            feed = _feed([COVERING] if omitted else BOTH)
+            if not omitted:
+                feed["emergencies"][0].update(
+                    headline="New report",
+                    geometry={"type": "Point", "coordinates": [151.27, -33.92]},
+                )
+            client.async_get_emergencies_by_state = AsyncMock(return_value=feed)
+            await hass.data[DOMAIN][entry.entry_id].async_refresh()
+        finally:
+            resume.set()
+        await hass.async_block_till_done()
+
+    state = hass.states.get(after)
+    assert state is not None and hass.states.get(before) is None
+    if omitted:
+        assert state.state == STATE_UNAVAILABLE
+        assert "latitude" not in state.attributes and "longitude" not in state.attributes
+        assert _nearby_refs(hass, entry) == []
+    else:
+        assert state.attributes["latitude"] == pytest.approx(-33.92)
+        assert state.attributes["longitude"] == pytest.approx(151.27)
+        assert state.attributes["friendly_name"] == "New report"
+        assert _nearby_refs(hass, entry) == [after]
 
 
 async def test_disabled_or_removed_marker_is_omitted(

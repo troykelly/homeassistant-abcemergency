@@ -285,6 +285,9 @@ class ABCEmergencyGeolocationEvent(
         HA removes and re-adds an entity on rename, so this also covers renames.
         """
         await super().async_added_to_hass()
+        # Admission can follow a poll we missed while detached. Sync before
+        # publishing the reference or letting HA write the first state.
+        self._sync_incident()
         self.async_on_remove(
             self.coordinator.marker_ids.async_add(self._incident_id, self.entity_id)
         )
@@ -292,6 +295,11 @@ class ABCEmergencyGeolocationEvent(
     @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
+        self._sync_incident()
+        self.async_write_ha_state()
+
+    def _sync_incident(self) -> None:
+        """Read the current snapshot without publishing an intermediate state."""
         # Look up this incident in the shared per-refresh index (issue #135)
         # instead of scanning the feed for this marker's own ID.
         # Preserve identity and the last display name, not the entire omitted
@@ -299,7 +307,6 @@ class ABCEmergencyGeolocationEvent(
         self._incident = self._index.lookup(self.coordinator.data).get(self._incident_id)
         if self._incident is not None:
             self._attr_name = self._incident.headline
-        self.async_write_ha_state()
 
 
 class ABCEmergencyPersonGeolocationEvent(ABCEmergencyGeolocationEvent):

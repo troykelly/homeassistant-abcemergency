@@ -72,10 +72,17 @@ if HAS_CLASS_CONDITION_API:
                 )
             if not data.location_available:
                 raise ConditionErrorMessage("currently_covered", "location unavailable")
-            return any(
+            if any(
                 self._event_type is None or incident.event_type == self._event_type
                 for incident in data.containing_incidents
-            )
+            ):
+                return True
+            # A missing match on a partial poll must not satisfy a NOT condition.
+            if data.feed_incomplete:
+                raise ConditionErrorMessage(
+                    "currently_covered", "incomplete feed; coverage unknown"
+                )
+            return False
 
         async def async_get_checker(self) -> ConditionChecker:
             """Return the checker for Core before 2026.10, which has no native checker."""

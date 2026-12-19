@@ -7,14 +7,18 @@ as markers on the Home Assistant map.
 from __future__ import annotations
 
 import logging
+from hashlib import sha256
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from homeassistant.components.geo_location import GeolocationEvent
 from homeassistant.const import STATE_UNAVAILABLE, UnitOfLength
 from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import slugify
+from homeassistant.util.hass_dict import HassKey
 
 from .const import (
     CONF_INSTANCE_TYPE,
@@ -25,7 +29,7 @@ from .const import (
     GeoJSONPolygon,
 )
 from .coordinator import ABCEmergencyCoordinator
-from .entity import entity_source_for_entry
+from .entity import entity_source_for_entry, scoped_marker_prefix
 from .models import CoordinatorData, EmergencyIncident
 from .warning_levels import format_warning_age, warning_status_label
 
@@ -114,6 +118,7 @@ class ABCEmergencyGeolocationEvent(
 ):
     """Geo location event for an emergency incident."""
 
+    _attr_unique_id: str
     _attr_should_poll = False
     _attr_unit_of_measurement = UnitOfLength.KILOMETERS
     # Keep geometry and derived warning age live, but not in Recorder history.
@@ -286,6 +291,10 @@ class ABCEmergencyGeolocationEvent(
         HA removes and re-adds an entity on rename, so this also covers renames.
         """
         await super().async_added_to_hass()
+        if (pending := self.coordinator.hass.data.get(_PENDING)) and pending.get(
+            self._attr_unique_id
+        ) is self:
+            del pending[self._attr_unique_id]
         self._omitted_state = None
         # Admission can follow a poll we missed while detached. Sync before
         # publishing the reference or letting HA write the first state.
@@ -353,6 +362,11 @@ class ABCEmergencyPersonGeolocationEvent(ABCEmergencyGeolocationEvent):
     )
 
 
+_PENDING: HassKey[WeakValueDictionary[str, ABCEmergencyGeolocationEvent]] = HassKey(
+    f"{DOMAIN}_pending_markers"
+)
+
+
 class ABCEmergencyGeoLocationManager:
     """Submit new geo location entities to Home Assistant once per entry load."""
 
@@ -363,6 +377,7 @@ class ABCEmergencyGeoLocationManager:
         async_add_entities: AddEntitiesCallback,
         instance_source: str = "abc_emergency",
         person_mode: bool = False,
+        entry_id: str | None = None,
     ) -> None:
         """Initialize the manager.
 
@@ -373,6 +388,8 @@ class ABCEmergencyGeoLocationManager:
             instance_source: The source identifier for this instance (e.g., abc_emergency_your_zone).
         """
         self._hass = hass
+        self._entry_id = entry_id
+        self._pending = hass.data.setdefault(_PENDING, WeakValueDictionary())
         self._coordinator = coordinator
         self._async_add_entities = async_add_entities
         self._instance_source = instance_source
@@ -400,10 +417,43 @@ class ABCEmergencyGeoLocationManager:
                 )
                 for incident_id in new_ids
             ]
+            if self._entry_id is not None:
+                for marker in new_entities:
+                    self._reserve_identity(marker, self._entry_id)
             self._async_add_entities(new_entities)
             # HA owns admitted entities. Keep the IDs even across omissions
             # (#124), without holding objects HA rejected or later detached.
             self._submitted_ids.update(new_ids)
+
+    def _reserve_identity(self, marker: ABCEmergencyGeolocationEvent, entry_id: str) -> None:
+        """Resolve ownership before HA can adopt another entry's registry row."""
+        registry = er.async_get(self._hass)
+        legacy = marker._attr_unique_id
+        scoped = scoped_marker_prefix(entry_id) + marker._incident_id.encode().hex()
+        # Keep a scoped identity even when the original owner has since gone.
+        # Core also restores customizations for recently deleted unique IDs.
+        deleted = registry.deleted_entities
+        existing = registry.async_get_entity_id("geo_location", DOMAIN, legacy)
+        if existing is not None:
+            if registry.entities[existing].config_entry_id == entry_id:
+                return
+        elif (
+            (prior := deleted.get(("geo_location", DOMAIN, legacy))) is None
+            or prior.config_entry_id == entry_id
+        ) and not (
+            legacy in self._pending
+            or registry.async_get_entity_id("geo_location", DOMAIN, scoped)
+            or ("geo_location", DOMAIN, scoped) in deleted
+        ):
+            # Two callbacks can submit before either entity is registered.
+            # Do not keep rejected or detached marker payloads alive.
+            self._pending[legacy] = marker
+            return
+
+        marker._attr_unique_id = scoped
+        # A rename can free the original slug while its history still exists.
+        suffix = sha256(scoped.encode()).hexdigest()[:20]
+        marker.entity_id = f"{marker.entity_id[:230].rstrip('_')}_{suffix}"
 
 
 async def async_setup_entry(
@@ -429,6 +479,7 @@ async def async_setup_entry(
         async_add_entities,
         instance_source=instance_source,
         person_mode=entry.data.get(CONF_INSTANCE_TYPE) == INSTANCE_TYPE_PERSON,
+        entry_id=entry.entry_id,
     )
 
     # Initial population

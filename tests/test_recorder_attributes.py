@@ -559,6 +559,12 @@ async def test_nearest_distance_history_does_not_name_person_incident(
     renamed_marker = "geo_location.renamed_private_marker"
     fixed_marker = "geo_location.abc_emergency_home_synthetic_small"
     marker_details = {
+        "source",
+        "event_type",
+        "event_icon",
+        "status",
+        "size",
+        "updated",
         "friendly_name",
         "warning_url",
         "agency",
@@ -580,7 +586,16 @@ async def test_nearest_distance_history_does_not_name_person_incident(
         "abc_radio_station",
         "abc_radio_url",
     }
-    feed = _feed(datetime.now(UTC).isoformat(), "extreme")
+    stamp = "2026-01-09T23:59:57.314159+00:00"
+    feed = _feed(stamp, "extreme")
+    card = _emergency(SMALL_ID, 360, "extreme", stamp)
+    card["eventLabelPrepared"] = {"icon": "district-icon", "labelText": "Synthetic ridge"}
+    card["cardBody"] = {
+        "status": "Fire at Synthetic pass",
+        "size": "Synthetic valley: 42 ha",
+        "source": "Synthetic service",
+    }
+    feed["emergencies"] = [card, _emergency(LARGE_ID, 1200, "severe", stamp)]
     feed["features"] = [
         {
             "id": key,
@@ -622,6 +637,13 @@ async def test_nearest_distance_history_does_not_name_person_incident(
             await _commit(hass)
             assert details <= hass.states.get(renamed).attributes.keys()
             assert all(hass.states.get(renamed_marker).attributes[k] for k in marker_details)
+            live = hass.states.get(renamed_marker).attributes
+            assert live["source"] == "abc_emergency_alex"
+            assert live["event_type"] == "Synthetic ridge"
+            assert live["event_icon"] == "district-icon"
+            assert live["status"] == "Fire at Synthetic pass"
+            assert live["size"] == "Synthetic valley: 42 ha"
+            assert live["updated"] == stamp
             markers = await get_instance(hass).async_add_executor_job(
                 _stored_states, hass, [marker, renamed_marker, fixed_marker]
             )
@@ -633,6 +655,10 @@ async def test_nearest_distance_history_does_not_name_person_incident(
             )
             assert any("official_warning_tier" in attrs for _, attrs in marker_rows)
             for value, attrs in marker_rows:
+                if value not in {"unknown", "unavailable"}:
+                    assert attrs["official_warning_tier"] == "Emergency Warning"
+                    assert attrs["warning_freshness"] == "current"
+                    assert marker_details.isdisjoint(attrs), marker_details & attrs.keys()
                 # Core writes registry placeholders without the platform's
                 # exclusion list. They can name the incident but have no distance.
                 exposed = marker_details & attrs.keys()

@@ -10,6 +10,7 @@ ABC Emergency entities publish their full attributes in the live state, for map 
 |----------|-------------------------|
 | `geo_location` markers | `geojson`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction`, `latitude`, `longitude` |
 | Person marker distance rows (additional exclusions) | `friendly_name`, `warning_url`, `agency`, `area_description`, `summary`, `source_name`, `source_url`, `abc_radio_station`, `abc_radio_url` |
+| Person marker distance rows (entry and feed details) | `source`, `event_type`, `event_icon`, `status`, `size`, `updated` |
 | Sensors | `incidents`, `notification_incident`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction`, `distance_km`, `nearest_distance_km`, `nearest_direction`, `entity_ids` |
 | Person nearest incident sensor (additional exclusions) | `headline`, `contains_point`, `event_type`, `area_description`, `summary`, `source_name`, `source_url`, `abc_radio_station`, `abc_radio_url` |
 | Binary sensors | `incidents` (including nested `instructions` and `warning_age_text`); person-mode also excludes `nearest_distance_km`, `nearest_direction`, `nearest_headline`, `headline`, `containing_entity_ids` |
@@ -32,7 +33,9 @@ New Person marker **distance rows** also omit the friendly name, warning link, a
 
 Home Assistant can save the friendly name on an `unavailable` row during a reload. That row has no distance, but the same entity ID connects it to distance history.
 
-This does **not** make the distance anonymous. The marker ID can include the incident ID. The registry, an older row, a public report or another entry's history may identify the same point. Removing attributes can also bring a row below Recorder's 16 KiB limit, so other details such as the event type and update time may now be saved. Exclude the whole entity if you do not want its history.
+History tools can no longer filter new Person marker distance rows by the entry's map source or read the event type, icon, status, size or exact source update time from them. These fields can name a place or help match a public warning. Live map filters still have the source. The warning tier and freshness label remain available in history when recorded. Recorder's own row time is not the source update time.
+
+This does **not** make the distance anonymous. The marker ID can include the incident ID. The registry, an older row, a public report or another entry's history may identify the same point. Removing attributes can also bring a row below Recorder's 16 KiB limit, so other details such as severity may now be saved. Exclude the whole entity if you do not want its history.
 
 Person-mode live entities include values derived from the tracked person's current location. Recorder stores native entity states even when an entity excludes attributes. In particular, `sensor.*_nearest_incident` stores its numeric distance as its state, and each person-mode `geo_location.*` marker stores a distance state rounded to one decimal place (km). A marker's `latitude` and `longitude` identify the public incident, not the tracked person. Person-only direction and nearest-distance attributes are omitted from Recorder rows, but native marker states and nearest-distance sensor states remain recorded. Excluding a whole entity is required to keep native state values out of future history. Zone attribute and state history is preserved.
 

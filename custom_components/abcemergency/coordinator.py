@@ -477,12 +477,27 @@ class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
         deferred = self.hass.state is CoreState.stopping
         migration_write = self.migration_pending
         self.migration_failed = False
-        await super().async_save(data)
         if deferred:
+            await super().async_save(data)
             # Entry unload can drop this coordinator before Core fires FINAL_WRITE.
             # Keep every pending writer, including a previous load of the entry.
             self.hass.data.setdefault(_DEFERRED_HISTORY, {}).setdefault(self.key, set()).add(self)
             return
+        # Cancelling Store's executor wait cannot stop an atomic rename. Don't
+        # release the caller's history lock (or finish a cancelled setup-time
+        # migration) while that rename could still undo permanent removal.
+        writer = self.hass.async_create_task(super().async_save(data), eager_start=True)
+        try:
+            await asyncio.shield(writer)
+        except asyncio.CancelledError:
+            while not writer.done():
+                try:
+                    await asyncio.wait([writer])
+                except asyncio.CancelledError:
+                    continue
+            if not writer.cancelled():
+                writer.exception()
+            raise
         try:
             stored = await self._async_read_saved_data()
         except HomeAssistantError as err:

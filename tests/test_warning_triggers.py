@@ -205,6 +205,7 @@ def _snapshot(
     """Build a snapshot with only the fields the condition reads."""
     data = MagicMock(spec=CoordinatorData)
     data.containing_incidents = containing
+    data.feed_incomplete = False
     data.location_available = location_available
     return data  # type: ignore[return-value]
 

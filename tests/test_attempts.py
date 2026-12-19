@@ -996,8 +996,9 @@ async def test_removal_error_remains_closed(
     await store.async_remove()
 
 
+@pytest.mark.parametrize("cancellations", [1, 3])
 async def test_cancel_open_excludes_a_second_writer(
-    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, cancellations: int
 ) -> None:
     ctx = Context()
     started = asyncio.Event()
@@ -1014,11 +1015,15 @@ async def test_cancel_open_excludes_a_second_writer(
         patch.setattr(hass, "async_add_executor_job", gate)
         task = asyncio.create_task(ctx.open(hass))
         await asyncio.wait_for(started.wait(), 3)
-        task.cancel()
-        await asyncio.sleep(0)
-        with pytest.raises(attempts.AttemptsUnavailable):
-            await ctx.open(hass, initialize=False)
-        release.set()
+        try:
+            for _ in range(cancellations):
+                task.cancel()
+                await asyncio.sleep(0)
+                assert not task.done()
+                with pytest.raises(attempts.AttemptsUnavailable):
+                    await asyncio.wait_for(ctx.open(hass, initialize=False), 3)
+        finally:
+            release.set()
         with pytest.raises(asyncio.CancelledError):
             await task
     assert await ctx.open(hass, initialize=False)

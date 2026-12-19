@@ -501,7 +501,13 @@ class Attempts:
         try:
             state = await store._io(store._disk.load, initialize)
         except asyncio.CancelledError:
-            await store.async_close()
+            # No caller gets this owner to close later. Further cancellation
+            # must not strand it while the executor finishes the initial load.
+            close = hass.async_create_task(store.async_close())
+            while not close.done():
+                with suppress(asyncio.CancelledError):
+                    await asyncio.wait([close])
+            close.result()
             raise
         except (OSError, ValueError, TypeError, RecursionError):
             await store.async_close()

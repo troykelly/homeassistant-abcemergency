@@ -24,6 +24,7 @@ from homeassistant.core import HomeAssistant
 from ._attempts import Attempts, Snapshot, _snapshot_generation, _typed_warnings
 from .const import CONF_INSTANCE_TYPE, DOMAIN, INSTANCE_TYPE_ZONE
 from .models import CoordinatorData
+from .warning_levels import official_warning_url
 
 _TIERS = {
     "advice": "Advice",
@@ -33,7 +34,7 @@ _TIERS = {
 
 
 def _corroborated(data: CoordinatorData, observation: Snapshot) -> bool:
-    """Require every proposed ABC ID, relation and explicit tier in this Zone poll."""
+    """Require proposed material in this Zone poll; agreement is not authority."""
     if not _typed_warnings(observation.warnings):
         return False
     # A containing polygon takes precedence even if its centre is also nearby.
@@ -47,6 +48,11 @@ def _corroborated(data: CoordinatorData, observation: Snapshot) -> bool:
             or warning.relation != ("inside" if contained else "nearby")
             or not incident.official_warning_tier
             or incident.official_warning_tier != _TIERS.get(warning.tier)
+            or incident.instructions != warning.instructions
+            or incident.area_description != warning.affected_area
+            # Never manufacture a missing link or accept a canonical path for another ID.
+            or incident.warning_url != warning.action_link
+            or official_warning_url(f"/emergency/warning/{incident.id}") != warning.action_link
         ):
             return False
     return True

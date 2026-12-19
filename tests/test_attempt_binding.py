@@ -22,11 +22,14 @@ from custom_components.abcemergency._attempt_binding import FixedBinding
 from custom_components.abcemergency._attempts_http import async_register_attempt_views
 from custom_components.abcemergency.const import DOMAIN
 
-from .test_attempts import NORTH, DeadlineSubclass, GenerationSubclass, SnapshotSubclass
+from .test_attempts import NORTH as BASE
+from .test_attempts import DeadlineSubclass, GenerationSubclass, SnapshotSubclass
 from .test_attempts_http import SEEN, HAClient, _private, _rows
 from .test_notification_incident import _RADII, HOME_LAT, HOME_LON, _emergency, _response
 
 CHANNEL = "ab" * 16
+LINK = "https://www.abc.net.au/emergency/warning/"
+NORTH = replace(BASE, action_link=LINK + BASE.source_id)
 LEGACY = not PATCH_VERSION.isdecimal() or (MAJOR_VERSION, MINOR_VERSION, int(PATCH_VERSION)) < (
     2026,
     2,
@@ -52,7 +55,7 @@ async def zone(
     )
     entry.add_to_hass(hass)
     with patch("custom_components.abcemergency.ABCEmergencyClient", autospec=True) as client:
-        client.return_value.async_get_emergencies_by_state.return_value = _response(
+        feed = _response(
             _emergency(
                 NORTH.source_id,
                 "Inside",
@@ -74,6 +77,21 @@ async def zone(
                 polygon_half_size=0.01,
             ),
         )
+        for card in feed["emergencies"]:
+            card["cardBody"]["instructions"] = NORTH.instructions
+            feed["features"].append(
+                {
+                    "type": "Feature",
+                    "id": card["id"],
+                    "geometry": card["geometry"],
+                    "properties": {
+                        "id": card["id"],
+                        "state": "nsw",
+                        "areaDesc": NORTH.affected_area,
+                    },
+                }
+            )
+        client.return_value.async_get_emergencies_by_state.return_value = feed
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
         yield entry
@@ -104,9 +122,25 @@ def qualified(hass: HomeAssistant, zone: MockConfigEntry) -> attempts.Snapshot:
         replace(NORTH, source_id=cast(str, [])),
         replace(NORTH, tier="emergency_warning"),
         replace(NORTH, relation="nearby"),
-        replace(NORTH, source_id="near", tier="watch_and_act"),
-        replace(NORTH, source_id="raw", tier="emergency_warning", relation="nearby"),
-        replace(NORTH, source_id="far", tier="emergency_warning", relation="nearby"),
+        replace(NORTH, source_id="near", tier="watch_and_act", action_link=LINK + "near"),
+        replace(
+            NORTH,
+            source_id="raw",
+            tier="emergency_warning",
+            relation="nearby",
+            action_link=LINK + "raw",
+        ),
+        replace(
+            NORTH,
+            source_id="far",
+            tier="emergency_warning",
+            relation="nearby",
+            action_link=LINK + "far",
+        ),
+        replace(NORTH, instructions="Invented"),
+        replace(NORTH, affected_area="Different area"),
+        replace(NORTH, action_link=BASE.action_link),
+        replace(NORTH, action_link=LINK + "near"),
     ],
 )
 async def test_current_token_cannot_qualify_wrong_warning(
@@ -117,8 +151,10 @@ async def test_current_token_cannot_qualify_wrong_warning(
     data = hass.data[DOMAIN][zone.entry_id].data
     assert {i.id for i in data.containing_incidents} == {NORTH.source_id, "far"}
     assert {i.id for i in data.incidents} == {NORTH.source_id, "near", "raw"}
-    near = replace(NORTH, source_id="near", tier="watch_and_act", relation="nearby")
-    far = replace(NORTH, source_id="far", tier="emergency_warning")
+    near = replace(
+        NORTH, source_id="near", tier="watch_and_act", relation="nearby", action_link=LINK + "near"
+    )
+    far = replace(NORTH, source_id="far", tier="emergency_warning", action_link=LINK + "far")
     companion = near if bad.source_id == "far" else far
     current = replace(qualified(hass, zone), warnings=(companion, bad))
     journal = await grant.async_open(lambda: current, initialize=True)
@@ -134,6 +170,34 @@ async def test_current_token_cannot_qualify_wrong_warning(
     )
     current = replace(current, warnings=(NORTH, near, far))
     assert await journal.async_refresh()
+    await journal.async_close()
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize("missing", ["instructions", "area", "link", "wrong_pair"])
+async def test_no_provider_fallback_for_missing_or_misdirected_material(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, missing: str
+) -> None:
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    feed = coordinator._client.async_get_emergencies_by_state.return_value
+    card = feed["emergencies"][0]
+    warning = NORTH
+    if missing == "instructions":
+        del card["cardBody"]["instructions"]
+    elif missing == "area":
+        del feed["features"][0]["properties"]["areaDesc"]
+    elif missing == "link":
+        card["to"] = "/emergency/warning/undefined"
+    else:
+        card["to"] = "/emergency/warning/near"
+        warning = replace(NORTH, action_link=LINK + "near")
+    await coordinator.async_refresh()
+    current = replace(qualified(hass, zone), warnings=(warning,))
+    grant = FixedBinding.create(hass, zone, session.user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None
+    assert not await journal.async_refresh()
     await journal.async_close()
 
 
@@ -311,6 +375,10 @@ async def test_fixed_session_views(
         _private(await owner.post(SEEN, json=body), 404)
         assert not await _rows(owner)
         updated = replace(NORTH, source_time=11, instructions="Synthetic revision")
+        coordinator = hass.data[DOMAIN][zone.entry_id]
+        feed = coordinator._client.async_get_emergencies_by_state.return_value
+        feed["emergencies"][0]["cardBody"]["instructions"] = updated.instructions
+        await coordinator.async_refresh()
         current = replace(qualified(hass, zone), warnings=(updated,))
         assert await journal.async_refresh()
         assert await journal.async_attempt(

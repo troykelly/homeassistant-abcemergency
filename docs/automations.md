@@ -1477,6 +1477,26 @@ The visual automation editor offers these choices for one ABC Emergency entry:
 
 Each option takes a config entry and an optional hazard (`event_type`).
 
+**Do not use this condition to declare an all-clear or to suppress a warning.**
+It checks the last published result, not the person's position right now.
+A warning area can expand over a stationary person. A source can also send an
+older warning area after a newer one. An exit does not prove the danger ended.
+
+Use a Zone or Person entry. A State entry has no point to test. If a poll
+failed or the snapshot has no location, the condition reports an error.
+Otherwise a matching warning in the snapshot still counts, even if a Person
+tracker has since stopped reporting. That is not proof of current coverage.
+
+If there is no match, an incomplete feed or a Person location that no longer
+matches the accepted poll also causes an error. This can happen after a small
+move, a tracker change or a location update at the same coordinates. Wait for
+a successful check at the new position. During an error, neither this condition
+nor a simple `not` around it passes. Home Assistant may log the error.
+
+Zone containment events use the new result. Entity states can still lag these
+events. A generic `abc_emergency_new_incident` event can arrive before the new
+result. Delayed actions can read a later poll.
+
 Decision: the minimum Home Assistant Core is the repository floor 2024.12.0 (set by #133), because the floor is already the supported minimum. Where that Core lacks the class-based trigger and condition API, the module does not import, nothing is registered, and the blueprints remain the fallback.
 
 ---

@@ -333,6 +333,14 @@ class ABCEmergencyPersonGeolocationEvent(ABCEmergencyGeolocationEvent):
             "latitude",
             "longitude",
             "friendly_name",
+            # The entry label, free-form card fields and exact source time
+            # can identify a public warning even on a renamed marker.
+            "source",
+            "event_type",
+            "event_icon",
+            "status",
+            "size",
+            "updated",
             "warning_url",
             "agency",
             "area_description",

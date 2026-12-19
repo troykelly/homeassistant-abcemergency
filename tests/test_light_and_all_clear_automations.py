@@ -357,10 +357,24 @@ async def test_callback_on_clear_write_does_not_dispatch(
     scenario.assert_no_clear()
 
 
-async def test_no_clear_notice_while_a_distant_incident_covers_person(scenario: _Scenario) -> None:
+@pytest.mark.parametrize(
+    "replacement", [None, "inside_emergency_warning", "inside_watch_and_act", "inside_advice"]
+)
+async def test_no_clear_notice_while_a_distant_incident_covers_person(
+    scenario: _Scenario, replacement: str | None
+) -> None:
     """A different hazard can still cover the person when a nearby warning ends."""
     await scenario.load_automations()
     await scenario.show_warning()
+    original = scenario.entity("binary_sensor", "inside_polygon")
+    if replacement:
+        registry = er.async_get(scenario.hass)
+        registry.async_update_entity(original, new_entity_id="binary_sensor.moved_inside")
+        await scenario.hass.async_block_till_done()
+        registry.async_update_entity(
+            scenario.entity("binary_sensor", replacement), new_entity_id=original
+        )
+        await scenario.hass.async_block_till_done()
     hazard = _emergency("covering", "Large area", "Flood", "extreme", "", -35.0)
     hazard["geometry"] = {
         "type": "GeometryCollection",
@@ -372,11 +386,37 @@ async def test_no_clear_notice_while_a_distant_incident_covers_person(scenario: 
             },
         ],
     }
-    await scenario.poll(_response(hazard))
+    await scenario.poll(_response(hazard), drain=False)
     assert scenario.coordinator.data.nearby_count == 0
     assert scenario.state("sensor", "warning_state") == "inside"
     assert scenario.state("binary_sensor", "inside_polygon") == "on"
     assert scenario.coordinator.data.containing_incidents[0].official_warning_tier is None
+    if replacement:
+        assert scenario.entity("binary_sensor", replacement) == original
+        assert scenario.state("binary_sensor", replacement) == "off"
+        assert scenario.state("binary_sensor", "active_alert") == "off"
+        assert scenario.state("sensor", "highest_alert_level") == "unknown"
+        assert scenario.state("binary_sensor", "emergency_warning") == "off"
+        # Inject a contradictory level during the delay. Without this fault the
+        # real unknown level independently suppresses the notification.
+        scenario.hass.states.async_set(scenario.entity("sensor", "highest_alert_level"), "none")
+    await scenario.hass.async_block_till_done()
+    assert not scenario.notices
+
+
+@pytest.mark.parametrize("count", [None, False, "0", 1])
+async def test_clear_requires_consistent_containment_count(
+    scenario: _Scenario, count: object
+) -> None:
+    await scenario.load_automations()
+    await scenario.show_warning()
+    await scenario.poll(_response(), drain=False)
+    scenario.hass.states.async_set(
+        scenario.entity("binary_sensor", "inside_polygon"),
+        "off",
+        {} if count is None else {"containing_count": count},
+    )
+    await scenario.hass.async_block_till_done()
     assert not scenario.notices
 
 

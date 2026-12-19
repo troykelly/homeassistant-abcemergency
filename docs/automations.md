@@ -603,8 +603,10 @@ the location even if its centre is outside the radius and it has no official tie
 
 The example briefly waits and checks that the same `off` transition still
 holds, with `none` on the highest alert level and `off` on both Emergency
-Warning and Inside Emergency Zone. A missing sensor or one registered to a
-different entry blocks the message. Replace the trigger ID and all three IDs
+Warning and Inside Emergency Zone. Inside Emergency Zone must also report
+`containing_count` as the integer `0`. This prevents a tier-specific sensor
+from standing in for the full containment check. A missing sensor or one
+registered to a different entry blocks the message. Replace the trigger ID and all three IDs
 in the template. Check them again after renaming or replacing entities: the
 entry check cannot detect a wrong sensor from the same entry or all four IDs
 pointing to the wrong location. Use the integration entities directly, not
@@ -633,7 +635,8 @@ automation:
           {% set level = 'sensor.abc_emergency_home_highest_alert_level' %}
           {% set warning = 'binary_sensor.abc_emergency_home_emergency_warning' %}
           {% set inside = 'binary_sensor.abc_emergency_home_inside_emergency_zone' %}
-          {{ entry is not none and
+          {% set containing = state_attr(inside, 'containing_count') %}
+          {{ containing is integer and containing == 0 and entry is not none and
              config_entry_id(level) == entry and
              config_entry_id(warning) == entry and
              config_entry_id(inside) == entry and

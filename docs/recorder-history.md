@@ -62,6 +62,8 @@ For a Person entry, the file can link nearby incident IDs to the entry. It does 
 
 The integration checks for times older than 30 days on load and during refreshes. This is not an erasure deadline. Renewals, an inactive entry or failed writes can keep records longer. Removing the entry requests deletion of this file, not its backups or Recorder history. Do not edit or delete the file to clear history. That can disrupt new-incident alerts.
 
+If a write failed partway through, earlier versions could leave a temporary file with incident IDs and times even after entry removal. New history writes use Home Assistant's atomic writer to discard partial data on a write error. This can take longer on busy storage. It does not clean up older files or guarantee cleanup after a crash or a failed deletion. Protect the whole `.storage` directory and backups. Do not delete files by temporary name: they can belong to other integrations.
+
 New successful writes request private file permissions for all entry types (owner only, `0600` on tested Linux systems). A read alone does not change an older file's permissions. Backup tools that run under a different account may lose access. Check backup coverage and restrict access to the configuration directory and backups. File permissions do not encrypt the contents or restrict Home Assistant itself.
 
 ## Automation traces

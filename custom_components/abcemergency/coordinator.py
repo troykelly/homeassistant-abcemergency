@@ -428,7 +428,9 @@ class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
     def __init__(self, hass: HomeAssistant, version: int, key: str) -> None:
         """Initialize the store and track failed migration writes."""
         # Incident IDs and sighting times can identify a monitored area.
-        super().__init__(hass, version, key, private=True)
+        # Core's default writer learns the temporary name after write() returns.
+        # Use its rollback path for partial writes too, not only failed renames.
+        super().__init__(hass, version, key, private=True, atomic_writes=True)
         self.migration_pending = False
         self.migration_failed = False
         self.migrated_data: dict[str, dict[str, str] | list[str]] | None = None

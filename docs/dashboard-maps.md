@@ -22,7 +22,7 @@ Add ABC Emergency incidents to a map card in just a few steps:
 
 ### 1. Find Your Source Name
 
-Each ABC Emergency instance uses its **configuration title** as the source name:
+Each ABC Emergency entry keeps its original map source. These are typical examples:
 
 | Instance Type | Configuration Title | Source for Map Card |
 |---------------|---------------------|---------------------|
@@ -32,11 +32,25 @@ Each ABC Emergency instance uses its **configuration title** as the source name:
 | Zone | ABC Emergency (Your Zone) | `"ABC Emergency (Your Zone)"` |
 | Person | ABC Emergency (Dad) | `"ABC Emergency (Dad)"` |
 
-The source name is exactly what you see in **Settings → Devices & Services → ABC Emergency**.
+Check the `source` attribute of a live marker in Developer Tools. A new entry
+title does not change the saved map source.
+
+**A source filter can show more than one entry.** For example, a Person and
+a Zone named Alex can both use `ABC Emergency (Alex)`. They now get separate
+markers for the same incident. This can make a previously missing Person
+marker appear on a shared map. Use the selected entry's live `entity_ids`
+or `containing_entity_ids` for entry-specific references. Check map access,
+automations and Recorder exclusions for new IDs. Do not construct marker IDs
+from a name or assume that an exact entity filter covers a second marker.
+
+The integration keeps existing markers with their registered entry. New
+markers for a conflicting entry can have a suffix. Older versions could
+transfer a marker to another entry. This change cannot determine who owned
+an earlier distance or separate old history. A downgrade can repeat the problem.
 
 ### 2. Basic Map Card
 
-Add this to your dashboard (via UI or YAML), replacing the source with your instance title:
+Add this to your dashboard (via UI or YAML), replacing the source with your map source:
 
 ```yaml
 type: map

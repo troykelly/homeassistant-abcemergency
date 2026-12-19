@@ -2,6 +2,13 @@ name: Cold setup comparison
 
 on:
   workflow_dispatch:
+    inputs:
+      pair:
+        description: Historical comparison
+        type: choice
+        required: true
+        default: geometry
+        options: [geometry, epic]
 
 permissions:
   contents: read
@@ -15,14 +22,28 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/checkout@v4
+        if: inputs.pair == 'geometry'
         with:
           path: before
           ref: 17909f0009fbf56f7fcdfab3aa73fdfa9d2c7e54
           persist-credentials: false
       - uses: actions/checkout@v4
+        if: inputs.pair == 'geometry'
         with:
           path: after
           ref: b9b51082d2668b5df0e3c83d659c515c422341ac
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: inputs.pair == 'epic'
+        with:
+          path: baseline
+          ref: d91fe4aeb5a95efc67d574dbbeac3a241a5cb329
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: inputs.pair == 'epic'
+        with:
+          path: reported
+          ref: cceff2fd06eedaf436c5d4ef94fec9980db4c55f
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -32,6 +53,7 @@ jobs:
           python -m pip install --require-hashes -r requirements_test.lock
       - run: python scripts/quiet_benchmark.py
         env:
+          BENCHMARK_PAIR: ${{ inputs.pair }}
           PYTHONHASHSEED: '0'
           PYTHONDONTWRITEBYTECODE: '1'
       - uses: actions/upload-artifact@v4

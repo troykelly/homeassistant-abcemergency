@@ -50,9 +50,14 @@ A [separate executor profile](https://github.com/troykelly/homeassistant-abcemer
 
 Run `gh workflow run cold-setup.yml --ref main` from the repository. This manual job uses a fresh Ubuntu VM, Python 3.13 and the same hashed test lock for both historical checkouts. It runs four pairs in AB, BA, AB, BA order. It does not measure today's integration. A green job checks the revisions, clean trees, output digest, parity flags and repeat preparation counts. It does **not** assert that either version is faster.
 
+Choose the pair before measuring:
+
+- Default (`geometry`): isolate #263 (`17909f0` versus `b9b5108`). Both revisions must match the same full output digest. [Two quiet VM series](https://github.com/troykelly/homeassistant-abcemergency/issues/294#issuecomment-7864803518) showed mixed setup and timer results. [Cold profiling](https://github.com/troykelly/homeassistant-abcemergency/issues/294#issuecomment-7865088654) found substantial time outside worker CPU. Do not infer the whole epic's loop-delay change from this pair.
+- `gh workflow run cold-setup.yml --ref main -f pair=epic`: reproduce the original #294 endpoints (`d91fe4a` versus `cceff2f`). The baseline predates the script. Both processes run the same hash-checked driver from `cceff2f` against their own integration and Git root. Warning, containment and ordering digests agree, but state and event digests differ across these revisions. Each endpoint must reproduce its own full digest. This is **not** evidence of unchanged outputs across the epic.
+
 Before each process, three consecutive two-second samples must each show at least 88% idle time across the VM. The job stops after one minute without admission. It also checks the non-idle fraction minus child CPU time divided by total virtual CPU capacity over each process. It rejects values outside −2% to 12% (small negative values can result from accounting differences). This includes the separate memory pass. It cannot isolate setup alone or detect all physical host contention.
 
-Download `cold-setup` with `gh run download RUN_ID -n cold-setup` within 14 days. Use only a successful run with all eight reports. Compare `report.cases.1000.timing.setup_ms` and `unchanged_event_loop_delay_ms` for each pair. Report medians of the per-process values, not pooled percentiles. The JSON also includes the CPU samples and the synthetic benchmark outputs.
+Download `cold-setup` with `gh run download RUN_ID -n cold-setup` within 14 days. Use only a successful run with all eight reports. Compare `report.cases.1000.timing.setup_ms` and `unchanged_event_loop_delay_ms` for each pair. Report medians of the per-process values, not pooled percentiles. Include timer sample counts and maxima: many on-time samples can hide a long stall. The JSON also includes the CPU samples and the synthetic benchmark outputs.
 
 ## Counts
 

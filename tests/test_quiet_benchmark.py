@@ -21,7 +21,10 @@ def test_isolated_job_is_manual_and_read_only() -> None:
         s["with"] for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@")
     ]
     assert all(c["persist-credentials"] == "false" for c in checkouts)
-    assert {c["path"]: c["ref"] for c in checkouts if "path" in c} == quiet.REVISIONS
+    assert {c["path"]: c["ref"] for c in checkouts if "path" in c} == {
+        **quiet.REVISIONS,
+        **quiet.EPIC,
+    }
     assert any("python scripts/quiet_benchmark.py" in s.get("run", "") for s in job["steps"])
 
 
@@ -37,14 +40,15 @@ def test_three_quiet_windows_required() -> None:
     assert quiet.busy((1,) * 8, (1,) * 8) == 1
 
 
-@pytest.mark.parametrize("side", ["before", "after"])
+@pytest.mark.parametrize("side", ["before", "after", "baseline", "reported"])
 def test_require_exact_provenance_and_parity(side: str) -> None:
+    preparations = 4000 if side in ("before", "baseline") else 0
     case = {
         "outputs": {},
-        "counts": {"unchanged": {"geometry_preparations": 4000 if side == "before" else 0}},
+        "counts": {"unchanged": {"geometry_preparations": preparations}},
     }
     data = {
-        "baseline_revision": quiet.REVISIONS[side],
+        "baseline_revision": {**quiet.REVISIONS, **quiet.EPIC}[side],
         "working_tree_modified": False,
         "recorder_measurement": "local_sqlite_recorder",
         "repeats": 2,
@@ -67,3 +71,14 @@ def test_require_exact_provenance_and_parity(side: str) -> None:
     case["counts"]["unchanged"]["geometry_preparations"] = 1
     with pytest.raises(ValueError, match="preparations"):
         quiet.validate(side, data)
+
+
+def test_epic_pair_uses_fixed_historical_driver() -> None:
+    assert quiet.order("epic") == ("baseline", "reported", "reported", "baseline") * 2
+    assert quiet.order("geometry") == quiet.ORDER
+    with pytest.raises(ValueError):
+        quiet.order("arbitrary")
+    assert quiet.command("baseline") == quiet.command("reported")
+    assert quiet.command("before")[1] == "scripts/refresh_benchmark.py"
+    assert quiet.command("after") == quiet.command("before")
+    assert quiet.command("baseline")[-4:] == ["--sizes", "1000", "--repeats", "2"]

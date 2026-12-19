@@ -1,4 +1,4 @@
-"""Compare the two fixed historical #263 checkouts on a fresh Linux runner."""
+"""Compare a fixed historical #263 or #294 pair on a fresh Linux runner."""
 
 from __future__ import annotations
 
@@ -16,6 +16,10 @@ REVISIONS = {
     "before": "17909f0009fbf56f7fcdfab3aa73fdfa9d2c7e54",
     "after": "b9b51082d2668b5df0e3c83d659c515c422341ac",
 }
+EPIC = {
+    "baseline": "d91fe4aeb5a95efc67d574dbbeac3a241a5cb329",
+    "reported": "cceff2fd06eedaf436c5d4ef94fec9980db4c55f",
+}
 ORDER = ("before", "after", "after", "before") * 2
 PARITY = (
     "repeat_runs",
@@ -27,6 +31,31 @@ PARITY = (
     "unchanged_warnings",
 )
 DIGEST = "3070873765310c3f191960a10f5167b0edc40bdc46a35239b6d28edd47d61a2d"
+REPORTED_DIGEST = "969a7a09acc3c3c2e2f5e5d8d0a20c40c745e30f51c7bb5e3ca03b7da5060db1"
+DRIVER = "scripts/refresh_benchmark.py"
+
+
+def order(pair: str) -> tuple[str, ...]:
+    if pair == "geometry":
+        return ORDER
+    if pair == "epic":
+        return ("baseline", "reported", "reported", "baseline") * 2
+    raise ValueError("unknown historical pair")
+
+
+def command(side: str) -> list[str]:
+    args = ["--sizes", "1000", "--repeats", "2"]
+    if side in REVISIONS:
+        return [sys.executable, DRIVER, *args]
+    # The epic baseline predates the harness. Run identical pinned source in
+    # both working directories, keeping the driver root and Git status local.
+    return [
+        sys.executable,
+        "-c",
+        "from pathlib import Path; __file__='scripts/refresh_benchmark.py'; "
+        "exec(compile(Path('../reported', __file__).read_bytes(), __file__, 'exec'))",
+        *args,
+    ]
 
 
 class Case(TypedDict):
@@ -47,7 +76,7 @@ class Report(TypedDict):
 def validate(side: str, data: Report) -> None:
     """Do not accept a change in fixture, semantics or repeat preparation count."""
     if (
-        data["baseline_revision"] != REVISIONS[side]
+        data["baseline_revision"] != {**REVISIONS, **EPIC}[side]
         or data["working_tree_modified"] is not False
         or data["recorder_measurement"] != "local_sqlite_recorder"
         or data["repeats"] != 2
@@ -55,10 +84,12 @@ def validate(side: str, data: Report) -> None:
     ):
         raise ValueError("provenance or parity mismatch")
     case = data["cases"]["1000"]
-    if case["counts"]["unchanged"]["geometry_preparations"] != (4000 if side == "before" else 0):
+    expected = 4000 if side in ("before", "baseline") else 0
+    if case["counts"]["unchanged"]["geometry_preparations"] != expected:
         raise ValueError("unexpected geometry preparations")
     output = json.dumps(case["outputs"], sort_keys=True, separators=(",", ":"))
-    if hashlib.sha256(output.encode()).hexdigest() != DIGEST:
+    digest = REPORTED_DIGEST if side == "reported" else DIGEST
+    if hashlib.sha256(output.encode()).hexdigest() != digest:
         raise ValueError("unexpected output digest")
 
 
@@ -83,9 +114,17 @@ def child_cpu() -> float:
 
 
 def main() -> None:
+    sides = order(os.environ.get("BENCHMARK_PAIR", "geometry"))
+    if "reported" in sides:
+        driver = Path("reported", DRIVER).read_bytes()
+        if (
+            hashlib.sha256(driver).hexdigest()
+            != "8d48cacb8992267b2c72d5db7ffd9f1e62aa078daae4a4543740dd4016279777"
+        ):
+            raise ValueError("unexpected historical driver")
     directory = Path("measurements")
     directory.mkdir()
-    for number, side in enumerate(ORDER, 1):
+    for number, side in enumerate(sides, 1):
         windows: list[float] = []
         start = ticks()
         for _ in range(30):
@@ -99,7 +138,7 @@ def main() -> None:
             raise RuntimeError(f"No quiet window for {side}: {windows}")
         cpu = child_cpu()
         result = subprocess.run(
-            [sys.executable, "scripts/refresh_benchmark.py", "--sizes", "1000", "--repeats", "2"],
+            command(side),
             cwd=side,
             stdout=subprocess.PIPE,
             check=True,

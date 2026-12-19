@@ -90,12 +90,17 @@ class _Scenario:
         assert isinstance(triggers, list) and len(triggers) == 1
         assert triggers[0]["entity_id"] == "binary_sensor.abc_emergency_home_active_alert"
         triggers[0]["entity_id"] = self.entity("binary_sensor", "active_alert")
-        for step in clear["action"]:
-            if step.get("condition") == "state":
-                platform, key = step["entity_id"].split(".abc_emergency_home_")
-                if key == "inside_emergency_zone":
-                    key = "inside_polygon"
-                step["entity_id"] = self.entity(platform, key)
+        guard = next(step for step in clear["action"] if step.get("condition") == "template")
+        for platform, suffix, key in (
+            ("sensor", "highest_alert_level", "highest_alert_level"),
+            ("binary_sensor", "emergency_warning", "emergency_warning"),
+            ("binary_sensor", "inside_emergency_zone", "inside_polygon"),
+        ):
+            original = f"{platform}.abc_emergency_home_{suffix}"
+            assert guard["value_template"].count(original) == 1
+            guard["value_template"] = guard["value_template"].replace(
+                original, self.entity(platform, key)
+            )
         light = {
             "id": "synthetic_light_alert",
             "alias": "Synthetic warning light",
@@ -562,6 +567,52 @@ async def test_notification_requires_corroborated_clear(
     assert [notice.data["title"] for notice in scenario.notices] == (
         ["All Clear"] if (level, emergency) == ("none", "off") else []
     )
+
+
+@pytest.mark.parametrize(
+    ("platform", "key", "quiet"),
+    [
+        ("binary_sensor", "inside_polygon", "off"),
+        ("binary_sensor", "emergency_warning", "off"),
+        ("sensor", "highest_alert_level", "none"),
+    ],
+)
+async def test_other_person_cannot_corroborate_clear(
+    scenario: _Scenario, platform: str, key: str, quiet: str
+) -> None:
+    """A guard initially correct at load can be reassigned to another Person."""
+    hass = scenario.hass
+    other = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+            CONF_PERSON_ENTITY_ID: "person.second",
+            CONF_PERSON_NAME: "Second",
+            **_RADII,
+        },
+        unique_id="second_person",
+        version=3,
+    )
+    other.add_to_hass(hass)
+    hass.states.async_set("person.second", "home", _FIX)
+    assert await hass.config_entries.async_setup(other.entry_id)
+    await scenario.load_automations()
+    registry = er.async_get(hass)
+    original = scenario.entity(platform, key)
+    second = registry.async_get_entity_id(platform, DOMAIN, f"{other.entry_id}_{key}")
+    assert second is not None
+    registry.async_update_entity(original, new_entity_id=f"{platform}.moved_guard")
+    await hass.async_block_till_done()
+    registry.async_update_entity(second, new_entity_id=original)
+    await hass.async_block_till_done()
+    assert hass.states.get(original).state == quiet
+    assert registry.async_get(original).config_entry_id == other.entry_id
+    hass.states.async_set(f"{platform}.moved_guard", "severe" if platform == "sensor" else "on")
+    active = scenario.entity("binary_sensor", "active_alert")
+    hass.states.async_set(active, "on")
+    hass.states.async_set(active, "off")
+    await hass.async_block_till_done()
+    assert not scenario.notices
 
 
 async def test_partial_then_confirmed_empty_feed(scenario: _Scenario) -> None:

@@ -118,6 +118,7 @@ class ABCEmergencyGeolocationEvent(
 ):
     """Geo location event for an emergency incident."""
 
+    _attr_unique_id: str
     _attr_should_poll = False
     _attr_unit_of_measurement = UnitOfLength.KILOMETERS
     # Keep geometry and derived warning age live, but not in Recorder history.
@@ -427,7 +428,7 @@ class ABCEmergencyGeoLocationManager:
     def _reserve_identity(self, marker: ABCEmergencyGeolocationEvent, entry_id: str) -> None:
         """Resolve ownership before HA can adopt another entry's registry row."""
         registry = er.async_get(self._hass)
-        legacy = f"{self._instance_source}_{marker._incident_id}"
+        legacy = marker._attr_unique_id
         scoped = scoped_marker_prefix(entry_id) + marker._incident_id.encode().hex()
         # Keep a scoped identity even when the original owner has since gone.
         # Core also restores customizations for recently deleted unique IDs.

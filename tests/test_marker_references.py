@@ -27,13 +27,17 @@ from homeassistant.util import slugify
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency.const import (
+    CONF_ENTITY_SOURCE,
     CONF_INSTANCE_TYPE,
+    CONF_PERSON_ENTITY_ID,
+    CONF_PERSON_NAME,
     CONF_RADIUS_BUSHFIRE,
     CONF_ZONE_NAME,
     DOMAIN,
     INSTANCE_TYPE_ZONE,
 )
 from custom_components.abcemergency.coordinator import ABCEmergencyCoordinator
+from custom_components.abcemergency.diagnostics import async_get_config_entry_diagnostics
 from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
 from custom_components.abcemergency.geo_location import ABCEmergencyGeolocationEvent, _MarkerIndex
 from custom_components.abcemergency.models import EmergencyIncident
@@ -236,6 +240,120 @@ async def test_collision_rename_and_reload(hass: HomeAssistant, client: MagicMoc
 
     assert _marker(hass, entry, NEARBY) == "geo_location.my_near"
     _assert_refs(hass, entry)
+
+
+@pytest.mark.parametrize("person_first", [False, True])
+@pytest.mark.parametrize("unload_first", [False, True])
+async def test_same_source_preserves_marker_ownership(
+    hass: HomeAssistant,
+    client: MagicMock,
+    mock_config_entry_data_person: dict[str, object],
+    person_first: bool,
+    unload_first: bool,
+) -> None:
+    """A matching map source must not transfer a marker or its history (#369)."""
+    hass.states.async_set("person.synthetic", "home", {"latitude": -33.91, "longitude": 151.25})
+    registry = er.async_get(hass)
+    source = "ABC Emergency (Alex)"
+
+    def add(person: bool) -> MockConfigEntry:
+        if not person:
+            return _entry(hass, "Alex")
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=source,
+            data={
+                **mock_config_entry_data_person,
+                CONF_PERSON_NAME: "Alex",
+                CONF_PERSON_ENTITY_ID: "person.synthetic",
+                CONF_ENTITY_SOURCE: source,
+            },
+            unique_id="person_alex",
+            version=3,
+        )
+        entry.add_to_hass(hass)
+        return entry
+
+    first = add(person_first)
+    await _setup(hass, first)
+    original = _marker(hass, first, NEARBY)
+    renamed = "geo_location.custom_original"
+    old = registry.async_update_entity(original, new_entity_id=renamed, name="Original")
+    await hass.async_block_till_done()
+    assert _nearby_refs(hass, first) == [renamed]
+    if unload_first:
+        assert await hass.config_entries.async_unload(first.entry_id)
+    second = add(not person_first)
+    await _setup(hass, second)
+    assert registry.async_get(renamed) == old
+    if unload_first:
+        await _setup(hass, first)
+    assert _nearby_refs(hass, first) == [renamed]
+    (other,) = _nearby_refs(hass, second)
+    assert other not in (renamed, original)
+    assert registry.async_get(other).config_entry_id == second.entry_id
+    assert hass.states.get(other).state != hass.states.get(renamed).state
+    assert hass.states.get(other).attributes["source"] == source
+    (inside_first,) = _containing_refs(hass, first)
+    (inside_second,) = _containing_refs(hass, second)
+    assert inside_first != inside_second
+    report = await async_get_config_entry_diagnostics(hass, second)
+    assert report["marker_registry"]["current"] == 2
+    for entry in (second, first):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert _nearby_refs(hass, first) == [renamed]
+        assert _nearby_refs(hass, second) == [other]
+    await hass.config_entries.async_remove(first.entry_id)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_reload(second.entry_id)
+    await hass.async_block_till_done()
+    assert _nearby_refs(hass, second) == [other]
+    assert _containing_refs(hass, second) == [inside_second]
+    assert registry.async_get(renamed) is None
+
+
+async def test_concurrent_marker_submissions(hass: HomeAssistant, client: MagicMock) -> None:
+    """Both managers can submit before Core registers either marker."""
+    client.async_get_emergencies_by_state.return_value = _feed([])
+    entries = [_entry(hass, name) for name in ("East", "West")]
+    for entry in entries:
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_ENTITY_SOURCE: "Shared"}
+        )
+    await _setup(hass, entries[0])
+    await hass.async_block_till_done()
+    client.async_get_emergencies_by_state.return_value = _feed(BOTH)
+    await asyncio.gather(*(hass.data[DOMAIN][e.entry_id].async_refresh() for e in entries))
+    await hass.async_block_till_done()
+    registry = er.async_get(hass)
+    for entry in entries:
+        (near,) = _nearby_refs(hass, entry)
+        (inside,) = _containing_refs(hass, entry)
+        for marker in (near, inside):
+            assert registry.async_get(marker).config_entry_id == entry.entry_id
+
+
+async def test_removed_owner_cannot_donate_customization(
+    hass: HomeAssistant, client: MagicMock
+) -> None:
+    """Core can restore a deleted entity's name and ID on unique ID reuse."""
+    first = _entry(hass, "Shared")
+    await _setup(hass, first)
+    registry = er.async_get(hass)
+    old = registry.async_update_entity(_marker(hass, first, NEARBY), name="Private")
+    await hass.async_block_till_done()
+    await hass.config_entries.async_remove(first.entry_id)
+    await hass.async_block_till_done()
+    second = _entry(hass, "Different")
+    hass.config_entries.async_update_entry(
+        second, data={**second.data, CONF_ENTITY_SOURCE: first.title}
+    )
+    await _setup(hass, second)
+    (other,) = _nearby_refs(hass, second)
+    assert other != old.entity_id
+    assert registry.async_get(other).id != old.id
+    assert registry.async_get(other).name is None
 
 
 async def test_two_entries_reference_their_own_markers(

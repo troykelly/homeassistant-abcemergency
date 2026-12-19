@@ -9,6 +9,7 @@ integration's Recorder exclusions switched off ("before") and once as shipped
 from __future__ import annotations
 
 import json
+import sqlite3
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -241,6 +242,60 @@ async def _history(
     }
 
 
+def test_audit_requires_exact_id_and_does_not_guess_ownership(tmp_path: Path) -> None:
+    """An absent or malformed anchor is not a match, even if it contains the ID."""
+    path = tmp_path / "copy.db"
+    anchor = "sensor.alex_warning_activity"
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE events(event_type_id, data_id);
+        CREATE TABLE event_types(event_type_id, event_type);
+        CREATE TABLE event_data(data_id, shared_data);
+        CREATE TABLE states(metadata_id);
+        CREATE TABLE states_meta(metadata_id, entity_id);
+        CREATE TABLE statistics(metadata_id);
+        CREATE TABLE statistics_short_term(metadata_id);
+        CREATE TABLE statistics_meta(id, statistic_id);
+        INSERT INTO event_types VALUES (1, 'abc_emergency_new_bushfire'), (2, 'abcXemergency_new');
+        INSERT INTO events VALUES (1,1),(1,2),(1,3),(1,4),(1,5),(1,6),(2,1),(1,7),(1,1);
+    """)
+    payloads = [anchor, [anchor], f" {anchor}", "sensor.someone_else", None]
+    db.executemany(
+        "INSERT INTO event_data VALUES (?, ?)",
+        [(i, json.dumps({"entity_id": item})) for i, item in enumerate(payloads, 1)]
+        + [(6, "invalid")],
+    )
+    db.commit()
+    db.close()
+    before = path.read_bytes()
+    sql = (Path(__file__).parents[1] / "scripts" / "recorder_counts.sql").read_text()
+    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    try:
+        for invalid in (None, "", "sensor.*", ".bad", "sensor.a.b", "sensor.alex or 1=1"):
+            assert db.execute(sql, {"entity_id": invalid}).fetchall() == []
+        assert db.execute(sql, {"entity_id": anchor}).fetchall() == [(0, 0, 0, 2, 5)]
+    finally:
+        db.close()
+    assert path.read_bytes() == before
+
+
+def _audit_rows(hass: HomeAssistant, entity_id: str) -> dict[str, int]:
+    """Run the published audit with an exact ID against Recorder's SQLite tables."""
+    sql = (Path(__file__).parents[1] / "scripts" / "recorder_counts.sql").read_text()
+    with get_instance(hass).get_session() as session:
+        result = session.connection().exec_driver_sql(sql, {"entity_id": entity_id})
+        row = dict(result.mappings().one())
+    assert set(row) == {
+        "state_rows",
+        "short_term_rows",
+        "long_term_rows",
+        "linked_abc_events",
+        "unresolved_abc_events_all_entries",
+    }
+    assert all(type(value) is int and value >= 0 for value in row.values())
+    return row
+
+
 async def test_recorder_clear_statistics_removes_matching_metadata_and_rows(
     async_test_recorder: RecorderContext,
     hass: HomeAssistant,
@@ -292,6 +347,8 @@ async def test_recorder_clear_statistics_removes_matching_metadata_and_rows(
             short_before,
         ) = await hass.async_add_executor_job(seed)
         assert (long_before, short_before) == (2, 2)
+        before = await hass.async_add_executor_job(_audit_rows, hass, statistic_id)
+        assert before["long_term_rows"] == before["short_term_rows"] == 1
         await hass.async_add_executor_job(
             recorder.async_clear_statistics,
             [statistic_id],
@@ -325,6 +382,9 @@ async def test_recorder_clear_statistics_removes_matching_metadata_and_rows(
         # targeted cleanup for both storage models, not retention-based expiry.
         assert (long_after, short_after) == (1, 1)
         assert selected_meta_id != preserve_meta_id
+        after = await hass.async_add_executor_job(_audit_rows, hass, statistic_id)
+        assert after["long_term_rows"] == after["short_term_rows"] == 0
+        assert await hass.async_add_executor_job(_audit_rows, hass, preserve_id) == before
 
 
 @pytest.mark.parametrize("legacy_links", [True, False], ids=["previous-links", "private-links"])
@@ -776,6 +836,11 @@ async def test_documented_person_recorder_filters(
             assert stored[zone_anchor]
             assert stored[zone_nearest]
             expected = {zone_anchor, person_anchor} if keep_activity else {zone_anchor}
+            for target in (person_anchor, zone_anchor, renamed_marker, zone_nearest):
+                counts = await hass.async_add_executor_job(_audit_rows, hass, target)
+                assert counts["state_rows"] == len(stored[target])
+                assert bool(counts["linked_abc_events"]) is (target in expected)
+                assert counts["unresolved_abc_events_all_entries"] == 0
             assert (
                 await get_instance(hass).async_add_executor_job(stored_activity_anchors) == expected
             )
@@ -795,6 +860,9 @@ async def test_documented_person_recorder_filters(
                     zone_anchor,
                     None,
                 }
+                counts = await hass.async_add_executor_job(_audit_rows, hass, person_anchor)
+                assert counts["unresolved_abc_events_all_entries"] > 0
+                assert counts["linked_abc_events"] == 0
 
 
 @pytest.mark.parametrize("exclusions", [False, True], ids=["before", "after"])

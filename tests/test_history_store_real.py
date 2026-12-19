@@ -254,6 +254,42 @@ async def test_save_while_stopping_lands_on_final_write(
     hass.set_state(CoreState.running)
 
 
+@pytest.mark.parametrize("started", [False, True])
+async def test_permanent_removal_drains_shutdown_history(
+    hass: HomeAssistant, history_path: Path, replace: _Replace, started: bool
+) -> None:
+    """Even a deferred write from an unloaded coordinator cannot restore history."""
+    entry = _entry(hass)
+    with patch(CLIENT, return_value=_client()) as client_class:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        coordinator = hass.data[DOMAIN][ENTRY_ID]
+        client_class.return_value.async_get_emergencies_by_state.return_value = _response("late")
+        hass.set_state(CoreState.stopping)
+        try:
+            await coordinator._async_update_data()
+            assert _stored_ids(history_path) == set()
+            assert await hass.config_entries.async_unload(ENTRY_ID)
+            assert ENTRY_ID not in hass.data[DOMAIN]
+            if started:
+                replace.block = threading.Event()
+                hass.set_state(CoreState.final_write)
+                hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+                assert await hass.async_add_executor_job(replace.blocked.wait, 5)
+                removal = hass.async_create_task(hass.config_entries.async_remove(ENTRY_ID))
+                await asyncio.wait([removal], timeout=0.2)
+                replace.block.set()
+                await removal
+            else:
+                await hass.config_entries.async_remove(ENTRY_ID)
+                assert not history_path.exists()
+                hass.set_state(CoreState.final_write)
+                hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+            await hass.async_block_till_done()
+            assert not history_path.exists()
+        finally:
+            hass.set_state(CoreState.running)
+
+
 async def test_empty_first_refresh_survives_restart(
     hass: HomeAssistant, history_path: Path
 ) -> None:

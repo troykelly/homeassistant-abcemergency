@@ -2,13 +2,14 @@
 
 The plugin's in-memory storage mock is switched off for this module, so every
 test reads and writes real files below ``tmp_path``. Failures are injected at
-the operating-system boundary (``os.replace``), which is what makes the real
+the file write or rename boundary, which is what makes the real
 ``Store`` raise, log and swallow ``WriteError``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import logging
 import os
@@ -60,10 +61,10 @@ def history_path(hass: HomeAssistant, tmp_path: Path) -> Path:
 
 
 class _Replace:
-    """Wrap ``os.replace`` for the history file only: count, fail or block."""
+    """Wrap the history file rename only: count, fail or block."""
 
     def __init__(self) -> None:
-        self.real = os.replace
+        self.real = os.rename
         self.attempts = 0
         self.failures = 0
         self.block: threading.Event | None = None
@@ -85,7 +86,7 @@ class _Replace:
 def replace() -> object:
     """Observe and control the real atomic rename of the history file."""
     wrapper = _Replace()
-    with patch("homeassistant.util.file.os.replace", wrapper):
+    with patch("atomicwrites.os.rename", wrapper):
         yield wrapper
 
 
@@ -473,6 +474,57 @@ async def test_person_private_refresh_does_not_write_unpublished_history(
     assert coordinator.data is not None
     assert _stored_ids(history_path) == {"A"}
     assert S_IMODE(history_path.stat().st_mode) == 0o600
+
+
+async def test_partial_person_history_write_leaves_no_orphan(
+    hass: HomeAssistant, history_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An error inside write(), before close or rename, must clean up the prefix."""
+    _set_gps(hass, True)
+    entry = _entry(hass)
+    marker = "SYNTHETIC_PRIVATE_SIGHTING"
+    client = _client("A")
+    coordinator = _person_coordinator(hass, entry, client)
+    await coordinator.async_refresh()
+    original = history_path.read_bytes()
+    client.async_get_emergencies_by_state.return_value = _response("A", marker)
+    real_open = io.open
+    partial: list[Path] = []
+
+    def open_file(file: str, mode: str = "r", *args: object, **kwargs: object) -> object:
+        stream = real_open(file, mode, *args, **kwargs)
+        if (
+            not isinstance(file, str)
+            or history_path.parent not in (Path(file), Path(file).parent)
+            or "w" not in mode
+        ):
+            return stream
+        write = stream.write
+
+        def short_write(payload: bytes | str) -> None:
+            prefix = payload[:-8]
+            assert marker in str(prefix)
+            write(prefix)
+            stream.flush()
+            partial.append(Path(stream.name))
+            raise OSError(28, "No space left on device")
+
+        stream.write = short_write
+        return stream
+
+    # Core debug logging separately prints live event payloads. Inspect the
+    # storage failure at normal warning/error levels, not the event stream.
+    with caplog.at_level(logging.WARNING), patch("io.open", open_file):
+        await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    assert len(partial) == 1
+    assert history_path.read_bytes() == original
+    assert marker not in caplog.text
+    assert not partial[0].exists()
+    await coordinator.async_refresh()
+    assert _stored_ids(history_path) == {"A", marker}
+    await coordinator.async_remove_storage()
+    assert not history_path.exists()
 
 
 async def test_person_history_private_on_next_successful_replace(

@@ -20,8 +20,13 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.abcemergency import condition as condition_module
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
+    CONF_PERSON_ENTITY_ID,
+    CONF_PERSON_NAME,
+    CONF_STATE,
     CONF_ZONE_NAME,
     DOMAIN,
+    INSTANCE_TYPE_PERSON,
+    INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
 )
 from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
@@ -32,6 +37,8 @@ if not condition_module.HAS_CLASS_CONDITION_API:
     )
 
 BORDER = (-36.0737, 146.9135)  # Albury: the radius needs the NSW and VIC feeds.
+PERSON = "person.example"
+FIX = {"latitude": BORDER[0], "longitude": BORDER[1], "source": "device_tracker.first"}
 RUN = "test_run"
 RAN = "test_automation_ran"
 
@@ -111,6 +118,18 @@ async def _add_zone(hass: HomeAssistant, point: tuple[float, float]) -> MockConf
             CONF_ZONE_NAME: "Test Zone",
             CONF_LATITUDE: point[0],
             CONF_LONGITUDE: point[1],
+        },
+    )
+
+
+async def _add_person(hass: HomeAssistant) -> MockConfigEntry:
+    hass.states.async_set(PERSON, "home", FIX)
+    return await _add_entry(
+        hass,
+        {
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+            CONF_PERSON_ENTITY_ID: PERSON,
+            CONF_PERSON_NAME: "Example",
         },
     )
 
@@ -212,6 +231,72 @@ async def test_complete_feed_without_warning_is_not_covered(
     await _add_zone(hass, BORDER)
 
     assert await _passes(hass) == (False, True)
+
+
+@pytest.mark.parametrize(
+    "change", ["unknown", "unavailable", "no_fix", "removed", "moved", "tracker", "returned"]
+)
+async def test_old_person_miss_cannot_pass_not(
+    hass: HomeAssistant, feed: Feed, change: str
+) -> None:
+    await _add_person(hass)
+    if change == "removed":
+        hass.states.async_remove(PERSON)
+    elif change == "no_fix":
+        hass.states.async_set(PERSON, "home")
+    elif change == "tracker":
+        hass.states.async_set(PERSON, "home", {**FIX, "source": "device_tracker.second"})
+    elif change == "moved":
+        # Even a small change can cross a polygon boundary.
+        hass.states.async_set(PERSON, "home", {**FIX, "latitude": BORDER[0] + 0.0001})
+    elif change == "returned":
+        hass.states.async_set(PERSON, "unavailable")
+        hass.states.async_set(PERSON, "home", FIX)
+    else:
+        hass.states.async_set(PERSON, change, FIX)
+    assert await _passes(hass) == (False, False)
+
+
+async def test_person_negative_recovers_only_after_poll(hass: HomeAssistant, feed: Feed) -> None:
+    entry = await _add_person(hass)
+    ran = await _listen(hass, {"trigger": "event", "event_type": RUN})
+    hass.states.async_set(PERSON, "home", {**FIX, "latitude": BORDER[0] + 0.02})
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert not ran
+    await _poll(hass, entry)
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ["negated"]
+
+
+@pytest.mark.parametrize("hazard, expected", [(None, (True, False)), ("Flood", (False, False))])
+async def test_location_loss_does_not_hide_reported_warning(
+    hass: HomeAssistant, feed: Feed, hazard: str | None, expected: tuple[bool, bool]
+) -> None:
+    feed.warnings = [_warning(BORDER)]
+    await _add_person(hass)
+    hass.states.async_set(PERSON, "unavailable")
+    assert await _passes(hass, hazard) == expected
+
+
+async def test_state_entry_has_no_point_to_check(hass: HomeAssistant, feed: Feed) -> None:
+    await _add_entry(hass, {CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "nsw"})
+    assert await _passes(hass) == (False, False)
+
+
+async def test_person_move_exit_can_check_the_published_position(
+    hass: HomeAssistant, feed: Feed
+) -> None:
+    feed.warnings = [_warning(BORDER)]
+    entry = await _add_person(hass)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert coordinator.data.containing_incidents
+    ran = await _listen(hass, {"trigger": "event", "event_type": "abc_emergency_exited_polygon"})
+    hass.states.async_set(PERSON, "away", {**FIX, "latitude": BORDER[0] + 0.08})
+    await _poll(hass, entry)
+    assert not coordinator.data.containing_incidents
+    assert ran == ["negated"]
 
 
 async def test_partial_feed_without_warning_is_unknown(hass: HomeAssistant, feed: Feed) -> None:

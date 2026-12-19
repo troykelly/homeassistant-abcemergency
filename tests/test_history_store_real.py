@@ -69,6 +69,7 @@ class _Replace:
         self.failures = 0
         self.block: threading.Event | None = None
         self.blocked = threading.Event()
+        self.renamed = threading.Event()
 
     def __call__(self, src: str, dst: str) -> None:
         if Path(dst).name == KEY:
@@ -80,6 +81,8 @@ class _Replace:
                 self.blocked.set()
                 assert self.block.wait(5)
         self.real(src, dst)
+        if Path(dst).name == KEY:
+            self.renamed.set()
 
 
 @pytest.fixture
@@ -395,6 +398,46 @@ async def test_removal_waits_for_write_in_progress(
         await update
         await hass.async_block_till_done()
 
+    assert not history_path.exists()
+
+
+@pytest.mark.parametrize("operation", ["refresh", "migration"])
+async def test_cancelled_write_cannot_restore_removed_history(
+    hass: HomeAssistant, history_path: Path, replace: _Replace, operation: str
+) -> None:
+    """Cancelling a refresh or migration cannot stop a rename already off-loop."""
+    entry = _entry(hass)
+    with patch(CLIENT) as client_class:
+        client = client_class.return_value = _client()
+        if operation == "refresh":
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            coordinator = hass.data[DOMAIN][ENTRY_ID]
+            client.async_get_emergencies_by_state.return_value = _response("private")
+            work = coordinator.async_refresh()
+        else:
+            history_path.parent.mkdir(parents=True)
+            history_path.write_text(
+                json.dumps({"version": 1, "key": KEY, "data": {"seen_ids": ["private"]}})
+            )
+            work = _person_coordinator(hass, entry, client).async_load_seen_incidents()
+        replace.renamed.clear()
+        replace.block = threading.Event()
+        update = hass.async_create_task(work)
+        try:
+            assert await hass.async_add_executor_job(replace.blocked.wait, 5)
+            update.cancel()
+            await asyncio.sleep(0)
+            update.cancel()
+            await asyncio.sleep(0)
+            drained_early = update.done()
+        finally:
+            replace.block.set()
+        with pytest.raises(asyncio.CancelledError):
+            await update
+        await hass.config_entries.async_remove(entry.entry_id)
+        assert await hass.async_add_executor_job(replace.renamed.wait, 5)
+        await hass.async_block_till_done()
+    assert not drained_early
     assert not history_path.exists()
 
 

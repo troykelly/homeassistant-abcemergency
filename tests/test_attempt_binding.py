@@ -24,7 +24,7 @@ from custom_components.abcemergency.const import DOMAIN
 
 from .test_attempts import NORTH, DeadlineSubclass, GenerationSubclass, SnapshotSubclass
 from .test_attempts_http import SEEN, HAClient, _private, _rows
-from .test_notification_incident import _RADII, _response
+from .test_notification_incident import _RADII, HOME_LAT, HOME_LON, _emergency, _response
 
 CHANNEL = "ab" * 16
 LEGACY = not PATCH_VERSION.isdecimal() or (MAJOR_VERSION, MINOR_VERSION, int(PATCH_VERSION)) < (
@@ -44,15 +44,36 @@ async def zone(
         version=3,
         data={
             "instance_type": "zone",
-            "latitude": -37.1,
-            "longitude": 144.1,
+            "latitude": HOME_LAT,
+            "longitude": HOME_LON,
             "zone_name": "Synthetic",
             **_RADII,
         },
     )
     entry.add_to_hass(hass)
     with patch("custom_components.abcemergency.ABCEmergencyClient", autospec=True) as client:
-        client.return_value.async_get_emergencies_by_state.return_value = _response()
+        client.return_value.async_get_emergencies_by_state.return_value = _response(
+            _emergency(
+                NORTH.source_id,
+                "Inside",
+                "Bushfire",
+                "moderate",
+                "Advice",
+                HOME_LAT,
+                polygon_half_size=0.01,
+            ),
+            _emergency("near", "Nearby", "Bushfire", "severe", "Watch and Act", HOME_LAT + 0.01),
+            _emergency("raw", "Untiered", "Bushfire", "extreme", "", HOME_LAT),
+            _emergency(
+                "far",
+                "Distant centre",
+                "Bushfire",
+                "extreme",
+                "Emergency",
+                HOME_LAT + 2,
+                polygon_half_size=0.01,
+            ),
+        )
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
         yield entry
@@ -73,6 +94,47 @@ def qualified(hass: HomeAssistant, zone: MockConfigEntry) -> attempts.Snapshot:
     token = hass.data[DOMAIN][zone.entry_id].fixed_publication
     assert token is not None
     return snapshot(token)
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize(
+    "bad",
+    [
+        replace(NORTH, source_id="absent"),
+        replace(NORTH, source_id=cast(str, [])),
+        replace(NORTH, tier="emergency_warning"),
+        replace(NORTH, relation="nearby"),
+        replace(NORTH, source_id="near", tier="watch_and_act"),
+        replace(NORTH, source_id="raw", tier="emergency_warning", relation="nearby"),
+        replace(NORTH, source_id="far", tier="emergency_warning", relation="nearby"),
+    ],
+)
+async def test_current_token_cannot_qualify_wrong_warning(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, bad: attempts.Warning
+) -> None:
+    grant = FixedBinding.create(hass, zone, session.user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    data = hass.data[DOMAIN][zone.entry_id].data
+    assert {i.id for i in data.containing_incidents} == {NORTH.source_id, "far"}
+    assert {i.id for i in data.incidents} == {NORTH.source_id, "near", "raw"}
+    near = replace(NORTH, source_id="near", tier="watch_and_act", relation="nearby")
+    far = replace(NORTH, source_id="far", tier="emergency_warning")
+    companion = near if bad.source_id == "far" else far
+    current = replace(qualified(hass, zone), warnings=(companion, bad))
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None
+    before = journal._disk.path.read_bytes()
+    assert not await journal.async_refresh()
+    assert journal._disk.path.read_bytes() == before
+    assert (
+        await journal.async_attempt(
+            companion, session.user.id, CHANNEL, lambda: pytest.fail("partial handoff")
+        )
+        is None
+    )
+    current = replace(current, warnings=(NORTH, near, far))
+    assert await journal.async_refresh()
+    await journal.async_close()
 
 
 @pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")

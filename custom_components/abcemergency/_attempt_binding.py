@@ -21,8 +21,36 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION
 from homeassistant.core import HomeAssistant
 
-from ._attempts import Attempts, Snapshot, _snapshot_generation
+from ._attempts import Attempts, Snapshot, _snapshot_generation, _typed_warnings
 from .const import CONF_INSTANCE_TYPE, DOMAIN, INSTANCE_TYPE_ZONE
+from .models import CoordinatorData
+
+_TIERS = {
+    "advice": "Advice",
+    "watch_and_act": "Watch and Act",
+    "emergency_warning": "Emergency Warning",
+}
+
+
+def _corroborated(data: CoordinatorData, observation: Snapshot) -> bool:
+    """Require every proposed ABC ID, relation and explicit tier in this Zone poll."""
+    if not _typed_warnings(observation.warnings):
+        return False
+    # A containing polygon takes precedence even if its centre is also nearby.
+    nearby = {incident.id: incident for incident in data.incidents}
+    inside = {incident.id: incident for incident in data.containing_incidents}
+    for warning in observation.warnings:
+        contained = warning.source_id in inside
+        incident = inside[warning.source_id] if contained else nearby.get(warning.source_id)
+        if (
+            incident is None
+            or warning.relation != ("inside" if contained else "nearby")
+            or not incident.official_warning_tier
+            or incident.official_warning_tier != _TIERS.get(warning.tier)
+        ):
+            return False
+    return True
+
 
 # Earlier Core (including 2024.12.0) can retain the same session through
 # deactivate/reactivate without an intervening callback. Require the tested floor.
@@ -132,6 +160,7 @@ class FixedBinding:
                 or encoded is None
                 or observation.publication is None
                 or observation.publication is not self._coordinator.fixed_publication
+                or not _corroborated(self._coordinator.data, observation)
             ):
                 return None
             generation = hashlib.sha256(self._epoch + encoded).hexdigest()

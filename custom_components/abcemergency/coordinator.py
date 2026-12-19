@@ -477,6 +477,9 @@ class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
         self.migration_failed = False
         await super().async_save(data)
         if deferred:
+            # Entry unload can drop this coordinator before Core fires FINAL_WRITE.
+            # Keep every pending writer, including a previous load of the entry.
+            self.hass.data.setdefault(_DEFERRED_HISTORY, {}).setdefault(self.key, set()).add(self)
             return
         try:
             stored = await self._async_read_saved_data()
@@ -490,6 +493,16 @@ class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
             self.migration_pending = False
             self.migration_failed = False
             self.migrated_data = None
+
+    @staticmethod
+    async def async_drain_shutdown_writes(hass: HomeAssistant, key: str) -> None:
+        """Discard pending data and wait for any final rename before permanent removal."""
+        for writer in hass.data.get(_DEFERRED_HISTORY, {}).pop(key, set()):
+            # Store.async_remove neither waits for its writer nor clears data
+            # for a callback that Core has already scheduled. FINAL_WRITE consumes
+            # _data and awaits the executor under this lock on all supported Cores.
+            async with writer._write_lock:
+                writer._data = None
 
     async def _async_read_saved_data(self) -> dict[str, dict[str, str] | list[str]] | None:
         """Read saved history without rerunning a failed file migration."""
@@ -532,6 +545,9 @@ class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
             self.hass, self.version, self.key
         )
         return await reader.async_load()
+
+
+_DEFERRED_HISTORY: HassKey[dict[str, set[_HistoryStore]]] = HassKey(f"{DOMAIN}_deferred_history")
 
 
 class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
@@ -923,6 +939,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     async def async_remove_storage(self) -> None:
         """Remove storage file when config entry is removed."""
         await self.async_retire_history()
+        await _HistoryStore.async_drain_shutdown_writes(self.hass, self._store.key)
         await self._store.async_remove()
 
     @staticmethod
@@ -944,6 +961,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             STORAGE_VERSION,
             f"{STORAGE_KEY_PREFIX}_{entry_id}",
         )
+        await _HistoryStore.async_drain_shutdown_writes(hass, store.key)
         await store.async_remove()
 
     @callback

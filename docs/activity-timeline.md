@@ -46,6 +46,21 @@ them if you need to preserve other history. A global `recorder.purge` with `keep
 other entries' and integrations' states and events too; it is not a selective cleanup and does not
 delete [long-term statistics](#long-term-statistics-stay-until-you-delete-them).
 
+**Do not use `recorder.purge` with `apply_filter: true` to erase one person's events.**
+It applies all active Recorder filters across Home Assistant. It also deletes old records
+according to the age limit, even if you omit `keep_days`. Review every filter and protect a
+backup before any purge. You cannot undo a purge in Recorder.
+
+- Excluding the person's Activity sensor can stop new linked events from being stored. Applying
+  that entity filter to history removes matching states, but does not look inside old ABC Emergency
+  events for the sensor ID. Those events can remain after entry removal and restart.
+- Applying an event type exclusion deletes matching events for **all entries**, including zones
+  and events without an entity link. A different event type can still contain the same details.
+  For example, excluding `abc_emergency_new_incident` does not exclude `abc_emergency_new_bushfire`.
+  Event type exclusions alone do not remove recent distance states.
+
+Deleting rows does not securely erase database files or change backups.
+
 **This privacy rule covers events only. State history still records location-related values by default.**
 Recorder can store exact coordinates from the tracked `person.*` entity. A person entry's own entities
 also record location-derived native states and some attributes:

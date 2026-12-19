@@ -278,8 +278,13 @@ async def test_person_interrupted_exit_releases_only_delivered_coverage_notice(
         assert selection.notice_id is None
 
 
-async def test_person_first_clean_poll_after_conflict_does_not_exit_ambiguous_id(
-    hass: HomeAssistant, fetch: AsyncMock, mock_config_entry_data_person: dict[str, object]
+@pytest.mark.parametrize("is_person", [False, True])
+async def test_first_clean_poll_after_conflict_does_not_exit_ambiguous_id(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_person: dict[str, object],
+    mock_config_entry_data_zone: dict[str, object],
+    is_person: bool,
 ) -> None:
     hass.states.async_set("person.john", "home", {"latitude": -33.8688, "longitude": 151.2093})
     area_agency, point_agency = "Synthetic Area Service", "Synthetic Point Service"
@@ -288,7 +293,9 @@ async def test_person_first_clean_poll_after_conflict_does_not_exit_ambiguous_id
         features=[_feature("same", orgName=area_agency)],
     )
     _respond(fetch, area)
-    coordinator = await _load(hass, mock_config_entry_data_person)
+    coordinator = await _load(
+        hass, mock_config_entry_data_person if is_person else mock_config_entry_data_zone
+    )
     events: list[Event] = []
     for suffix in ("entered_polygon", "exited_polygon", "containment_severity_changed"):
         hass.bus.async_listen(f"abc_emergency_{suffix}", events.append)

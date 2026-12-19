@@ -10,8 +10,8 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.geo_location import GeolocationEvent
-from homeassistant.const import UnitOfLength
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import STATE_UNAVAILABLE, UnitOfLength
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import slugify
@@ -138,6 +138,7 @@ class ABCEmergencyGeolocationEvent(
         super().__init__(coordinator)
         self._incident_id = incident.id
         self._incident: EmergencyIncident | None = incident
+        self._omitted_state: State | None = None
         self._index = index if index is not None else _MarkerIndex()
         self._instance_source = instance_source
         self._attr_unique_id = f"{instance_source}_{incident.id}"
@@ -285,6 +286,7 @@ class ABCEmergencyGeolocationEvent(
         HA removes and re-adds an entity on rename, so this also covers renames.
         """
         await super().async_added_to_hass()
+        self._omitted_state = None
         # Admission can follow a poll we missed while detached. Sync before
         # publishing the reference or letting HA write the first state.
         self._sync_incident()
@@ -296,7 +298,20 @@ class ABCEmergencyGeolocationEvent(
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
         self._sync_incident()
+        # Do not report thousands of unchanged omissions on every poll. Only
+        # skip our own unavailable state; repair removed or replaced states.
+        if (
+            self._incident is None
+            and self._omitted_state is not None
+            and self.coordinator.hass.states.get(self.entity_id) is self._omitted_state
+        ):
+            return
+        self._omitted_state = None
         self.async_write_ha_state()
+        if self._incident is None:
+            state = self.coordinator.hass.states.get(self.entity_id)
+            if state is not None and state.state == STATE_UNAVAILABLE:
+                self._omitted_state = state
 
     def _sync_incident(self) -> None:
         """Read the current snapshot without publishing an intermediate state."""

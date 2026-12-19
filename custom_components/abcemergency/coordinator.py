@@ -595,6 +595,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._entry = entry
         # Live map marker entity IDs that sensors reference (#255)
         self.marker_ids = MarkerEntityIds(hass)
+        self._publication_token = object()
         self._instance_type = instance_type
         self._state = state
         self._latitude = latitude
@@ -964,6 +965,27 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         await _HistoryStore.async_drain_shutdown_writes(hass, store.key)
         await store.async_remove()
 
+    @property
+    def fixed_publication(self) -> object | None:
+        """Return an in-memory poll identity, not proof of warning eligibility."""
+        data = self.data
+        if (
+            self._instance_type != INSTANCE_TYPE_ZONE
+            or not self._is_current_entry()
+            or not self.last_update_success
+            or data is None
+            or data.instance_type != INSTANCE_TYPE_ZONE
+            or not data.location_available
+            or not data.feed_complete
+            or data.malformed_feed
+            or data.ambiguous_ids
+            or data.conflicting_source_ids
+            or data.unmatched_containment_marker_ids
+            or (data.current_latitude, data.current_longitude) != (self._latitude, self._longitude)
+        ):
+            return None
+        return self._publication_token
+
     @callback
     def async_update_listeners(self) -> None:
         """Notify the marker manager first and binary sensors last.
@@ -973,6 +995,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         entities, for example ``notification_incident`` (#245). Platforms set up
         concurrently, so registration order does not guarantee either.
         """
+
+        # Rotate before callbacks, including on errors and equal-data recovery.
+        self._publication_token = object()
 
         def order(item: tuple[int, tuple[CALLBACK_TYPE, object]]) -> int:
             update_callback, context = item[1]

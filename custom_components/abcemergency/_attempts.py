@@ -94,6 +94,9 @@ class Snapshot:
     generation: str
     valid_until: float
     warnings: tuple[Warning, ...]
+    # A fixed binding also requires the exact poll captured during qualification.
+    # Never persist it or mix it into the durable recipient/revision generation.
+    publication: object | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -297,7 +300,9 @@ def _label(value: str) -> bool:
 
 def _snapshot_generation(snapshot: Snapshot | None) -> bytes | None:
     """Validate the snapshot type and generation before hashing or equality."""
-    if type(snapshot) is not Snapshot:
+    if type(snapshot) is not Snapshot or (
+        snapshot.publication is not None and type(snapshot.publication) is not object
+    ):
         return None
     generation = snapshot.generation
     if type(generation) is not str or not _label(generation):
@@ -658,6 +663,10 @@ class Attempts:
                 replace(state, revisions=revisions)
             ):
                 return False
+            # A new poll can arrive without any intervening call to _matches.
+            # Retire its predecessor's callbacks, not the durable attempt.
+            if self._active is not None and self._active.publication is not current.publication:
+                self._handles.clear()
             self._active, self._visible = current, visible
             self._prune()
             return self._matches()

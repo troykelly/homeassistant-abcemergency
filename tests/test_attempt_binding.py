@@ -65,8 +65,65 @@ async def session(hass: HomeAssistant, hass_read_only_user: User) -> RefreshToke
     )
 
 
-def snapshot() -> attempts.Snapshot:
-    return attempts.Snapshot("synthetic-generation", monotonic() + 300, (NORTH,))
+def snapshot(publication: object | None = None) -> attempts.Snapshot:
+    return attempts.Snapshot("synthetic-generation", monotonic() + 300, (NORTH,), publication)
+
+
+def qualified(hass: HomeAssistant, zone: MockConfigEntry) -> attempts.Snapshot:
+    token = hass.data[DOMAIN][zone.entry_id].fixed_publication
+    assert token is not None
+    return snapshot(token)
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize("change", ["failed", "partial", "replaced", "restored"])
+async def test_publication_interrupts_private_reservation(
+    hass: HomeAssistant,
+    zone: MockConfigEntry,
+    session: RefreshToken,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    """Never dispatch using an earlier poll even if the provider still returns it."""
+    user = session.user
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    original = coordinator.data
+    grant = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    current = qualified(hass, zone)
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None and await journal.async_refresh()
+    save = journal._save
+
+    async def interrupt(state: attempts._State) -> bool:
+        result = await save(state)
+        if change == "failed":
+            coordinator.async_set_update_error(RuntimeError("synthetic"))
+        elif change == "replaced":
+            await coordinator.async_refresh()
+        else:
+            coordinator.async_set_updated_data(replace(original, feed_incomplete=True))
+            if change == "restored":
+                coordinator.async_set_updated_data(original)
+        return result
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(journal, "_save", interrupt)
+        assert (
+            await journal.async_attempt(
+                NORTH, user.id, CHANNEL, lambda: pytest.fail("stale handoff")
+            )
+            is None
+        )
+    assert not await journal.async_refresh()
+    # A fresh poll may qualify the same warning but must not rearm the reservation.
+    await coordinator.async_refresh()
+    current = qualified(hass, zone)
+    assert await journal.async_refresh()
+    assert (
+        await journal.async_attempt(NORTH, user.id, CHANNEL, lambda: pytest.fail("rearmed")) is None
+    )
+    await journal.async_close()
 
 
 @pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
@@ -91,7 +148,7 @@ async def test_grant_holds_invalid_source_snapshot(
     user = session.user
     grant = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
     assert grant is not None
-    current = snapshot()
+    current = qualified(hass, zone)
 
     def read_snapshot() -> attempts.Snapshot:
         return current
@@ -100,15 +157,52 @@ async def test_grant_holds_invalid_source_snapshot(
     assert journal is not None and await journal.async_refresh()
     assert await journal.async_attempt(NORTH, user.id, CHANNEL, lambda: attempts.Outcome.HANDED_OFF)
     assert await journal.async_list(user.id)
-    current = cast(attempts.Snapshot, observation)
+    current = (
+        replace(observation, publication=current.publication)
+        if isinstance(observation, attempts.Snapshot)
+        else cast(attempts.Snapshot, observation)
+    )
     assert not await journal.async_list(user.id)
     assert not await journal.async_refresh()
-    current = snapshot()
+    current = qualified(hass, zone)
     assert await journal.async_refresh()
     assert (
         await journal.async_attempt(NORTH, user.id, CHANNEL, lambda: attempts.Outcome.FAILED)
         is None
     )
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize("probe", [False, True])
+async def test_fixed_poll_binding_is_not_a_durable_revision(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, probe: bool
+) -> None:
+    user = session.user
+    grant = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    current = snapshot()
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None and not await journal.async_refresh()
+    current = snapshot(object())
+    assert not await journal.async_refresh()
+    current = snapshot("not an opaque token")
+    assert not await journal.async_refresh()
+    current = qualified(hass, zone)
+    assert await journal.async_refresh()
+    assert await journal.async_attempt(NORTH, user.id, CHANNEL, lambda: attempts.Outcome.HANDED_OFF)
+    (first,) = await journal.async_list(user.id)
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    await coordinator.async_refresh()
+    if probe:
+        assert not await journal.async_seen(user.id, first.handle)
+        assert not await journal.async_list(user.id)
+    current = qualified(hass, zone)
+    assert await journal.async_refresh()
+    assert not await journal.async_seen(user.id, first.handle)
+    (second,) = await journal.async_list(user.id)
+    assert first.revision == second.revision and first.handle != second.handle
+    assert await journal.async_seen(user.id, second.handle)
+    await journal.async_close()
 
 
 @pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
@@ -139,7 +233,7 @@ async def test_fixed_session_views(
     owner = await hass_client(hass.auth.async_create_access_token(session))
     other = await hass_client(hass.auth.async_create_access_token(alternate))
     assert await _rows(owner) == []
-    current = snapshot()
+    current = qualified(hass, zone)
     journal = await grant.async_open(lambda: current, initialize=True)
     assert journal is not None and await journal.async_refresh()
     try:
@@ -155,7 +249,7 @@ async def test_fixed_session_views(
         _private(await owner.post(SEEN, json=body), 404)
         assert not await _rows(owner)
         updated = replace(NORTH, source_time=11, instructions="Synthetic revision")
-        current = attempts.Snapshot("synthetic-generation", monotonic() + 300, (updated,))
+        current = replace(qualified(hass, zone), warnings=(updated,))
         assert await journal.async_refresh()
         assert await journal.async_attempt(
             updated, user.id, CHANNEL, lambda: attempts.Outcome.UNKNOWN
@@ -201,7 +295,7 @@ async def test_reload_releases_owner_without_rearming(
     user = session.user
     grant = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
     assert grant is not None
-    current = snapshot()
+    current = qualified(hass, zone)
     journal = await grant.async_open(lambda: current, initialize=True)
     assert journal is not None and await journal.async_refresh()
     calls: list[str] = []
@@ -245,6 +339,7 @@ async def test_reload_releases_owner_without_rearming(
     assert not grant.channels(user.id)
     fresh = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
     assert fresh is not None
+    current = qualified(hass, zone)
     reopened = await fresh.async_open(lambda: current)
     assert reopened is not None and await reopened.async_refresh()
     assert not await reopened.async_list(user.id)
@@ -329,7 +424,7 @@ async def test_same_channel_reconsent_does_not_reveal_or_resend(
     hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken
 ) -> None:
     user = session.user
-    current = snapshot()
+    current = qualified(hass, zone)
     grant = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
     assert grant is not None
     journal = await grant.async_open(lambda: current, initialize=True)
@@ -366,7 +461,7 @@ async def test_logout_at_reservation(
     assert grant is not None
     journal = await grant.async_open(lambda: current, initialize=True)
     assert journal is not None and not await journal.async_refresh()
-    current = snapshot()
+    current = qualified(hass, zone)
     assert await journal.async_refresh()
     save = journal._save
 

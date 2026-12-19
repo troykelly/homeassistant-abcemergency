@@ -164,6 +164,45 @@ def _assert_refs(hass: HomeAssistant, entry: MockConfigEntry) -> None:
         assert state.attributes["source"] == entry.title
 
 
+async def test_idle_markers_do_not_repeat_unavailable_reports(
+    hass: HomeAssistant, client: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Write the omission once, repair changed states and publish each return."""
+    entry = _entry(hass, "Idle")
+    await _setup(hass, entry)
+    covering = _marker(hass, entry, COVERING)
+    nearby = _marker(hass, entry, NEARBY)
+    writes: list[str] = []
+    write = ABCEmergencyGeolocationEvent.async_write_ha_state
+
+    @callback
+    def report(entity: ABCEmergencyGeolocationEvent) -> None:
+        writes.append(entity.entity_id)
+        write(entity)
+
+    monkeypatch.setattr(ABCEmergencyGeolocationEvent, "async_write_ha_state", report)
+    await _refresh(hass, entry, client, [NEARBY])
+    assert writes.count(covering) == 1
+    assert hass.states.is_state(covering, STATE_UNAVAILABLE)
+    assert _containing_refs(hass, entry) == []
+    writes.clear()
+    await _refresh(hass, entry, client, [NEARBY])
+    assert writes == [nearby]
+
+    hass.states.async_set(covering, STATE_UNAVAILABLE, {"latitude": 1})
+    await _refresh(hass, entry, client, [NEARBY])
+    assert "latitude" not in hass.states.get(covering).attributes
+    hass.states.async_remove(covering)
+    await _refresh(hass, entry, client, [NEARBY])
+    assert hass.states.is_state(covering, STATE_UNAVAILABLE)
+    assert writes.count(covering) == 2
+    await _refresh(hass, entry, client, BOTH)
+    _assert_refs(hass, entry)
+    await _refresh(hass, entry, client, [NEARBY])
+    assert writes.count(covering) == 4
+    assert hass.states.is_state(covering, STATE_UNAVAILABLE)
+
+
 async def test_collision_rename_and_reload(hass: HomeAssistant, client: MagicMock) -> None:
     """A preoccupied slug and a user rename are followed, also across reload."""
     entry = _entry(hass, "Home")

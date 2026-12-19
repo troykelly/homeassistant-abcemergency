@@ -2,6 +2,14 @@
 
 Display ABC Emergency incidents on Home Assistant dashboard maps.
 
+If an incident drops out of the monitored results, its marker can become
+`unavailable`. This does not mean the emergency ended. The integration keeps
+the marker so it can return with the same ID and your custom settings.
+It no longer reports the same unavailable state on every poll while the
+incident is absent. Do not use a marker's `last_reported` time or
+`state_reported` events to check polling. Use the entry's **Last successful
+feed check** sensor instead. A successful check does not guarantee full coverage.
+
 > Looking for a single-tile warning status view instead of a map? See the
 > [Dashboard Walkthrough](dashboard-walkthrough.md) for a no-custom-card
 > inside/nearby/none/unknown status card.

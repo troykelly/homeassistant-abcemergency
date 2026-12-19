@@ -254,9 +254,9 @@ async def test_save_while_stopping_lands_on_final_write(
     hass.set_state(CoreState.running)
 
 
-@pytest.mark.parametrize("started", [False, True])
+@pytest.mark.parametrize("phase", ["pending", "queued", "writing"])
 async def test_permanent_removal_drains_shutdown_history(
-    hass: HomeAssistant, history_path: Path, replace: _Replace, started: bool
+    hass: HomeAssistant, history_path: Path, replace: _Replace, phase: str
 ) -> None:
     """Even a deferred write from an unloaded coordinator cannot restore history."""
     entry = _entry(hass)
@@ -270,7 +270,32 @@ async def test_permanent_removal_drains_shutdown_history(
             assert _stored_ids(history_path) == set()
             assert await hass.config_entries.async_unload(ENTRY_ID)
             assert ENTRY_ID not in hass.data[DOMAIN]
-            if started:
+            if phase == "queued":
+                # Queue removal first and the already dispatched final callback
+                # second on the same real FIFO lock. No timing assumptions.
+                lock = coordinator._store._write_lock
+                acquire = lock.acquire
+                waiting: asyncio.Queue[None] = asyncio.Queue()
+
+                async def observe_acquire() -> bool:
+                    waiting.put_nowait(None)
+                    return await acquire()
+
+                attempts = replace.attempts
+                with patch.object(lock, "acquire", observe_acquire):
+                    await acquire()
+                    try:
+                        removal = hass.async_create_task(hass.config_entries.async_remove(ENTRY_ID))
+                        await asyncio.wait_for(waiting.get(), 5)
+                        hass.set_state(CoreState.final_write)
+                        hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+                        await asyncio.wait_for(waiting.get(), 5)
+                    finally:
+                        lock.release()
+                    await removal
+                    await hass.async_block_till_done()
+                assert replace.attempts == attempts
+            elif phase == "writing":
                 replace.block = threading.Event()
                 hass.set_state(CoreState.final_write)
                 hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)

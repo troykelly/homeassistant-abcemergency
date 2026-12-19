@@ -58,7 +58,7 @@ if HAS_CLASS_CONDITION_API:
             options = config.options or {}
             self._entry_id: str = str(options[CONF_CONFIG_ENTRY_ID])
             event_type = options.get(CONF_EVENT_TYPE)
-            self._event_type: str | None = str(event_type) if event_type is not None else None
+            self._event_type: str | None = None if event_type in (None, "") else str(event_type)
 
         def _async_check(self, **kwargs: Unpack[ConditionCheckParams]) -> bool:
             """Read the latest snapshot only; Core 2026.10 calls this on the condition itself."""

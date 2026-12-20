@@ -258,13 +258,19 @@ def test_audit_requires_exact_id_and_does_not_guess_ownership(tmp_path: Path) ->
         CREATE TABLE statistics_short_term(metadata_id);
         CREATE TABLE statistics_meta(id, statistic_id);
         INSERT INTO event_types VALUES (1, 'abc_emergency_new_bushfire'), (2, 'abcXemergency_new');
+        INSERT INTO event_types VALUES (3, 'entity_registry_updated');
+        INSERT INTO events VALUES (3,1),(3,2),(3,3),(3,4),(3,5),(3,6),(3,7),(3,8),(3,9);
         INSERT INTO events VALUES (1,1),(1,2),(1,3),(1,4),(1,5),(1,6),(2,1),(1,7),(1,1);
     """)
     payloads = [anchor, [anchor], f" {anchor}", "sensor.someone_else", None]
     db.executemany(
         "INSERT INTO event_data VALUES (?, ?)",
         [(i, json.dumps({"entity_id": item})) for i, item in enumerate(payloads, 1)]
-        + [(6, "invalid")],
+        + [
+            (6, "invalid"),
+            (8, json.dumps({"entity_id": "sensor.new", "old_entity_id": anchor})),
+            (9, json.dumps({"entity_id": anchor, "old_entity_id": anchor})),
+        ],
     )
     db.commit()
     db.close()
@@ -274,7 +280,7 @@ def test_audit_requires_exact_id_and_does_not_guess_ownership(tmp_path: Path) ->
     try:
         for invalid in (None, "", "sensor.*", ".bad", "sensor.a.b", "sensor.alex or 1=1"):
             assert db.execute(sql, {"entity_id": invalid}).fetchall() == []
-        assert db.execute(sql, {"entity_id": anchor}).fetchall() == [(0, 0, 0, 2, 5)]
+        assert db.execute(sql, {"entity_id": anchor}).fetchall() == [(0, 0, 0, 2, 5, 3)]
     finally:
         db.close()
     assert path.read_bytes() == before
@@ -292,6 +298,7 @@ def _audit_rows(hass: HomeAssistant, entity_id: str) -> dict[str, int]:
         "long_term_rows",
         "linked_abc_events",
         "unresolved_abc_events_all_entries",
+        "linked_registry_events",
     }
     assert all(type(value) is int and value >= 0 for value in row.values())
     return row
@@ -563,6 +570,15 @@ async def test_person_mode_recorder_exposes_location_derived_states(
             )
             assert "direction" in hass.states.get(person_state_id).attributes
             assert "direction" in hass.states.get(marker_id).attributes
+            renamed = "geo_location.synthetic_renamed"
+            before_rename = await hass.async_add_executor_job(_audit_rows, hass, marker_id)
+            assert before_rename["linked_registry_events"] >= 1
+            registry.async_update_entity(marker_id, new_entity_id=renamed)
+            await _commit(hass)
+            old = await hass.async_add_executor_job(_audit_rows, hass, marker_id)
+            new = await hass.async_add_executor_job(_audit_rows, hass, renamed)
+            assert old["linked_registry_events"] > before_rename["linked_registry_events"]
+            assert new["linked_registry_events"] >= 1
             assert await hass.config_entries.async_unload(entry.entry_id)
             await _commit(hass)
 

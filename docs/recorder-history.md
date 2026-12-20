@@ -110,6 +110,18 @@ renamed IDs. A rename may move history. An ID can also have had several owners.
 - `unresolved_abc_events_all_entries` counts events in that group with no
   simple entity ID, including missing data. This total covers **all entries**.
   Do not add it across runs or assume these events belong to the person.
+- `linked_registry_events` counts Home Assistant `entity_registry_updated`
+  events where `entity_id` or `old_entity_id` matches. This sixth column is
+  new. Use column names rather than unpacking five values. A rename can count
+  under both IDs in separate runs. Missing or invalid JSON is not counted here.
+
+**A marker rename can link the old and new IDs in one event.** The old ID can
+name both the person and a public incident. These are Home Assistant registry
+events, not ABC warning events. In synthetic SQLite copies on Core 2024.12.0,
+2026.2.3 and 2026.10.4, an entity-filter purge left zero state rows for the
+Person activity anchor but one registry event and ten ABC events naming it.
+Check registry events separately. Do not purge all registry activity to
+remove one person's history: that can affect unrelated integrations.
 
 These are totals for the whole copy. Compare equivalent copies after a known
 change. Old rows can expire as new rows arrive. A zero is **not proof of erasure**:

@@ -13,6 +13,7 @@ import re
 import secrets
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from time import time
 from weakref import ref
 
@@ -22,9 +23,9 @@ from homeassistant.const import MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION
 from homeassistant.core import HomeAssistant
 
 from ._attempts import Attempts, Snapshot, _snapshot_generation, _typed_warnings
-from .const import CONF_INSTANCE_TYPE, DOMAIN, INSTANCE_TYPE_ZONE
+from .const import CONF_INSTANCE_TYPE, DEFAULT_SCAN_INTERVAL, DOMAIN, INSTANCE_TYPE_ZONE
 from .models import CoordinatorData
-from .warning_levels import official_warning_url
+from .warning_levels import official_warning_url, warning_freshness
 
 _TIERS = {
     "advice": "Advice",
@@ -33,7 +34,7 @@ _TIERS = {
 }
 
 
-def _corroborated(data: CoordinatorData, observation: Snapshot) -> bool:
+def _corroborated(data: CoordinatorData, observation: Snapshot, now: datetime) -> bool:
     """Require proposed material in this Zone poll; agreement is not authority."""
     if not _typed_warnings(observation.warnings):
         return False
@@ -45,6 +46,9 @@ def _corroborated(data: CoordinatorData, observation: Snapshot) -> bool:
         incident = inside[warning.source_id] if contained else nearby.get(warning.source_id)
         if (
             incident is None
+            or incident.updated is None
+            or incident.warning_freshness != "current"
+            or warning_freshness(incident.updated, now)[0] != "current"
             or warning.relation != ("inside" if contained else "nearby")
             or not incident.official_warning_tier
             or incident.official_warning_tier != _TIERS.get(warning.tier)
@@ -82,6 +86,9 @@ class FixedBinding:
         self._session_id = session_id
         self._channel = channel
         self._epoch = secrets.token_bytes(32)
+        self._expired: object | None = None
+        self._age_token: object | None = None
+        self._latest_check = datetime.min.replace(tzinfo=UTC)
         self._journal: ref[Attempts] | None = None
         self._revoked = True
 
@@ -166,8 +173,27 @@ class FixedBinding:
                 or encoded is None
                 or observation.publication is None
                 or observation.publication is not self._coordinator.fixed_publication
-                or not _corroborated(self._coordinator.data, observation)
+                or observation.publication is self._expired
             ):
+                return None
+            data: CoordinatorData = self._coordinator.data
+            checked = data.last_successful_feed_check
+            now = datetime.fromtimestamp(time(), UTC)
+            elapsed: float = self._coordinator.fixed_publication_age()
+            # A generous provider deadline cannot outlive a missed poll. Use
+            # the later clock for source age even if wall time stalls.
+            if (
+                checked is None
+                or not 0 <= elapsed < DEFAULT_SCAN_INTERVAL
+                or not 0 <= (now - checked).total_seconds() < DEFAULT_SCAN_INTERVAL
+            ):
+                self._expired = observation.publication
+                return None
+            if self._age_token is not observation.publication:
+                self._age_token = observation.publication
+                self._latest_check = checked
+            self._latest_check = max(self._latest_check, now, checked + timedelta(seconds=elapsed))
+            if not _corroborated(data, observation, self._latest_check):
                 return None
             generation = hashlib.sha256(self._epoch + encoded).hexdigest()
             return replace(observation, generation=generation)

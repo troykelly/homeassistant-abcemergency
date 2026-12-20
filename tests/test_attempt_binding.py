@@ -175,6 +175,64 @@ async def test_current_token_cannot_qualify_wrong_warning(
 
 
 @pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize(
+    ("card_text", "feature_text", "nested_text"),
+    [
+        ("Advice", "Emergency", ""),
+        ("Advice", "", "Watch and Act"),
+        ("Advice", "Advice", "Emergency Warning"),
+        ("", "Advice", "Emergency"),
+        ("Advice", "Unrecognised", "Advice"),
+    ],
+)
+async def test_preferred_tier_cannot_hide_conflicting_evidence(
+    hass: HomeAssistant,
+    zone: MockConfigEntry,
+    session: RefreshToken,
+    card_text: str,
+    feature_text: str,
+    nested_text: str,
+) -> None:
+    """An ordinary Advice projection is not enough to authorise a private attempt."""
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    feed = coordinator._client.async_get_emergencies_by_state.return_value
+    feed["emergencies"][0]["alertLevelInfoPrepared"]["text"] = card_text
+    properties = feed["features"][0]["properties"]
+    properties["alertLevel"] = feature_text
+    properties["alertLevelInfoPrepared"] = {"text": nested_text, "level": "extreme", "style": "red"}
+    await coordinator.async_refresh()
+    current = qualified(hass, zone)
+    incident = next(i for i in coordinator.data.containing_incidents if i.id == NORTH.source_id)
+    assert incident.official_warning_tier == "Advice"
+    grant = FixedBinding.create(hass, zone, session.user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None
+    try:
+        before = journal._disk.path.read_bytes()
+        calls: list[str] = []
+
+        def handoff() -> attempts.Outcome:
+            calls.append("sent")
+            return attempts.Outcome.HANDED_OFF
+
+        accepted = await journal.async_refresh()
+        await journal.async_attempt(NORTH, session.user.id, CHANNEL, handoff)
+        assert not calls
+        assert not accepted
+        assert journal._disk.path.read_bytes() == before
+        properties["alertLevel"] = " Advice "
+        properties["alertLevelInfoPrepared"]["text"] = "ADVICE"
+        await coordinator.async_refresh()
+        current = qualified(hass, zone)
+        assert await journal.async_refresh()
+        assert await journal.async_attempt(NORTH, session.user.id, CHANNEL, handoff)
+        assert calls == ["sent"]
+    finally:
+        await journal.async_close()
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
 @pytest.mark.parametrize("missing", ["instructions", "area", "link", "wrong_pair"])
 async def test_no_provider_fallback_for_missing_or_misdirected_material(
     hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, missing: str

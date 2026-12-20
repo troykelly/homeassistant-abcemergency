@@ -2471,6 +2471,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             alert_text=warning_levels.alert_text,
             hazard_severity=warning_levels.hazard_severity,
             official_warning_tier=warning_levels.official_warning_tier,
+            _tier_consistent=warning_levels.tier_consistent,
             warning_freshness=freshness,
             warning_age_seconds=age_seconds,
             event_type=emergency["eventLabelPrepared"]["labelText"],

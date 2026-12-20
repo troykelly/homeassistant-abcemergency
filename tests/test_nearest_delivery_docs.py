@@ -1,0 +1,52 @@
+"""Guard withdrawn nearest-based notification and speech recipes (#286)."""
+
+import re
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize(
+    ("path", "heading", "identifier"),
+    [
+        ("docs/automations.md", "## Quiet Hours Handling", "abc_emergency_quiet_hours"),
+        ("docs/automations.md", "## TTS Announcements", "abc_emergency_tts_alexa"),
+        ("CLAUDE.md", "### Emergency Warning Notification", "ABC Emergency Warning Alert"),
+    ],
+)
+def test_tier_automation_removed(path: str, heading: str, identifier: str) -> None:
+    """Keep safety advice at the old link, not copyable trigger/action pairs."""
+    section = (ROOT / path).read_text().split(heading, 1)[1].split("\n##", 1)[0]
+    assert "```yaml" not in section
+    assert identifier in section and "Do not use" in section
+    assert "official warnings" in section and "copies" in section
+    if "Quiet Hours" in heading:
+        assert "escalation" in section and "Advice" in section
+
+
+def test_notification_actions_never_describe_a_warning_from_raw_nearest_fields() -> None:
+    """The selected notification record is distinct from direct nearest details."""
+    guide = (ROOT / "docs/notifications.md").read_text()
+    blocks = re.findall(r"```yaml\n(.*?)```", guide, re.DOTALL)
+    assert any("notification_incident" in block for block in blocks)
+    for block in blocks:
+        for line in block.splitlines():
+            if "_nearest_incident" in line:
+                assert "'notification_incident'" in line
+    for name in (
+        "emergency_notify_advice",
+        "emergency_notify_watch_and_act",
+        "emergency_notify_emergency_warning",
+    ):
+        assert f"`{name}`" in guide
+    assert "official warnings" in guide and "unrelated" in guide
+
+
+def test_delivery_copy_upgrade_advisory() -> None:
+    section = (
+        (ROOT / "CHANGELOG.md").read_text().split("### Safety advisory", 1)[1].split("\n##", 1)[0]
+    )
+    assert "Quiet Hours Aware" in section and "TTS Announcement" in section
+    assert "emergency_notify_" in section and "copies" in section

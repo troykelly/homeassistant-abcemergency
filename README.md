@@ -210,8 +210,8 @@ setting up alerts, read the [notification limits](docs/automations.md#tiered-not
 
 ### Tiered Notifications by Warning Level
 
-**Do not use the tiered YAML previously shown here.** It can attach a warning
-level to an unrelated incident, send both Watch and Act and Emergency Warning
+**Do not use the tiered YAML previously shown here.** It can report an
+unrelated incident under the wrong warning level, send both Watch and Act and Emergency Warning
 for one event, and miss another warning at the same tier. Check official warnings.
 
 Look for `ABC Emergency - Advice Notification`, `ABC Emergency - Watch and Act`

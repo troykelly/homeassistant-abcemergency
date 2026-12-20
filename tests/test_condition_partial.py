@@ -181,6 +181,78 @@ async def _passes(hass: HomeAssistant, hazard: str | None = None) -> tuple[bool,
     return "covered" in ran, "negated" in ran
 
 
+@pytest.mark.parametrize("phase", ["before", "fetch", "undo", "save"])
+@pytest.mark.parametrize("exit_area", [False, True])
+async def test_reconfigured_zone_must_not_publish_old_transitions(
+    hass: HomeAssistant, feed: Feed, phase: str, exit_area: bool
+) -> None:
+    """Do not announce entry or exit for coordinates no longer selected."""
+    other = (BORDER[0] + 0.1, BORDER[1])
+    feed.warnings = [_warning(BORDER)] if exit_area else []
+    entry = await _add_zone(hass, BORDER)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    previous = coordinator.data
+    original = dict(entry.data)
+    fetch = coordinator._client.async_get_emergencies_by_state
+    fetch.reset_mock()
+    save = coordinator._save_seen_incidents
+    events: list[str] = []
+
+    @callback
+    def record(event: Event) -> None:
+        events.append(event.event_type)
+
+    for name in (
+        "abc_emergency_entered_polygon",
+        "abc_emergency_exited_polygon",
+        "abc_emergency_new_incident",
+    ):
+        hass.bus.async_listen(name, record)
+
+    def move() -> None:
+        assert hass.config_entries.async_update_entry(
+            entry, data={**original, CONF_LATITUDE: other[0]}
+        )
+        if phase == "undo":
+            assert hass.config_entries.async_update_entry(entry, data=original)
+
+    async def respond(state: str) -> FeedResponse:
+        if phase in {"fetch", "undo"} and state == "nsw":
+            move()
+        return await feed.fetch(state)
+
+    async def persist() -> None:
+        if phase == "save":
+            move()
+        await save()
+
+    feed.warnings = [] if exit_area else [_warning(BORDER)]
+    fetch.side_effect = respond
+    with (
+        patch.object(hass.config_entries, "async_reload", return_value=True) as reload_entry,
+        patch.object(coordinator, "_save_seen_incidents", persist),
+    ):
+        if phase == "before":
+            move()
+        await _poll(hass, entry)
+        reload_entry.assert_awaited()
+        # Generic dispatch precedes the save and cannot be recalled.
+        assert events == (
+            ["abc_emergency_new_incident"] if phase == "save" and not exit_area else []
+        )
+        assert not coordinator.last_update_success
+        assert coordinator.data is previous
+        if phase == "before":
+            fetch.assert_not_awaited()
+    fetch.side_effect = feed.fetch
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    fresh = hass.data[DOMAIN][entry.entry_id]
+    assert fresh.last_update_success
+    assert fresh.data.current_latitude == entry.data[CONF_LATITUDE]
+    assert bool(fresh.data.containing_incidents) is (phase == "undo" and not exit_area)
+
+
 @pytest.mark.parametrize("restore", [False, True])
 async def test_condition_holds_after_options_change_until_reload(
     hass: HomeAssistant, feed: Feed, restore: bool

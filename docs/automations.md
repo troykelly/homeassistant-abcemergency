@@ -1487,6 +1487,11 @@ snapshot as unavailable, even if you undo the change. Neither the condition
 nor its negation passes during that gap. Wait for the entry to reload and
 publish a new snapshot. Actions skipped during reload do not replay.
 
+A Zone poll that detects changed settings before publishing containment
+fails rather than reporting entry, escalation or exit for the old location.
+This does not cancel a dispatch already underway. A new-incident event may
+already have fired before the integration finishes saving its history.
+
 Each option takes a config entry and an optional hazard (`event_type`).
 Omit the hazard or use an empty string (`""`) to match all hazards for that
 entry. Other values must match exactly, including case and spaces. A space

@@ -124,6 +124,16 @@ def _expected(**counts: int) -> dict[str, object]:
     return dict(base)
 
 
+@pytest.mark.parametrize("suffix", ["bad-hex", "ff", "", "41 42"])
+async def test_invalid_scoped_identity_never_looks_unchanged(
+    hass: HomeAssistant, suffix: str
+) -> None:
+    """Do not mistake a malformed scoped marker for a default restored row."""
+    entry, _ = _setup(hass)
+    _row(hass, entry, f"marker:{entry.entry_id.encode().hex()}:{suffix}")
+    assert await _report(hass, entry) == _expected(total=1, unrecognised=1)
+
+
 async def test_unmodified_restored_row_absent_from_feed_is_unmatched(
     hass: HomeAssistant,
 ) -> None:

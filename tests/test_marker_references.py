@@ -313,6 +313,36 @@ async def test_same_source_preserves_marker_ownership(
     assert registry.async_get(renamed) is None
 
 
+async def test_omitted_scoped_markers_are_not_user_renames(
+    hass: HomeAssistant, client: MagicMock
+) -> None:
+    """An automatic collision suffix is not a customization (#124)."""
+    first = _entry(hass, "Shared")
+    await _setup(hass, first)
+    second = _entry(hass, "Different")
+    hass.config_entries.async_update_entry(
+        second, data={**second.data, CONF_ENTITY_SOURCE: first.title}
+    )
+    await _setup(hass, second)
+    (near,) = _nearby_refs(hass, second)
+    (inside,) = _containing_refs(hass, second)
+    registry = er.async_get(hass)
+    assert registry.entities[inside].unique_id.startswith("marker:")
+    await _refresh(hass, second, client, [])
+    report = (await async_get_config_entry_diagnostics(hass, second))["marker_registry"]
+    assert report["total"] == report["not_restored"] == 2 and report["customised"] == 0
+    # Retaining just the generated suffix is not enough to be a default ID.
+    renamed = "geo_location.manual_" + near.rsplit("_", 1)[1]
+    registry.async_update_entity(near, new_entity_id=renamed)
+    await hass.async_block_till_done()
+    report = (await async_get_config_entry_diagnostics(hass, second))["marker_registry"]
+    assert report["customised"] == report["not_restored"] == 1
+    assert registry.entities[inside].config_entry_id == second.entry_id
+    await _refresh(hass, second, client, BOTH)
+    assert _nearby_refs(hass, second) == [renamed]
+    assert _containing_refs(hass, second) == [inside]
+
+
 async def test_concurrent_marker_submissions(hass: HomeAssistant, client: MagicMock) -> None:
     """Both managers can submit before Core registers either marker."""
     client.async_get_emergencies_by_state.return_value = _feed([])

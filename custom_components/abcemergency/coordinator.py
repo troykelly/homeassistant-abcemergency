@@ -1004,7 +1004,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         data = self.data
         if (
             self._instance_type != INSTANCE_TYPE_ZONE
-            or not self._is_current_entry()
+            or not self.coverage_config_current
             or not self.last_update_success
             or data is None
             or data.instance_type != INSTANCE_TYPE_ZONE

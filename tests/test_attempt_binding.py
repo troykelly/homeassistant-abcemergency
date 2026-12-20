@@ -665,6 +665,51 @@ async def test_same_channel_reconsent_does_not_reveal_or_resend(
 
 
 @pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize("change", ["zone", "options", "undo"])
+async def test_new_consent_cannot_bind_a_superseded_poll(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, change: str
+) -> None:
+    """Consent after the edit cannot bind the old coordinator to new settings."""
+    user = session.user
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    previous = qualified(hass, zone)
+    handed_off: list[str] = []
+
+    def handoff() -> attempts.Outcome:
+        handed_off.append(NORTH.source_id)
+        return attempts.Outcome.HANDED_OFF
+
+    with patch.object(hass.config_entries, "async_reload", return_value=True) as reload_entry:
+        if change == "options":
+            assert hass.config_entries.async_update_entry(zone, options={"radius_bushfire": 150})
+        else:
+            original = dict(zone.data)
+            assert hass.config_entries.async_update_entry(
+                zone, data={**original, "latitude": HOME_LAT + 0.1}
+            )
+            if change == "undo":
+                assert hass.config_entries.async_update_entry(zone, data=original)
+        await hass.async_block_till_done()
+        reload_entry.assert_awaited()
+        grant = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
+        if grant is not None:
+            journal = await grant.async_open(lambda: previous, initialize=True)
+            if journal is not None:
+                try:
+                    await journal.async_refresh()
+                    await journal.async_attempt(NORTH, user.id, CHANNEL, handoff)
+                finally:
+                    await journal.async_close()
+        assert not handed_off
+        assert grant is None
+        assert coordinator.fixed_publication is None
+    assert await hass.config_entries.async_reload(zone.entry_id)
+    await hass.async_block_till_done()
+    assert qualified(hass, zone).publication is not previous.publication
+    assert FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True) is not None
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
 async def test_logout_at_reservation(
     hass: HomeAssistant,
     zone: MockConfigEntry,

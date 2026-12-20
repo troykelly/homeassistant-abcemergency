@@ -148,6 +148,8 @@ class FixedBinding:
             or entry.options is not self._options
             or self._coordinator is None
             or self._hass.data.get(DOMAIN, {}).get(entry.entry_id) is not self._coordinator
+            # Consent can arrive after settings changed but before Core reloads.
+            or not self._coordinator.coverage_config_current
         ):
             self.revoke()
             return ()

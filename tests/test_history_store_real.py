@@ -31,6 +31,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.abcemergency import async_remove_entry
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
+    CONF_PERSON_ENTITY_ID,
     CONF_STATE,
     DOMAIN,
     INSTANCE_TYPE_PERSON,
@@ -375,6 +376,70 @@ async def test_late_refresh_after_retirement_writes_and_announces_nothing(
         assert not history_path.exists()
     else:
         assert _stored_ids(history_path) == set()
+
+
+@pytest.mark.parametrize("operation", ["remove", "reload"])
+@pytest.mark.parametrize("person", [False, True])
+async def test_history_outlives_core_unload_deadline(
+    hass: HomeAssistant, history_path: Path, replace: _Replace, operation: str, person: bool
+) -> None:
+    """Core may return from unload while an executor rename is still pending."""
+    if person:
+        hass.states.async_set("person.john", "home", {"latitude": -33.87, "longitude": 151.21})
+        MockConfigEntry(
+            domain=DOMAIN,
+            entry_id=ENTRY_ID,
+            version=3,
+            data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON, CONF_PERSON_ENTITY_ID: "person.john"},
+            unique_id="abc_emergency_person_john",
+        ).add_to_hass(hass)
+    else:
+        _entry(hass)
+    fired = _record_new_incidents(hass)
+    with patch(CLIENT, return_value=_client()) as client_class:
+        assert await hass.config_entries.async_setup(ENTRY_ID)
+        coordinator = hass.data[DOMAIN][ENTRY_ID]
+        client_class.return_value.async_get_emergencies_by_state.return_value = _response("A")
+        release = replace.block = threading.Event()
+        update = hass.async_create_task(coordinator.async_refresh())
+        try:
+            assert await hass.async_add_executor_job(replace.blocked.wait, 5)
+            # Only the old rename is paused. Compress Core's ten-second wait.
+            replace.block = None
+            wait = asyncio.wait
+            deadline = asyncio.Event()
+
+            async def short_wait(tasks, *, timeout=None, return_when=asyncio.ALL_COMPLETED):
+                if timeout == 10:
+                    deadline.set()
+                    timeout = 0.05
+                return await wait(tasks, timeout=timeout, return_when=return_when)
+
+            with patch.object(asyncio, "wait", short_wait):
+                assert await hass.config_entries.async_unload(ENTRY_ID)
+            assert deadline.is_set() and not update.done()
+            client_class.return_value.async_get_emergencies_by_state.return_value = _response(
+                "A", "B"
+            )
+            action = hass.async_create_task(
+                hass.config_entries.async_remove(ENTRY_ID)
+                if operation == "remove"
+                else hass.config_entries.async_setup(ENTRY_ID)
+            )
+            await wait([action], timeout=0.3)
+            early = action.done()
+        finally:
+            release.set()
+        await update
+        assert await action
+        await hass.async_block_till_done()
+        if operation == "remove":
+            assert not history_path.exists()
+        else:
+            assert _stored_ids(history_path) == {"A", "B"}
+            assert fired == ["A", "B"]
+            assert await hass.config_entries.async_unload(ENTRY_ID)
+        assert not early
 
 
 async def test_removal_waits_for_write_in_progress(

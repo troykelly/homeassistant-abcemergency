@@ -49,25 +49,14 @@ See the **[Containment Safety Guide](containment-safety.md)** for comprehensive 
 
 ## Basic Alert Notification
 
-The simplest automation - notify when any emergency warning is active near you.
+**Do not use the Basic Alert YAML previously shown here.** It can name an
+unrelated incident and miss a second warning at the same tier. Check official warnings for your location. A distant incident centre does not mean you are
+outside the warning polygon.
 
-```yaml
-automation:
-  - id: abc_emergency_basic_alert
-    alias: "ABC Emergency - Basic Alert"
-    description: "Notify when any emergency warning is active nearby"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_advice
-        to: "on"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "Emergency Alert"
-          message: >
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            ({{ states('sensor.abc_emergency_home_nearest_incident') }}km away)
-```
+Search for `abc_emergency_basic_alert` or `ABC Emergency - Basic Alert`.
+Disable copies that use the Advice sensor to send the headline directly from
+Nearest Incident. Updates do not change copies. This withdrawal concerns the
+copied YAML, not the similarly named blueprint.
 
 ---
 

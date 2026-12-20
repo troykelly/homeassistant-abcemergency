@@ -130,3 +130,59 @@ async def test_same_poll_covering_extreme(
     assert coordinator.data is not None and coordinator.data.feed_incomplete
     (winner,) = coordinator.data.containing_incidents
     assert winner.official_warning_tier == "Advice" and winner.hazard_severity == "moderate"
+
+
+@pytest.mark.parametrize("person", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("covering_minor", [False, True])
+async def test_nearby_extreme_not_hidden_by_information(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_zone: dict[str, object],
+    mock_config_entry_data_person: dict[str, object],
+    person: bool,
+    reverse: bool,
+    covering_minor: bool,
+) -> None:
+    """Nearby details must back the extreme aggregate without borrowing a polygon (#281)."""
+    if person:
+        hass.states.async_set("person.john", "home", {"latitude": -33.8688, "longitude": 151.2093})
+    config = mock_config_entry_data_person if person else mock_config_entry_data_zone
+    point = {"type": "Point", "coordinates": [151.21, -33.86]}
+    minor = _card("same", alertLevelInfoPrepared={"text": "", "level": "minor"})
+    if not covering_minor:
+        minor["geometry"] = point
+    extreme = _card("same", "", headline="Nearby extreme", geometry=point)
+    rows = [minor, extreme]
+    _respond(fetch, _feed(minor))
+    coordinator = await _load(hass, config)
+    _respond(fetch, _feed(*(rows[::-1] if reverse else rows)))
+    await _poll(hass, coordinator)
+    data = coordinator.data
+    assert data is not None and data.feed_incomplete and data.conflicting_source_ids == {"same"}
+    assert data.highest_hazard_severity == "extreme" and data.nearby_count == 1
+    (near,) = data.incidents
+    assert near.hazard_severity == "extreme" and near.headline == "Nearby extreme"
+    assert near.official_warning_tier is None and not near.contains_point
+    assert data.nearest_incident is near
+    assert data.inside_polygon is covering_minor
+    if covering_minor:
+        (inside,) = data.containing_incidents
+        assert inside.hazard_severity == "minor" and inside.contains_point
+        assert data.unmatched_containment_marker_ids == {"same"}
+    nearby = next(
+        state
+        for state in hass.states.async_all("sensor")
+        if "inside_polygon" in state.attributes and "incidents" in state.attributes
+    )
+    (report,) = nearby.attributes["incidents"]
+    assert report["hazard_severity"] == "extreme" and not report["contains_point"]
+
+    advice = _card(
+        "same", geometry=point, alertLevelInfoPrepared={"text": "Advice", "level": "moderate"}
+    )
+    _respond(fetch, _feed(extreme, advice))
+    await _poll(hass, coordinator)
+    assert coordinator.data is not None and coordinator.data.feed_incomplete
+    (winner,) = coordinator.data.incidents
+    assert winner.official_warning_tier == "Advice"

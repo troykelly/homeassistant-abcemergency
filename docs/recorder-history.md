@@ -12,10 +12,15 @@ ABC Emergency entities publish their full attributes in the live state, for map 
 | Person marker distance rows (additional exclusions) | `friendly_name`, `warning_url`, `agency`, `area_description`, `summary`, `source_name`, `source_url`, `abc_radio_station`, `abc_radio_url` |
 | Person marker distance rows (entry and feed details) | `source`, `event_type`, `event_icon`, `status`, `size`, `updated` |
 | Person marker and nearest incident distance rows | `hazard_severity` |
-| Person sensors and binary sensors | `friendly_name` |
+| Person sensors and binary sensors, including the `warning_activity` anchor | `friendly_name` |
 | Sensors | `incidents`, `notification_incident`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction`, `distance_km`, `nearest_distance_km`, `nearest_direction`, `entity_ids` |
 | Person nearest incident sensor (additional exclusions) | `headline`, `contains_point`, `event_type`, `area_description`, `summary`, `source_name`, `source_url`, `abc_radio_station`, `abc_radio_url` |
 | Binary sensors | `incidents` (including nested `instructions` and `warning_age_text`); person-mode also excludes `nearest_distance_km`, `nearest_direction`, `nearest_headline`, `headline`, `containing_entity_ids` |
+
+New Person `Event log` rows omit the anchor’s display name, including custom
+names. The name remains visible live and may remain in registries or older
+history. The anchor ID can itself name the person and still links Activity
+events to that entry. Keeping Activity does not anonymize those events.
 
 These attributes remain available in live states but are omitted from new rows written by the applicable entities. Historical exports and queries should not rely on a saved `friendly_name`. Home Assistant can still record names on `unavailable` placeholders. Entity IDs, registry entries and earlier rows can still identify the person, even after a rename. The additional position-derived attribute exclusions apply only to person-mode entities; zone Recorder attributes and all entity native states remain unchanged.
 

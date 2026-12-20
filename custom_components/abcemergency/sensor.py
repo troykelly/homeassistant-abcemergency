@@ -593,6 +593,7 @@ class ABCEmergencyPersonSensor(ABCEmergencySensor):
 
     _unrecorded_attributes = ABCEmergencySensor._unrecorded_attributes | frozenset(
         {
+            "friendly_name",
             "direction",
             "nearest_distance_km",
             "distance_km",

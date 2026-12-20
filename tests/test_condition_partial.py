@@ -256,6 +256,51 @@ async def test_interrupted_zone_save_does_not_restore_obsolete_negative(
     assert ran == ["negated"]
 
 
+@pytest.mark.parametrize("change_on", ["new_incident", "new_bushfire"])
+async def test_zone_change_during_new_incident_dispatch(
+    hass: HomeAssistant, feed: Feed, change_on: str
+) -> None:
+    """A listener moving the Zone invalidates unsent sightings before the save."""
+    entry = await _add_zone(hass, BORDER)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    previous = coordinator.data
+    feed.warnings = [
+        _warning(BORDER),
+        {**_warning(BORDER), "id": "two", "to": "/emergency/warning/two"},
+    ]
+    events: list[tuple[str, str]] = []
+
+    @callback
+    def record(event: Event) -> None:
+        name = event.event_type.removeprefix("abc_emergency_")
+        events.append((name, event.data["incident_id"]))
+        if name == change_on and event.data["incident_id"] == "one":
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, CONF_LATITUDE: BORDER[0] + 1}
+            )
+
+    for name in ("new_incident", "new_bushfire", "entered_polygon"):
+        hass.bus.async_listen(f"abc_emergency_{name}", record)
+    with patch.object(hass.config_entries, "async_reload", return_value=True) as reload_entry:
+        await _poll(hass, entry)
+        reload_entry.assert_awaited()
+        assert events == [("new_incident", "one")] + (
+            [("new_bushfire", "one")] if change_on == "new_bushfire" else []
+        )
+        assert not coordinator.last_update_success and coordinator.data is previous
+        assert coordinator._seen_incident_ids == {"one"}
+        assert set(coordinator._persisted_seen_incidents) == {"one"}
+    events.clear()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not events
+    feed.warnings = [
+        {**_warning((BORDER[0] + 1, BORDER[1])), "id": "two", "to": "/emergency/warning/two"}
+    ]
+    await _poll(hass, entry)
+    assert events == [("new_incident", "two"), ("new_bushfire", "two"), ("entered_polygon", "two")]
+
+
 @pytest.mark.parametrize("phase", ["before", "fetch", "undo", "save"])
 @pytest.mark.parametrize("exit_area", [False, True])
 async def test_reconfigured_zone_must_not_publish_old_transitions(

@@ -1697,6 +1697,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     if i.id in new_ids and i.id not in data.conflicting_source_ids
                 ]
                 self._fire_new_incident_events(new_incidents, now)
+                # Inline listeners can reconfigure a Zone. Checkpoint only
+                # delivered sightings before the post-save publication guard.
+                if self._instance_type == INSTANCE_TYPE_ZONE and not self.coverage_config_current:
+                    return
 
         if dispatch_containment:
             self._dispatch_current_containment_events(data)
@@ -2849,6 +2853,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             new_incidents: List of newly detected incidents.
         """
         for incident in self._in_event_order(new_incidents):
+            if self._instance_type == INSTANCE_TYPE_ZONE and not self.coverage_config_current:
+                return
             event_data = {
                 "config_entry_id": self._entry.entry_id,
                 "instance_name": self._entry.title or "ABC Emergency",
@@ -2889,6 +2895,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._check_person_dispatch()
 
             # Fire type-specific event
+            if self._instance_type == INSTANCE_TYPE_ZONE and not self.coverage_config_current:
+                return
             type_slug = self._slugify_event_type(incident.event_type)
             self.hass.bus.async_fire(
                 f"abc_emergency_new_{type_slug}",

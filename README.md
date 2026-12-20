@@ -280,22 +280,14 @@ automation:
 
 ### Family Member Safety Alert
 
-```yaml
-automation:
-  - alias: "Family Member Near Emergency"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_dad_active_alert
-        to: "on"
-    action:
-      - service: notify.family_group
-        data:
-          title: "Emergency Near Dad"
-          message: >
-            There's an active emergency near Dad's location.
-            Distance: {{ states('sensor.abc_emergency_dad_nearest_incident') }}km
-            Type: {{ state_attr('sensor.abc_emergency_dad_nearest_incident', 'event_type') }}
-```
+**Do not use Family Member Near Emergency or copies.** Check official warnings
+for the person's location. The example can stay silent inside an Emergency
+Warning polygon when its centre is outside the radius. If another incident
+is closer, the message can give that unrelated incident's type and distance.
+
+Check your automations for `Family Member Near Emergency` or `Emergency Near Dad`.
+Disable copies that use Person Active Alert to send Nearest Incident details.
+Updating the integration does not change your automations.
 
 ### New Incident Event Alert
 

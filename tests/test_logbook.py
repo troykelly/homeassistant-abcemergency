@@ -686,9 +686,15 @@ async def test_anchor_device_does_not_unpack_device_info(hass: HomeAssistant) ->
     with patch("custom_components.abcemergency.device.DeviceInfo", NoUnpack):
         async_setup_warning_activity_anchor(hass, entry)
 
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, entry.entry_id)})
+    anchor = er.async_get(hass).async_get(HOME_ROWS)
+    assert anchor is not None and anchor.device_id is not None
+    device = dr.async_get(hass).async_get(anchor.device_id)
     assert device is not None
-    assert device.config_entries == {entry.entry_id}
+    assert device.identifiers == {(DOMAIN, entry.entry_id)}
+    if hasattr(device, "config_entry_id"):
+        assert device.config_entry_id == entry.entry_id
+    else:
+        assert device.config_entries == {entry.entry_id}
     assert (device.name, device.manufacturer, device.model) == (
         "ABC Emergency (Home)",
         "Australian Broadcasting Corporation",

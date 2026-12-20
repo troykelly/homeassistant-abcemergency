@@ -33,6 +33,7 @@ from homeassistant.components.recorder.db_schema import (
     StatisticsMeta,
     StatisticsShortTerm,
 )
+from homeassistant.components.recorder.statistics import compile_statistics
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import (
@@ -294,6 +295,68 @@ def _audit_rows(hass: HomeAssistant, entity_id: str) -> dict[str, int]:
     }
     assert all(type(value) is int and value >= 0 for value in row.values())
     return row
+
+
+async def test_excluded_distance_can_still_reach_hourly_statistics(
+    async_test_recorder: RecorderContext, hass: HomeAssistant
+) -> None:
+    """A retained pre-filter measurement can still become long-term data."""
+    sensor = "sensor.abc_emergency_alex_nearest_incident"
+    start = datetime.now(UTC).replace(minute=55, second=0, microsecond=0) + timedelta(hours=1)
+    async with async_test_recorder(hass, {"exclude": {"entities": [sensor]}}):
+        recorder = get_instance(hass)
+        hass.states.async_set(
+            sensor, "19.7", {"unit_of_measurement": "km", "state_class": "measurement"}
+        )
+        await _commit(hass)
+        assert recorder.entity_filter and not recorder.entity_filter(sensor)
+
+        def seed_previous_measurement() -> None:
+            with recorder.get_session() as session:
+                meta = StatisticsMeta(
+                    statistic_id=sensor,
+                    source="recorder",
+                    unit_of_measurement="km",
+                    has_mean=True,
+                    has_sum=False,
+                )
+                if hasattr(StatisticsMeta, "mean_type"):
+                    from homeassistant.components.recorder.models import StatisticMeanType
+
+                    meta.mean_type = StatisticMeanType.ARITHMETIC
+                session.add(meta)
+                session.flush()
+                session.add(
+                    StatisticsShortTerm(
+                        metadata_id=meta.id,
+                        start_ts=(start - timedelta(minutes=5)).timestamp(),
+                        mean=3.5,
+                        min=3.5,
+                        max=3.5,
+                    )
+                )
+                session.commit()
+
+        await hass.async_add_executor_job(seed_previous_measurement)
+        before = await hass.async_add_executor_job(_audit_rows, hass, sensor)
+        assert before["state_rows"] == before["long_term_rows"] == 0
+        assert before["short_term_rows"] == 1
+        assert await hass.async_add_executor_job(compile_statistics, recorder, start, False)
+        after = await hass.async_add_executor_job(_audit_rows, hass, sensor)
+        assert after == {**before, "long_term_rows": 1}
+
+        def read_mean() -> float:
+            with recorder.get_session() as session:
+                return session.execute(
+                    select(Statistics.mean)
+                    .join(StatisticsMeta)
+                    .where(StatisticsMeta.statistic_id == sensor)
+                ).scalar_one()
+
+        assert await hass.async_add_executor_job(read_mean) == 3.5
+        guidance = (Path(__file__).parents[1] / "docs" / "recorder-history.md").read_text()
+        assert "Excluding an entity prevents new statistics" not in guidance
+        assert "hourly" in guidance and "five-minute" in guidance
 
 
 async def test_recorder_clear_statistics_removes_matching_metadata_and_rows(

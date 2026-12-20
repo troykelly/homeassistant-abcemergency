@@ -137,8 +137,8 @@ recorder:
 
 What these filters change and do not change:
 
-- History and Activity stop for every excluded entity, and no new statistics are made for it. Their
-  live state, dashboards and automations are not affected. Statistics already kept stay: see below.
+- History and linked Activity stop for each excluded entity. Live states, dashboards and
+  automations are not affected. Past samples can still become long-term statistics: see below.
 - The person entity is not the only record of a position. Also exclude the `device_tracker` entities
   and any other sensor that reports the person's location.
 - The globs match entity IDs, not names, devices, or config entries. The marker prefix can differ from
@@ -169,12 +169,14 @@ minimum, mean and maximum **distance to the nearest incident**
 (`sensor.abc_emergency_alex_nearest_incident`) and the incident counts. Together with public incident
 points, they can show where the person was.
 
-Home Assistant never deletes long-term statistics on its own. Excluding the entity stops only new
-statistics. `recorder.purge_entities`, `recorder.purge`, normal retention and removing the entry
-leave the existing ones in place, with no time limit.
+Home Assistant never deletes long-term statistics on its own. Excluding the entity stops new sensor
+samples from entering Recorder, but it can still turn earlier five-minute statistics into a new
+hourly record. For example, a distance recorded at 10:50 can become long-term data even if the
+filter takes effect before the hour ends. `recorder.purge_entities`, `recorder.purge`, normal
+retention and removing the entry leave existing long-term statistics in place, with no time limit.
 
-To delete them, first exclude the entities as above, so that no new statistics are made. Then, as an
-administrator:
+To delete them, first exclude the entities as above, restart and verify that the filters work.
+Then, as an administrator:
 
 1. Open **Settings** > **Tools** > **Statistics**. Older versions call this **Developer tools** >
    **Statistics**.
@@ -183,7 +185,10 @@ administrator:
 3. Choose **Delete selected statistics** and confirm. Home Assistant describes the
    [steps](https://www.home-assistant.io/docs/tools/dev-tools/#deleting-statistics).
 
-This cannot be undone. It removes the graphs and statistics cards history of the selected entities,
+Check both [short-term and long-term counts](recorder-history.md#count-remaining-sqlite-rows-without-printing-locations)
+after cleanup and again after the next hourly summary.
+
+**Deleting statistics** cannot be undone. It removes the graphs and statistics cards history of the selected entities,
 for every user. Existing backups and any copy that you exported, for example to another database,
 still hold the values.
 

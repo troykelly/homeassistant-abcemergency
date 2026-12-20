@@ -1245,7 +1245,9 @@ def test_privacy_guidance_discloses_long_term_statistics() -> None:
     )
 
     assert "never deletes long-term statistics" in section
-    assert "stops only new statistics" in section
+    assert "stops new sensor samples" in section
+    assert "five-minute" in section and "hourly" in section
+    assert "no new statistics are made" not in " ".join(text.split())
     assert "Delete selected statistics" in section
     assert "sensor.abc_emergency_alex_nearest_incident" in section
     assert "backups" in section and "cannot be undone" in section

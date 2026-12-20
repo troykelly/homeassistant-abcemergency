@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
 from typing import cast
@@ -198,6 +199,90 @@ async def test_no_provider_fallback_for_missing_or_misdirected_material(
     journal = await grant.async_open(lambda: current, initialize=True)
     assert journal is not None
     assert not await journal.async_refresh()
+    await journal.async_close()
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize("age", [None, -600, 10860])
+async def test_provider_deadline_cannot_qualify_bad_source_time(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, age: int | None
+) -> None:
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    feed = coordinator._client.async_get_emergencies_by_state.return_value
+    stamp = feed["emergencies"][0]["emergencyTimestampPrepared"]
+    stamp["updatedTime"] = (
+        None if age is None else (datetime.now(UTC) - timedelta(seconds=age)).isoformat()
+    )
+    await coordinator.async_refresh()
+    current = qualified(hass, zone)
+    incident = next(i for i in coordinator.data.incidents if i.id == NORTH.source_id)
+    assert incident.warning_freshness in {"unknown", "stale"}
+    assert incident.official_warning_tier == "Advice"
+    grant = FixedBinding.create(hass, zone, session.user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None
+    before = journal._disk.path.read_bytes()
+    assert not await journal.async_refresh()
+    assert journal._disk.path.read_bytes() == before
+    await journal.async_close()
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize("offset", [-1, 120, 300, 0])
+async def test_age_rechecked_after_reservation(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, offset: int
+) -> None:
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    if offset == 120:
+        feed = coordinator._client.async_get_emergencies_by_state.return_value
+        stamp = feed["emergencies"][0]["emergencyTimestampPrepared"]
+        stamp["updatedTime"] = (datetime.now(UTC) - timedelta(hours=2, minutes=59)).isoformat()
+        await coordinator.async_refresh()
+    checked = coordinator.data.last_successful_feed_check
+    current = replace(qualified(hass, zone), valid_until=monotonic() + 3600)
+    grant = FixedBinding.create(hass, zone, session.user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None and await journal.async_refresh()
+    save = journal._save
+    sent = []
+
+    def handoff() -> attempts.Outcome:
+        sent.append(True)
+        return attempts.Outcome.HANDED_OFF
+
+    with (
+        patch(
+            "custom_components.abcemergency._attempt_binding.time", return_value=checked.timestamp()
+        ) as clock,
+        patch(
+            "custom_components.abcemergency.coordinator.monotonic",
+            create=True,
+            side_effect=lambda: monotonic() + (301 if advanced else 0),
+        ),
+    ):
+        advanced = False
+
+        async def delay(state: attempts._State) -> bool:
+            nonlocal advanced
+            result = await save(state)
+            clock.return_value += offset
+            advanced = offset == 0
+            return result
+
+        with patch.object(journal, "_save", delay):
+            result = await journal.async_attempt(NORTH, session.user.id, CHANNEL, handoff)
+        assert not sent
+        assert result is None
+        assert not await journal.async_refresh()
+    # Restoring wall time alone must not revive the rejected publication.
+    assert not await journal.async_refresh()
+    await coordinator.async_refresh()
+    current = qualified(hass, zone)
+    assert await journal.async_refresh()
+    assert await journal.async_attempt(NORTH, session.user.id, CHANNEL, handoff) is None
+    assert not sent
     await journal.async_close()
 
 

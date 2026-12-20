@@ -19,6 +19,7 @@ import threading
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
@@ -613,6 +614,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Live map marker entity IDs that sensors reference (#255)
         self.marker_ids = MarkerEntityIds(hass)
         self._publication_token = object()
+        self._published_at = monotonic()
         self._pending_zone_containment: tuple[CoordinatorData, frozenset[str]] | None = None
         self._instance_type = instance_type
         self._state = state
@@ -1004,6 +1006,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             return None
         return self._publication_token
 
+    def fixed_publication_age(self) -> float:
+        """Elapsed seconds since publication, independent of wall-clock corrections."""
+        return monotonic() - self._published_at
+
     @callback
     def async_update_listeners(self) -> None:
         """Notify the marker manager first and binary sensors last.
@@ -1016,6 +1022,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         # Rotate before callbacks, including on errors and equal-data recovery.
         self._publication_token = object()
+        self._published_at = monotonic()
 
         # Core has now installed both the snapshot and its success flag. Keep
         # the existing ordering before entity callbacks, but let inline event

@@ -1871,6 +1871,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     async def _update_person_mode(self) -> CoordinatorData:
         """Fetch data for person mode (incidents near a person's location)."""
+        # Reconfiguration precedes reload. An unchanged fix on the previous
+        # person cannot authorise a fetch or a sighting for the new settings.
+        if not self.coverage_config_current:
+            raise _PersonSourceChanged
         entity_id = self._person_entity_id
         if not entity_id:
             raise UpdateFailed("No person entity configured")
@@ -1906,7 +1910,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 source_changed
                 or _person_fix(self.hass.states.get(entity_id)) != fix
                 or self._history_removed
-                or not self._is_current_entry()
+                or not self.coverage_config_current
             ):
                 raise _PersonSourceChanged
 

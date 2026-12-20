@@ -235,6 +235,81 @@ async def test_source_change_during_fetch_does_not_clear(scenario: _Scenario, ch
     scenario.assert_no_clear()
 
 
+@pytest.mark.parametrize("phase", ["before", "fetch", "undo", "write"])
+@pytest.mark.parametrize("clear", [True, False])
+async def test_reconfigured_person_rejects_old_poll(
+    scenario: _Scenario, phase: str, clear: bool
+) -> None:
+    """A new target must not inherit new sightings or clears from the old one."""
+    await scenario.load_automations()
+    await scenario.show_warning()
+    hass = scenario.hass
+    entry = hass.config_entries.async_get_entry(scenario.entry_id)
+    assert entry is not None
+    hass.states.async_set("person.second", "home", _FIX)
+    path = Path(scenario.coordinator._store.path)
+    before = path.read_bytes()
+    fired = _record_new_incidents(hass)
+    extra = _emergency(
+        "AUREMER-reconfigured", "Second warning", "Flood", "moderate", "Advice", _FIX["latitude"]
+    )
+    feed = _response() if clear else _response_at_fix()
+    if not clear:
+        cards = feed["emergencies"]
+        assert isinstance(cards, list)
+        extra["geometry"] = {"type": "Point", "coordinates": [_FIX["longitude"], _FIX["latitude"]]}
+        cards.append(extra)
+    original = dict(entry.data)
+    changed = False
+
+    @callback
+    def switch() -> None:
+        nonlocal changed
+        changed = True
+        assert hass.config_entries.async_update_entry(
+            entry, data={**original, CONF_PERSON_ENTITY_ID: "person.second"}
+        )
+        if phase == "undo":
+            assert hass.config_entries.async_update_entry(entry, data=original)
+
+    async def fetch(_state: str) -> dict[str, object]:
+        if phase in {"fetch", "undo"} and not changed:
+            switch()
+        return feed
+
+    total = scenario.entity("sensor", "incidents_total")
+
+    @callback
+    def on_write(event: Event) -> None:
+        if event.data["entity_id"] == total and not changed:
+            switch()
+
+    with patch.object(hass.config_entries, "async_reload", return_value=True):
+        if phase == "write":
+            hass.bus.async_listen(EVENT_STATE_CHANGED, on_write)
+        if phase == "before":
+            switch()
+        request = scenario.client.async_get_emergencies_by_state
+        request.reset_mock()
+        request.side_effect = fetch
+        await scenario.poll(feed)
+        assert changed
+        if phase == "before":
+            request.assert_not_awaited()
+        scenario.assert_no_clear()
+        assert not fired
+        assert path.read_bytes() == before
+        assert not scenario.coordinator.data.location_available
+        assert scenario.coordinator.data.feed_incomplete
+        assert scenario.coordinator.data.total_count == 1
+        request.side_effect = None
+        request.return_value = _response_at_fix()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.data[DOMAIN][entry.entry_id].data.location_available
+    assert scenario.state("binary_sensor", "active_alert") == "on"
+
+
 def _change_person_on_write(
     scenario: _Scenario, *, change: str, platform: str = "sensor", key: str = "incidents_total"
 ) -> list[str]:

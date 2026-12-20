@@ -7,7 +7,6 @@ as markers on the Home Assistant map.
 from __future__ import annotations
 
 import logging
-from hashlib import sha256
 from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 
@@ -29,7 +28,7 @@ from .const import (
     GeoJSONPolygon,
 )
 from .coordinator import ABCEmergencyCoordinator
-from .entity import entity_source_for_entry, scoped_marker_prefix
+from .entity import entity_source_for_entry, scoped_marker_entity_id, scoped_marker_prefix
 from .models import CoordinatorData, EmergencyIncident
 from .warning_levels import format_warning_age, warning_status_label
 
@@ -453,8 +452,7 @@ class ABCEmergencyGeoLocationManager:
 
         marker._attr_unique_id = scoped
         # A rename can free the original slug while its history still exists.
-        suffix = sha256(scoped.encode()).hexdigest()[:20]
-        marker.entity_id = f"{marker.entity_id[:230].rstrip('_')}_{suffix}"
+        marker.entity_id = scoped_marker_entity_id(marker.entity_id, scoped)
 
 
 async def async_setup_entry(

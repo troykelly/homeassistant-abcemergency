@@ -620,6 +620,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._publication_token = object()
         self._published_at = monotonic()
         self._pending_zone_containment: tuple[CoordinatorData, frozenset[str]] | None = None
+        self._unpublished_zone: CoordinatorData | None = None
         self._instance_type = instance_type
         self._state = state
         self._latitude = latitude
@@ -1023,6 +1024,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """Elapsed seconds since publication, independent of wall-clock corrections."""
         return monotonic() - self._published_at
 
+    def zone_miss_uncertain(self, event_type: str | None) -> bool:
+        """Reject absence contradicted by a processed but unpublished Zone poll."""
+        pending = self._unpublished_zone
+        return pending is not None and (
+            pending.feed_incomplete
+            or any(
+                event_type is None or incident.event_type == event_type
+                for incident in pending.containing_incidents
+            )
+        )
+
     @callback
     def async_update_listeners(self) -> None:
         """Notify the marker manager first and binary sensors last.
@@ -1044,6 +1056,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         pending = self._pending_zone_containment
         if pending is not None and pending[0] is self.data:
             self._pending_zone_containment = None
+            self._unpublished_zone = None
             if self.last_update_success and self._is_current_entry() and not self._history_removed:
                 self._dispatch_current_containment_events(*pending)
 
@@ -1147,6 +1160,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 raise
             finally:
                 self._pending_zone_containment = None
+                self._unpublished_zone = None
                 self._person_publication = None
                 if publication is not None and publication.unsubscribe is not None:
                     publication.unsubscribe()
@@ -1319,6 +1333,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             # no suspension: no current ID is written on behalf of a stale fix.
             self._record_new_incidents(data)
         else:
+            # Generic event listeners can check coverage before the history
+            # save returns. Do not publish the candidate or reorder events.
+            if self._instance_type == INSTANCE_TYPE_ZONE and self._publish_lock.locked():
+                self._unpublished_zone = data
             await self._handle_new_incident_detection(data)
 
         # Unload or a newer location poll can supersede this result while the

@@ -86,6 +86,8 @@ if HAS_CLASS_CONDITION_API:
                 raise ConditionErrorMessage(
                     "currently_covered", "incomplete feed; coverage unknown"
                 )
+            if coordinator.zone_miss_uncertain(self._event_type):
+                raise ConditionErrorMessage("currently_covered", "pending update; coverage unknown")
             # Preserve a reported match above, but do not infer absence for a
             # different fix. Even a small move can cross a warning boundary.
             if coordinator.instance_type == INSTANCE_TYPE_PERSON:

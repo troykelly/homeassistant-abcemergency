@@ -188,6 +188,7 @@ def _coordinator(data: CoordinatorData | None, *, last_update_success: bool = Tr
     coordinator = MagicMock()
     coordinator.data = data
     coordinator.last_update_success = last_update_success
+    coordinator.zone_miss_uncertain.return_value = False
     return coordinator
 
 

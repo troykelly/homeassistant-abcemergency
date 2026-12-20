@@ -74,3 +74,59 @@ async def test_partial_extreme_replaces_information(
     await _poll(hass, coordinator)
     assert coordinator.data.feed_complete
     check_details("minor", "Synthetic same")
+
+
+@pytest.mark.parametrize("person", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("distant", [False, True])
+async def test_same_poll_covering_extreme(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_zone: dict[str, object],
+    mock_config_entry_data_person: dict[str, object],
+    person: bool,
+    reverse: bool,
+    distant: bool,
+) -> None:
+    """Prefer a covering extreme over information, but not over an explicit tier."""
+    if person:
+        hass.states.async_set("person.john", "home", {"latitude": -33.8688, "longitude": 151.2093})
+    config = mock_config_entry_data_person if person else mock_config_entry_data_zone
+    minor = _card("same", alertLevelInfoPrepared={"text": "", "level": "minor"})
+    extreme = _card("same", "", headline="Z covering extreme")
+    if distant:
+        extreme["geometry"] = {
+            "type": "Polygon",
+            "coordinates": [[[151, -33], [155, -33], [155, -35], [151, -35], [151, -33]]],
+        }
+    rows = [minor, extreme]
+    _respond(fetch, _feed(*(rows[::-1] if reverse else rows)))
+    coordinator = await _load(hass, config)
+    data = coordinator.data
+    assert data is not None and data.feed_incomplete and data.conflicting_source_ids == {"same"}
+    (cover,) = data.containing_incidents
+    assert cover.hazard_severity == "extreme" and cover.headline == "Z covering extreme"
+    assert cover.official_warning_tier is None and not data.inside_advice
+    (near,) = data.incidents
+    assert data.nearby_count == 1
+    if distant:
+        assert near.headline == "Synthetic same"
+        assert data.unmatched_containment_marker_ids == {"same"}
+        assert data.nearest_incident is near
+    else:
+        assert near is cover and data.nearest_incident is cover
+        assert not data.unmatched_containment_marker_ids
+    inside = next(
+        state
+        for state in hass.states.async_all("binary_sensor")
+        if state.attributes.get("containing_count") == 1
+    )
+    (report,) = inside.attributes["incidents"]
+    assert report["headline"] == cover.headline and report["hazard_severity"] == "extreme"
+
+    advice = _card("same", alertLevelInfoPrepared={"text": "Advice", "level": "moderate"})
+    _respond(fetch, _feed(extreme, advice))
+    await _poll(hass, coordinator)
+    assert coordinator.data is not None and coordinator.data.feed_incomplete
+    (winner,) = coordinator.data.containing_incidents
+    assert winner.official_warning_tier == "Advice" and winner.hazard_severity == "moderate"

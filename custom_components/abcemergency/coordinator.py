@@ -241,9 +241,16 @@ def _project_incidents(incidents: list[EmergencyIncident]) -> list[EmergencyInci
     """Keep one whole observation per source ID for legacy entity IDs and counts."""
     selected: dict[str, EmergencyIncident] = {}
 
-    def rank(incident: EmergencyIncident) -> tuple[int, bool, float, str, str, str, str]:
+    def rank(incident: EmergencyIncident) -> tuple[int, bool, int, bool, float, str, str, str, str]:
+        priority = ALERT_LEVEL_PRIORITY.get(incident.alert_level, 0)
+        official = priority >= ALERT_LEVEL_PRIORITY[AlertLevel.ADVICE]
+        # Keep AWS tiers first. Among untiered duplicates, a covering extreme
+        # must not lose to the compatibility label for minor information.
+        covering_extreme = incident.contains_point and incident.hazard_severity == "extreme"
         return (
-            -ALERT_LEVEL_PRIORITY.get(incident.alert_level, 0),
+            -priority if official else 0,
+            official or not covering_extreme,
+            -priority,
             not incident.contains_point,
             incident.distance_km if incident.distance_km is not None else float("inf"),
             incident.headline,

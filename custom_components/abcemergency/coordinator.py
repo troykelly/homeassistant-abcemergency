@@ -566,6 +566,16 @@ class _HistoryStore(Store[dict[str, dict[str, str] | list[str]]]):
 
 
 _DEFERRED_HISTORY: HassKey[dict[str, set[_HistoryStore]]] = HassKey(f"{DOMAIN}_deferred_history")
+_RETIRING_HISTORY: HassKey[dict[str, set[asyncio.Task[None]]]] = HassKey(
+    f"{DOMAIN}_retiring_history"
+)
+
+
+async def _drain_retiring_history(hass: HomeAssistant, entry_id: str) -> None:
+    """Core can stop waiting for unload callbacks before disk I/O finishes."""
+    if pending := hass.data.get(_RETIRING_HISTORY, {}).get(entry_id):
+        # Cancelling this setup or removal must not cancel another load's writer.
+        await asyncio.wait(tuple(pending))
 
 
 class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
@@ -848,6 +858,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         Handles migration from v1 (list of IDs) to v2 (dict with timestamps).
         """
+        await _drain_retiring_history(self.hass, self._entry.entry_id)
         data = await self._store.async_load()
         if data is None:
             return
@@ -954,22 +965,27 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     async def async_retire_history(self) -> None:
         """Stop history writes and events, and wait for a write in progress."""
         self._history_removed = True
-        if self._instance_type == INSTANCE_TYPE_PERSON:
-            if self._history_retirement is None:
-                self._history_retirement = self.hass.async_create_task(
-                    self._retire_person_history()
-                )
-            # Share the same retirement even if the original caller was
-            # cancelled. Never recreate the file on repeat retirement.
-            await asyncio.shield(self._history_retirement)
-            return
-        async with self._history_lock:
-            pass
+        if self._history_retirement is None:
+            entry_id = self._entry.entry_id
+            retiring = self.hass.data.setdefault(_RETIRING_HISTORY, {})
+            pending = retiring.setdefault(entry_id, set())
+            self._history_retirement = self.hass.async_create_task(self._finish_history())
+            pending.add(self._history_retirement)
 
-    async def _retire_person_history(self) -> None:
+            def finished(task: asyncio.Task[None]) -> None:
+                pending.remove(task)
+                if not pending:
+                    del retiring[entry_id]
+
+            self._history_retirement.add_done_callback(finished)
+        # Share one retirement even after caller cancellation or permanent removal.
+        await asyncio.shield(self._history_retirement)
+
+    async def _finish_history(self) -> None:
         async with self._history_lock:
-            # An orderly unload/reload can persist the last accepted poll.
-            await self._checkpoint_seen_incidents()
+            if self._instance_type == INSTANCE_TYPE_PERSON:
+                # An orderly unload/reload can persist the last accepted poll.
+                await self._checkpoint_seen_incidents()
 
     async def async_remove_storage(self) -> None:
         """Remove storage file when config entry is removed."""
@@ -985,6 +1001,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             hass: Home Assistant instance.
             entry_id: Config entry id whose history store is removed.
         """
+        await _drain_retiring_history(hass, entry_id)
         # A successful unload retires and drops the coordinator. One that is
         # still registered belongs to a failed unload and can still write.
         coordinator = hass.data.get(DOMAIN, {}).get(entry_id)

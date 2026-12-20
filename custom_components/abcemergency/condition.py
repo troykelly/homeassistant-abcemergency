@@ -70,7 +70,11 @@ if HAS_CLASS_CONDITION_API:
                 raise ConditionErrorMessage(
                     "currently_covered", "latest feed update failed; coverage unknown"
                 )
-            if not data.location_available or coordinator.instance_type == INSTANCE_TYPE_STATE:
+            if (
+                not coordinator.coverage_config_current
+                or not data.location_available
+                or coordinator.instance_type == INSTANCE_TYPE_STATE
+            ):
                 raise ConditionErrorMessage("currently_covered", "location unavailable")
             if any(
                 self._event_type is None or incident.event_type == self._event_type

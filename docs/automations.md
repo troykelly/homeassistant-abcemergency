@@ -1482,6 +1482,11 @@ The visual automation editor offers these choices for one ABC Emergency entry:
 - **Warning escalated while covering this location** (`warning_escalated`): a covering warning moves to a higher alert level.
 - **Currently covered by a warning** (`currently_covered`): true while the latest snapshot shows a covering warning. It never fetches the feed. It raises an explicit error when the data is unavailable.
 
+After changing entry data or options, **Currently covered** treats the old
+snapshot as unavailable, even if you undo the change. Neither the condition
+nor its negation passes during that gap. Wait for the entry to reload and
+publish a new snapshot. Actions skipped during reload do not replay.
+
 Each option takes a config entry and an optional hazard (`event_type`).
 Omit the hazard or use an empty string (`""`) to match all hazards for that
 entry. Other values must match exactly, including case and spaces. A space

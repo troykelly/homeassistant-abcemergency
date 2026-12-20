@@ -244,6 +244,25 @@ async def test_offline_summary_of_real_download_omits_foreign_repairs(
     }
     for marker in ("Secret Farm", issue_id, other.entry_id, "nsw"):
         assert marker.encode() not in result.stdout + result.stderr
+    with patch.object(hass.config_entries, "async_reload", return_value=True) as reload_entry:
+        assert hass.config_entries.async_update_entry(other, data={**other.data, CONF_STATE: "vic"})
+        await hass.async_block_till_done()
+        reload_entry.assert_awaited()
+        pending = await client.get(f"/api/diagnostics/config_entry/{other.entry_id}")
+        assert pending.status == 200
+        raw = await pending.read()
+        assert json.loads(raw)["data"]["coverage_reason"] == "configuration_changed"
+        summary = await hass.async_add_executor_job(_run_summary, raw)
+        assert summary.returncode == 0, summary.stderr
+        assert not summary.stderr
+        assert json.loads(summary.stdout) == {
+            "coverage_status": "no_data",
+            "coverage_reason": "configuration_changed",
+            "loaded": True,
+            "feed_incomplete": True,
+        }
+        for marker in ("Secret Farm", issue_id, other.entry_id, "nsw", "vic"):
+            assert marker.encode() not in summary.stdout
     assert registry.async_get_issue(DOMAIN, issue_id) is issue
     assert issue.to_json() == before
 
@@ -294,6 +313,9 @@ _SUMMARY_INPUT = json.dumps(_SUMMARY_PAYLOAD).encode()
         _SUMMARY_INPUT.replace(b'"coverage_status": "not_loaded"', b'"coverage_status": null'),
         _SUMMARY_INPUT.replace(
             b'"coverage_reason": "not_loaded"', b'"coverage_reason": "api_error"'
+        ),
+        _SUMMARY_INPUT.replace(
+            b'"coverage_reason": "not_loaded"', b'"coverage_reason": "configuration_changed"'
         ),
         _SUMMARY_INPUT.replace(
             b'"coverage_reason": "not_loaded"', b'"coverage_reason": "SECRET-MARKER"'

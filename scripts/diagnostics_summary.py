@@ -21,7 +21,7 @@ _REASONS = {
     "not_loaded": {"not_loaded"},
     "setup_failed": _FAILURE_REASONS,
     "failed": _FAILURE_REASONS,
-    "no_data": {"no_data"},
+    "no_data": {"no_data", "configuration_changed"},
     "location_unavailable": {"location_unavailable"},
     "location_unverified": {"location_unverified"},
     "outside_coverage": {"outside_supported_area"},

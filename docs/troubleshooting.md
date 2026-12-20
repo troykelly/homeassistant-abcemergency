@@ -399,6 +399,7 @@ Review the printed JSON before sharing it. This is an optional local summary of 
 | `location_unverified` | `location_unverified` | There is a usable location now, but the integration cannot match it to its last check. Wait for a refresh. |
 | `outside_coverage` | `outside_supported_area` | The person is outside Australia. Use a local warning service. |
 | `no_data` | `no_data` | The entry has no result. Reload it. |
+| `no_data` | `configuration_changed` | The loaded coordinator cannot confirm coverage for the current settings. The download omits the old check and its warning counts, even after an undo. This does not mean warnings have ended. Check official warnings and download again after the entry reloads. |
 | `not_loaded` | `not_loaded` | The entry is disabled or not loaded. |
 
 `feed_incomplete` is `true` when a gap or failure is known, and `null` when completeness is unknown or the entry is not loaded. It is never `false`. `counts_basis` says what the reported counts stand for:

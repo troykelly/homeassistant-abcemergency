@@ -24,9 +24,12 @@ from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
     CONF_PERSON_NAME,
+    CONF_RADIUS_BUSHFIRE,
+    CONF_STATE,
     CONF_ZONE_NAME,
     DOMAIN,
     INSTANCE_TYPE_PERSON,
+    INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
 )
 from custom_components.abcemergency.diagnostics import (
@@ -272,6 +275,71 @@ async def test_http_diagnostics_after_live_person_change_without_poll(
         recovered_response = await client.get(url)
         recovered = (await recovered_response.json())["data"]
         assert recovered["counts_basis"] == "latest_check"
+
+
+@pytest.mark.parametrize("change", ["state", "zone", "person", "options", "undo"])
+async def test_http_diagnostics_during_reconfiguration(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator, fetch: AsyncMock, change: str
+) -> None:
+    """The old coordinator cannot describe the newly configured entry."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    fetch.return_value = _response(_emergency())
+    if change == "state":
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            version=3,
+            unique_id="state-253",
+            data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "nsw"},
+        )
+        update = {CONF_STATE: "vic"}
+    elif change == "person":
+        _place_person(hass, LATITUDE, LONGITUDE)
+        hass.states.async_set(
+            "person.other", "home", {"latitude": LATITUDE, "longitude": LONGITUDE}
+        )
+        entry = _person_entry()
+        update = {CONF_PERSON_ENTITY_ID: "person.other"}
+    else:
+        entry = _zone_entry()
+        update = {CONF_LATITUDE: LATITUDE + 0.1}
+    await _load(hass, entry)
+    client = await hass_client()
+    url = f"/api/diagnostics/config_entry/{entry.entry_id}"
+    before = (await (await client.get(url)).json())["data"]
+    assert before["counts_basis"] == "latest_check"
+    assert before["total_count"] == 1
+    requests = fetch.await_count
+    with patch.object(hass.config_entries, "async_reload", return_value=True) as reload_entry:
+        if change in {"options", "undo"}:
+            assert hass.config_entries.async_update_entry(
+                entry, options={CONF_RADIUS_BUSHFIRE: 150}
+            )
+            if change == "undo":
+                assert hass.config_entries.async_update_entry(entry, options={})
+        else:
+            assert hass.config_entries.async_update_entry(entry, data={**entry.data, **update})
+        await hass.async_block_till_done()
+        reload_entry.assert_awaited()
+        report = (await (await client.get(url)).json())["data"]
+        assert _coverage(report) == ("no_data", "configuration_changed", True, None)
+        assert report["loaded"] is True
+        assert report["marker_registry"] == {"total": before["marker_registry"]["total"]}
+        for key in (
+            *GAP_COUNT_KEYS,
+            "instance_type",
+            "selected_state",
+            "location_available",
+            "last_refresh_succeeded",
+            "source_freshness",
+            "source_freshness_population",
+        ):
+            assert report[key] is None
+        assert fetch.await_count == requests
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    recovered = (await (await client.get(url)).json())["data"]
+    assert recovered["counts_basis"] == "latest_check"
+    assert recovered["selected_state"] == ("vic" if change == "state" else None)
 
 
 async def test_live_diagnostics_does_not_match_a_changed_target(

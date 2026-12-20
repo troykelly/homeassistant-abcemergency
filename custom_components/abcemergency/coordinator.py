@@ -3048,6 +3048,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         # Fire inside events for all currently containing incidents
         for incident in self._in_event_order(containing):
+            # A partial snapshot can carry a warning across many small GPS
+            # moves. Keep that warning, but do not repeat an inside claim
+            # beyond its own polygon. A missed reminder is not an exit.
+            if (
+                self._instance_type == INSTANCE_TYPE_PERSON
+                and data.feed_incomplete
+                and (
+                    monitored_lat is None
+                    or monitored_lon is None
+                    or not point_in_incident(monitored_lat, monitored_lon, incident)
+                )
+            ):
+                continue
             self._fire_inside_polygon_event(incident, data, monitored_lat, monitored_lon)
             check_dispatch()
 

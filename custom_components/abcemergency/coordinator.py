@@ -100,7 +100,7 @@ from .exceptions import (
     ABCEmergencyConnectionError,
     PersonEntityNotFoundError,
 )
-from .feed_validation import ValidatedFeed, feature_id, validate_search_feed
+from .feed_validation import ValidatedFeed, feature_id, geometry_valid, validate_search_feed
 from .helpers import (
     bearing_to_direction,
     calculate_distance,
@@ -690,6 +690,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
         self._identity_conflicts: set[str] = set()
+        self._split_layers: set[str] = set()
         self._raw_identity_uncertain: bool = False
         self._malformed_feed: bool = False
         self._announced_warnings = AnnouncedWarnings()
@@ -1323,6 +1324,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         self._malformed_feed = False
         self._identity_conflicts.clear()
+        self._split_layers.clear()
         self._raw_identity_uncertain = False
         if self._instance_type == INSTANCE_TYPE_STATE:
             data = await self._update_state_mode()
@@ -1839,6 +1841,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if feed.malformed:
             self._note_malformed_feed()
         self._identity_conflicts.update(feed.conflicting | feed.blocked)
+        self._split_layers.update(feed.split_layers)
         self._raw_identity_uncertain |= not isinstance(response, dict) or _has_ambiguous_ids(
             response
         )
@@ -2217,10 +2220,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         incidents: list[EmergencyIncident] = []
         for observation in observations:
             matched = self._feature_alert_metadata(observation.feature)
+            feature_geometry = observation.feature.get("geometry") if observation.feature else None
             incident = self._create_incident(
                 observation.card,
                 latitude=latitude,
                 longitude=longitude,
+                # Private handoffs require an intact matching representation.
+                # Normal containment still uses the card, not the map layers.
+                geometry_corroborated=(
+                    self._instance_type == INSTANCE_TYPE_ZONE
+                    and observation.card["id"] not in self._split_layers
+                    and feature_geometry == observation.card["geometry"]
+                    and geometry_valid(feature_geometry)
+                ),
                 feature_alert_level=matched.alert_level,
                 feature_alert_type=matched.alert_type,
                 feature_alert_info=matched.alert_info,
@@ -2415,6 +2427,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         feature_source_name: str | None = None,
         feature_source_url: str | None = None,
         feature_affected_abc_region: AffectedAbcRegion | None = None,
+        geometry_corroborated: bool = False,
     ) -> EmergencyIncident | None:
         """Create an EmergencyIncident from raw API data.
 
@@ -2517,6 +2530,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             hazard_severity=warning_levels.hazard_severity,
             official_warning_tier=warning_levels.official_warning_tier,
             _tier_consistent=warning_levels.tier_consistent,
+            _geometry_corroborated=geometry_corroborated,
             warning_freshness=freshness,
             warning_age_seconds=age_seconds,
             event_type=emergency["eventLabelPrepared"]["labelText"],

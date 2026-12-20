@@ -15,7 +15,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN
-from .device import device_info_for_entry
+from .device import async_get_or_create_entry_device
 
 _ICON = "mdi:map-marker-radius"
 _NAME = "Warning activity"
@@ -81,9 +81,7 @@ def _async_track_anchors(hass: HomeAssistant) -> set[str]:
 @callback
 def async_setup_warning_activity_anchor(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Register the anchor of a zone or person entry and write its state."""
-    device = dr.async_get(hass).async_get_or_create(
-        config_entry_id=entry.entry_id, **device_info_for_entry(entry)
-    )
+    device = async_get_or_create_entry_device(hass, entry)
     anchor = er.async_get(hass).async_get_or_create(
         "sensor",
         DOMAIN,

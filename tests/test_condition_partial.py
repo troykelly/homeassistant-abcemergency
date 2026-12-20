@@ -22,6 +22,7 @@ from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
     CONF_PERSON_NAME,
+    CONF_RADIUS_BUSHFIRE,
     CONF_STATE,
     CONF_ZONE_NAME,
     DOMAIN,
@@ -178,6 +179,61 @@ async def _passes(hass: HomeAssistant, hazard: str | None = None) -> tuple[bool,
     hass.bus.async_fire(RUN)
     await hass.async_block_till_done()
     return "covered" in ran, "negated" in ran
+
+
+@pytest.mark.parametrize("restore", [False, True])
+async def test_condition_holds_after_options_change_until_reload(
+    hass: HomeAssistant, feed: Feed, restore: bool
+) -> None:
+    entry = await _add_zone(hass, BORDER)
+    ran = await _listen(hass, {"trigger": "event", "event_type": RUN})
+    with patch.object(hass.config_entries, "async_reload", return_value=True):
+        assert hass.config_entries.async_update_entry(entry, options={CONF_RADIUS_BUSHFIRE: 150})
+        if restore:
+            assert hass.config_entries.async_update_entry(entry, options={})
+        await hass.async_block_till_done()
+        hass.bus.async_fire(RUN)
+        await hass.async_block_till_done()
+        assert not ran
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ["negated"]
+
+
+@pytest.mark.parametrize("person", [False, True])
+@pytest.mark.parametrize("initially_inside", [False, True])
+async def test_condition_holds_during_location_reconfiguration(
+    hass: HomeAssistant, feed: Feed, person: bool, initially_inside: bool
+) -> None:
+    """Neither polarity may act on the previous target while Core reloads."""
+    other = (BORDER[0] + 0.1, BORDER[1])
+    feed.warnings = [_warning(BORDER if initially_inside else other)]
+    entry = await _add_person(hass) if person else await _add_zone(hass, BORDER)
+    ran = await _listen(hass, {"trigger": "event", "event_type": RUN})
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ["covered" if initially_inside else "negated"]
+    ran.clear()
+    data = dict(entry.data)
+    if person:
+        hass.states.async_set("person.second", "home", {**FIX, "latitude": other[0]})
+        data[CONF_PERSON_ENTITY_ID] = "person.second"
+    else:
+        data[CONF_LATITUDE] = other[0]
+    with patch.object(hass.config_entries, "async_reload", return_value=True) as reload_entry:
+        assert hass.config_entries.async_update_entry(entry, data=data)
+        await hass.async_block_till_done()
+        reload_entry.assert_awaited()
+        hass.bus.async_fire(RUN)
+        await hass.async_block_till_done()
+        assert not ran
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ["negated" if initially_inside else "covered"]
 
 
 @pytest.mark.parametrize("before", ["complete", "partial", "failed"])

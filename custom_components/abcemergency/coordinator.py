@@ -611,6 +611,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         self._client = client
         self._entry = entry
+        # Core replaces these mappings before the asynchronous reload. Keep
+        # their identity so reverting a change cannot revive an old snapshot.
+        self._setup_data = entry.data
+        self._setup_options = entry.options
         # Live map marker entity IDs that sensors reference (#255)
         self.marker_ids = MarkerEntityIds(hass)
         self._publication_token = object()
@@ -692,6 +696,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """Return whether this coordinator still belongs to the loaded entry."""
         with self._geometry_generation_lock:
             return self._geometry_cache_valid
+
+    @property
+    def coverage_config_current(self) -> bool:
+        """Whether this coordinator still describes the entry's coverage settings."""
+        return (
+            self._is_current_entry()
+            and self._entry.data is self._setup_data
+            and self._entry.options is self._setup_options
+        )
 
     @property
     def instance_type(self) -> Literal["state", "zone", "person"]:

@@ -107,6 +107,7 @@ class EmergencyIncident:
     _prepared_polygon_source: list[StoredPolygon] | None = field(
         default=None, repr=False, compare=False
     )
+    _tier_consistent: bool = field(default=False, repr=False, compare=False)
 
 
 @dataclass(frozen=True)

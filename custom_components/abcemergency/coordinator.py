@@ -237,6 +237,13 @@ class _SourceObservation:
     feature: Feature | None
 
 
+def _location_extreme(incident: EmergencyIncident) -> bool:
+    """Prefer extreme reports in location projections, not the State inventory."""
+    return incident.hazard_severity == "extreme" and (
+        incident.contains_point or incident.distance_km is not None
+    )
+
+
 def _project_incidents(incidents: list[EmergencyIncident]) -> list[EmergencyIncident]:
     """Keep one whole observation per source ID for legacy entity IDs and counts."""
     selected: dict[str, EmergencyIncident] = {}
@@ -244,12 +251,11 @@ def _project_incidents(incidents: list[EmergencyIncident]) -> list[EmergencyInci
     def rank(incident: EmergencyIncident) -> tuple[int, bool, int, bool, float, str, str, str, str]:
         priority = ALERT_LEVEL_PRIORITY.get(incident.alert_level, 0)
         official = priority >= ALERT_LEVEL_PRIORITY[AlertLevel.ADVICE]
-        # Keep AWS tiers first. Among untiered duplicates, a covering extreme
-        # must not lose to the compatibility label for minor information.
-        covering_extreme = incident.contains_point and incident.hazard_severity == "extreme"
+        # Keep AWS tiers first. Neither a covering nor a nearby extreme should
+        # lose to the compatibility label for minor information (#278, #281).
         return (
             -priority if official else 0,
-            official or not covering_extreme,
+            official or not _location_extreme(incident),
             -priority,
             not incident.contains_point,
             incident.distance_km if incident.distance_km is not None else float("inf"),
@@ -297,11 +303,7 @@ def _retain_prior_alert(prior: EmergencyIncident, observed: EmergencyIncident) -
     """Protect prior tiers without mistaking information for an official tier."""
     # Untiered extreme has an empty compatibility level. Its zero priority
     # must not cause a previous 'minor' observation to hide the new hazard.
-    if (
-        observed.contains_point
-        and prior.alert_level == AlertLevel.INFORMATION
-        and observed.hazard_severity == "extreme"
-    ):
+    if prior.alert_level == AlertLevel.INFORMATION and _location_extreme(observed):
         return False
     return ALERT_LEVEL_PRIORITY.get(observed.alert_level, 0) < ALERT_LEVEL_PRIORITY.get(
         prior.alert_level, 0

@@ -2852,16 +2852,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Handle first containment check - populate state without firing events
         if self._first_containment_check:
             self._previous_containment_state = {
-                inc.id: ContainmentState(
-                    was_containing=True,
-                    alert_level=inc.alert_level,
-                    alert_text=inc.alert_text,
-                    official_warning_tier=inc.official_warning_tier,
-                    # First observation establishes a baseline; it does not
-                    # break continuity with any warning previously observed.
-                    tier_continuity_unknown=False,
-                )
-                for inc in containing
+                inc.id: self._containment_state(inc, True, None) for inc in containing
             }
             self._previously_containing_incidents = {inc.id: inc for inc in containing}
             self._first_containment_check = False
@@ -2986,14 +2977,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     and previous_identity[1].casefold() != current_identity[1].casefold()
                 )
                 identity_changed = issuer_changed or event_type_changed
+                previous_update = previous_incident.updated or prev_state.get("last_dated_update")
                 if (
                     incident.updated is not None
-                    and previous_incident.updated is not None
-                    and incident.updated < previous_incident.updated
+                    and previous_update is not None
+                    and incident.updated < previous_update
                 ):
                     severity_watermarks[incident_id] = max(
-                        severity_watermarks.get(incident_id, previous_incident.updated),
-                        previous_incident.updated,
+                        severity_watermarks.get(incident_id, previous_update),
+                        previous_update,
                     )
                     severity_candidates.pop(incident_id, None)
                     skip_severity_ids.add(incident_id)
@@ -3090,6 +3082,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             new_containment_state[incident.id] = self._containment_state(
                 incident, is_containing, previous_state, incident.id in recovered_severity_ids
             )
+            if incident.id in skip_transitions:
+                new_containment_state[incident.id]["last_dated_update"] = incident.updated
 
         if data.feed_incomplete:
             for incident_id, previous_state in self._previous_containment_state.items():
@@ -3119,6 +3113,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     ) -> ContainmentState:
         return ContainmentState(
             was_containing=is_containing,
+            # Only bridge an undated observation within a continuous stay.
+            # An exit or newly established identity starts a new comparison.
+            last_dated_update=incident.updated
+            or (
+                previous_state.get("last_dated_update")
+                if is_containing
+                and previous_state
+                and previous_state["was_containing"]
+                and not recovered_severity
+                else None
+            ),
             alert_level=incident.alert_level,
             alert_text=incident.alert_text,
             official_warning_tier=(

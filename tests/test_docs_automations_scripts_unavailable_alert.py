@@ -15,6 +15,8 @@ from typing import Final
 import yaml
 from jinja2 import Environment
 
+from .withdrawn_briefing import historical_briefing
+
 DOCS = Path(__file__).parents[1] / "docs"
 
 _FORBIDDEN_WHEN_UNKNOWN: Final = (
@@ -38,7 +40,7 @@ class _Now:
 
 def _yaml_blocks(name: str) -> list[object]:
     """Return every parsed ```yaml block of a docs page."""
-    text = (DOCS / name).read_text()
+    text = historical_briefing() if name == "withdrawn" else (DOCS / name).read_text()
     blocks: list[object] = []
     for chunk in text.split("```yaml")[1:]:
         body = chunk.split("```", 1)[0]
@@ -47,8 +49,8 @@ def _yaml_blocks(name: str) -> list[object]:
 
 
 def _script(name: str, key: str) -> dict[str, object]:
-    """Return the script ``key`` from scripts.md."""
-    for block in _yaml_blocks("scripts.md"):
+    """Use the historical fixture only for the withdrawn briefing."""
+    for block in _yaml_blocks("withdrawn" if key == "emergency_briefing" else "scripts.md"):
         if isinstance(block, dict) and "script" in block:
             scripts = block["script"]
             if isinstance(scripts, dict) and key in scripts:
@@ -140,7 +142,7 @@ def test_briefing_unavailable_active_alert_is_unknown_not_no_emergencies() -> No
 
 
 def test_briefing_off_active_alert_still_says_no_active_emergencies() -> None:
-    """Emergency Briefing with active_alert off keeps the quiet wording."""
+    """Reproduce the unsafe historical fallback, not a desired all-clear (#281)."""
     states = {_HOME_ALERT: "off"}
     script = _script("briefing", "emergency_briefing")
     message = _choose_message(script, states)

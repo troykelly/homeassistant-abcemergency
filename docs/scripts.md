@@ -19,128 +19,11 @@ and dashboard buttons. Check for renamed copies too. Keep other warning
 channels active. Updating the integration does not change your copies.
 Track the [briefing fix](https://github.com/troykelly/homeassistant-abcemergency/issues/281).
 
-<details>
-<summary>Old script for identifying existing copies only — do not install</summary>
-
-```yaml
-script:
-  emergency_briefing:
-    alias: "Emergency Briefing"
-    description: "Announce current emergency status"
-    sequence:
-      - choose:
-          # Emergency Warning active
-          - conditions:
-              - condition: state
-                entity_id: binary_sensor.abc_emergency_home_emergency_warning
-                state: "on"
-            sequence:
-              - service: tts.google_translate_say
-                target:
-                  entity_id: media_player.living_room_speaker
-                data:
-                  message: >
-                    Emergency Warning in effect.
-                    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-                    at {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-                    is {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres
-                    to the {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}.
-                    Total incidents nearby: {{ states('sensor.abc_emergency_home_nearby_incidents') }}.
-                    You may need to act immediately.
-
-          # Watch and Act active. Name notification_incident (official tier
-          # first), never nearest_incident directly: the nearest incident of
-          # any severity can be an untiered hazard, not the tiered one that
-          # triggered this branch (issue #193).
-          - conditions:
-              - condition: state
-                entity_id: binary_sensor.abc_emergency_home_watch_and_act
-                state: "on"
-            sequence:
-              - service: tts.google_translate_say
-                target:
-                  entity_id: media_player.living_room_speaker
-                data:
-                  message: >
-                    {% set i = state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} %}
-                    Watch and Act warning in effect.
-                    {{ i.get('event_type') }}
-                    is {{ i.get('distance_km') }} kilometres away.
-                    Stay alert and prepare to take action.
-                    Total incidents nearby: {{ states('sensor.abc_emergency_home_nearby_incidents') }}.
-
-          # Untiered extreme hazard: a nearby incident is extreme with no official AWS tier.
-          # Never announce "no active emergencies" here (issue #171).
-          # Runs before Advice so a separate Advice incident cannot mask it with
-          # "Stay informed". An extreme incident with an official tier, such as
-          # Advice, does not match and keeps its own announcement below.
-          - conditions:
-              - condition: state
-                entity_id: binary_sensor.abc_emergency_home_active_alert
-                state: "on"
-              - condition: state
-                entity_id: sensor.abc_emergency_home_highest_hazard_severity
-                state: "extreme"
-              - condition: template
-                value_template: >-
-                  {{ (state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') or [])
-                     | selectattr('hazard_severity', 'eq', 'extreme')
-                     | rejectattr('official_warning_tier') | list | count > 0 }}
-            sequence:
-              - service: tts.google_translate_say
-                target:
-                  entity_id: media_player.living_room_speaker
-                data:
-                  message: >
-                    Urgent: an extreme hazard is active near your location, but no official
-                    warning level has been confirmed. Check the source instructions now
-                    and follow official advice from the issuing authority.
-
-          # Advice active
-          - conditions:
-              - condition: state
-                entity_id: binary_sensor.abc_emergency_home_advice
-                state: "on"
-            sequence:
-              - service: tts.google_translate_say
-                target:
-                  entity_id: media_player.living_room_speaker
-                data:
-                  message: >
-                    Emergency Advice in effect.
-                    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-                    is {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres away.
-                    Stay informed and monitor conditions.
-
-          # Alert sensor unavailable: the state is unknown, never "no emergencies" (issue #190).
-          - conditions:
-              - condition: state
-                entity_id: binary_sensor.abc_emergency_home_active_alert
-                state:
-                  - "unavailable"
-                  - "unknown"
-            sequence:
-              - service: tts.google_translate_say
-                target:
-                  entity_id: media_player.living_room_speaker
-                data:
-                  message: >
-                    Emergency status is unknown. The alert sensor is unavailable.
-                    Check the ABC Emergency integration and official sources now.
-
-        # No active alerts (alert sensor is off)
-        default:
-          - service: tts.google_translate_say
-            target:
-              entity_id: media_player.living_room_speaker
-            data:
-              message: >
-                No active emergencies near your location.
-                {{ states('sensor.abc_emergency_nsw_incidents_total') }} incidents are
-                currently active across New South Wales.
-```
-
-</details>
+The example has been withdrawn. To find copies, search your scripts for
+`script.emergency_briefing`, the alias `Emergency Briefing` or the spoken line
+“No active emergencies near your location.” A renamed or edited copy may not
+match those words. Check what your routines actually call. Do not run the
+script to test it.
 
 ---
 
@@ -638,27 +521,13 @@ automation:
 **Do not use Emergency Briefing.** It can give a false all-clear.
 Remove this call from existing routines. [Read the warning](#emergency-briefing-script).
 
-```yaml
-# In configuration.yaml, expose the script:
-homeassistant:
-  customize:
-    script.emergency_briefing:
-      google_assistant_type: script
-      google_assistant_name: Emergency Briefing
-```
+Check for scripts exposed to Google Assistant or Alexa under a different name.
 
 ### With Assist
 
 **Do not use Emergency Briefing.** Remove this call from existing intents.
 
-```yaml
-intent_script:
-  EmergencyBriefing:
-    speech:
-      text: "Getting emergency briefing"
-    action:
-      - service: script.emergency_briefing
-```
+Check for the `EmergencyBriefing` intent and any aliases.
 
 ---
 
@@ -676,13 +545,6 @@ cards:
       Tap to activate emergency procedures
   - type: horizontal-stack
     cards:
-      - type: button
-        entity: script.emergency_briefing
-        name: Briefing
-        icon: mdi:bullhorn
-        tap_action:
-          action: call-service
-          service: script.emergency_briefing
       - type: button
         entity: script.evacuation_checklist
         name: Evacuate

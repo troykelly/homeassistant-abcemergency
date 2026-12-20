@@ -20,6 +20,8 @@ from custom_components.abcemergency.sensor import (
     ABCEmergencySensor,
 )
 
+from .withdrawn_briefing import historical_briefing
+
 DOCS = Path(__file__).parents[1] / "docs"
 
 _CARD_LINK = (
@@ -116,7 +118,7 @@ def test_scripts_default_branch_is_only_reached_without_untiered_extreme() -> No
     hazard that line must never be reached, so the guard branch must come
     first and must match active_alert ON with hazard severity 'extreme'.
     """
-    text = (DOCS / "scripts.md").read_text()
+    text = historical_briefing()
     default_index = text.index("# No active alerts")
     guard_index = text.index("Untiered extreme hazard")
     assert guard_index < default_index
@@ -218,9 +220,8 @@ def _assert_urgent_untiered_message(message: str) -> None:
 
 
 def _briefing_branches() -> list[dict[str, object]]:
-    """Return the parsed choose branches of the documented briefing script."""
-    text = (DOCS / "scripts.md").read_text()
-    section = text.split("## Emergency Briefing Script", 1)[1].split("\n## ", 1)[0]
+    """Return the parsed choose branches of the withdrawn briefing script."""
+    section = historical_briefing()
     parsed = yaml.safe_load(_yaml_blocks(section))
     sequence = parsed["script"]["emergency_briefing"]["sequence"]
     branches: list[dict[str, object]] = sequence[0]["choose"]
@@ -281,7 +282,7 @@ def test_scripts_untiered_extreme_guard_runs_before_advice_branch() -> None:
 
 def test_scripts_cite_issue_171_not_175() -> None:
     """The in-file issue reference must point at the existing issue #171."""
-    text = (DOCS / "scripts.md").read_text()
+    text = historical_briefing()
     assert "#175" not in text
     assert "#171" in text
 

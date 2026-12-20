@@ -76,7 +76,14 @@ if HAS_CLASS_CONDITION_API:
                 or coordinator.instance_type == INSTANCE_TYPE_STATE
             ):
                 raise ConditionErrorMessage("currently_covered", "location unavailable")
-            if any(
+            if (
+                data.feed_incomplete
+                and coordinator.instance_type == INSTANCE_TYPE_PERSON
+                and (hazards := data._polled_covering_hazards) is not None
+            ):
+                if hazards and (self._event_type is None or self._event_type in hazards):
+                    return True
+            elif any(
                 self._event_type is None or incident.event_type == self._event_type
                 for incident in data.containing_incidents
             ):

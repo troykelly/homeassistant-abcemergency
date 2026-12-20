@@ -1431,8 +1431,18 @@ older warning area after a newer one. An exit does not prove the danger ended.
 
 Use a Zone or Person entry. A State entry has no point to test. If a poll
 failed or the snapshot has no location, the condition reports an error.
-Otherwise a matching warning in the snapshot still counts, even if a Person
-tracker has since stopped reporting. That is not proof of current coverage.
+Otherwise a matching warning covering the polled position still counts, even
+if a Person tracker has since stopped reporting. That is not proof of current
+coverage.
+
+**Person automation change:** During an incomplete update, Inside can stay on
+for an earlier polygon that no longer covers the polled position. That polygon
+alone no longer passes this condition. A newly reported covering hazard can
+pass it even if Inside keeps a higher tier for the same ID. For example, a
+Flood condition can pass while Inside still lists a bushfire. Do not use that
+listing to identify the flood. Review actions that depend on this condition:
+they may start or stop running. A missing match on a partial update never
+confirms an exit.
 
 If there is no match, an incomplete feed or a Person location that no longer
 matches the accepted poll also causes an error. This can happen after a small

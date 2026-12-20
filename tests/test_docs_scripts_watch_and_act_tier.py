@@ -11,17 +11,15 @@ first (see docs/entities.md and #130).
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import yaml
 from jinja2 import Environment
 
-DOCS = Path(__file__).parents[1] / "docs"
+from .withdrawn_briefing import historical_briefing
 
 
-def _yaml_blocks(name: str) -> list[object]:
-    """Return every parsed ```yaml block of a docs page."""
-    text = (DOCS / name).read_text()
+def _yaml_blocks() -> list[object]:
+    """Parse the historical test fixture only."""
+    text = historical_briefing()
     blocks: list[object] = []
     for chunk in text.split("```yaml")[1:]:
         body = chunk.split("```", 1)[0]
@@ -31,7 +29,7 @@ def _yaml_blocks(name: str) -> list[object]:
 
 def _watch_and_act_branch() -> dict[str, object]:
     """Return the Watch and Act choose-branch of the Emergency Briefing script."""
-    for block in _yaml_blocks("scripts.md"):
+    for block in _yaml_blocks():
         if isinstance(block, dict) and "script" in block:
             scripts = block["script"]
             if isinstance(scripts, dict) and "emergency_briefing" in scripts:

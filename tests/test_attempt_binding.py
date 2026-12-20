@@ -233,6 +233,55 @@ async def test_preferred_tier_cannot_hide_conflicting_evidence(
 
 
 @pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize(
+    "raw_area",
+    [
+        "synthetic <5 km east or >10 km west",
+        "synthetic &lt;5 km east or &gt;10 km west",
+        "synthetic <excluding valley> 10 km west",
+        "synthetic\n10 km west",
+    ],
+)
+async def test_display_area_cannot_authorise_lossy_material(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, raw_area: str
+) -> None:
+    """Display cleanup can swallow a boundary or exception, not just formatting."""
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    feed = coordinator._client.async_get_emergencies_by_state.return_value
+    properties = feed["features"][0]["properties"]
+    properties["areaDesc"] = raw_area
+    await coordinator.async_refresh()
+    target = replace(NORTH, affected_area="synthetic 10 km west")
+    current = replace(qualified(hass, zone), warnings=(target,))
+    incident = next(i for i in coordinator.data.containing_incidents if i.id == target.source_id)
+    assert coordinator.data.feed_complete and incident.area_description == target.affected_area
+    grant = FixedBinding.create(hass, zone, session.user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None
+    calls: list[str] = []
+
+    def handoff() -> attempts.Outcome:
+        calls.append("sent")
+        return attempts.Outcome.HANDED_OFF
+
+    try:
+        before = journal._disk.path.read_bytes()
+        accepted = await journal.async_refresh()
+        await journal.async_attempt(target, session.user.id, CHANNEL, handoff)
+        assert not calls and not accepted
+        assert journal._disk.path.read_bytes() == before
+        properties["areaDesc"] = " synthetic  10 km west "
+        await coordinator.async_refresh()
+        current = replace(qualified(hass, zone), warnings=(target,))
+        assert await journal.async_refresh()
+        assert await journal.async_attempt(target, session.user.id, CHANNEL, handoff)
+        assert calls == ["sent"]
+    finally:
+        await journal.async_close()
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
 @pytest.mark.parametrize("shape", ["absent", "remote", "point_only", "split", "split_reverse"])
 async def test_private_relation_needs_matching_spatial_evidence(
     hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, shape: str

@@ -55,6 +55,7 @@ def _corroborated(data: CoordinatorData, observation: Snapshot, now: datetime) -
             or not incident._geometry_corroborated
             or incident.official_warning_tier != _TIERS.get(warning.tier)
             or incident.instructions != warning.instructions
+            or not incident._area_preserved
             or incident.area_description != warning.affected_area
             # Never manufacture a missing link or accept a canonical path for another ID.
             or incident.warning_url != warning.action_link

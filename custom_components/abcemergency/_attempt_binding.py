@@ -52,6 +52,7 @@ def _corroborated(data: CoordinatorData, observation: Snapshot, now: datetime) -
             or warning.relation != ("inside" if contained else "nearby")
             or not incident.official_warning_tier
             or not incident._tier_consistent
+            or not incident._geometry_corroborated
             or incident.official_warning_tier != _TIERS.get(warning.tier)
             or incident.instructions != warning.instructions
             or incident.area_description != warning.affected_area

@@ -108,6 +108,7 @@ class EmergencyIncident:
         default=None, repr=False, compare=False
     )
     _tier_consistent: bool = field(default=False, repr=False, compare=False)
+    _geometry_corroborated: bool = field(default=False, repr=False, compare=False)
 
 
 @dataclass(frozen=True)

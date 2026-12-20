@@ -233,6 +233,64 @@ async def test_preferred_tier_cannot_hide_conflicting_evidence(
 
 
 @pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize("shape", ["absent", "remote", "point_only", "split", "split_reverse"])
+async def test_private_relation_needs_matching_spatial_evidence(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, shape: str
+) -> None:
+    """Map metadata alone cannot corroborate a private containment claim."""
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    feed = coordinator._client.async_get_emergencies_by_state.return_value
+    feature = feed["features"][0]
+    geometry = feature.pop("geometry")
+    point = geometry["geometries"][0]
+    remote = {"type": "Point", "coordinates": [140.0, -30.0]}
+    if shape == "remote":
+        feature["geometry"] = {**geometry, "geometries": [remote, geometry["geometries"][1]]}
+    elif shape == "point_only":
+        feature["geometry"] = point
+    elif shape.startswith("split"):
+        # The public projection legitimately collapses complementary map layers.
+        # A point card cannot verify a discarded, conflicting area layer.
+        feature["geometry"] = point
+        feed["emergencies"][0]["geometry"] = point
+        area = {**feature, "geometry": geometry["geometries"][1]}
+        feed["features"].insert(0 if shape == "split_reverse" else 1, area)
+    target = replace(NORTH, relation="nearby") if shape.startswith("split") else NORTH
+    await coordinator.async_refresh()
+    current = replace(qualified(hass, zone), warnings=(target,))
+    assert coordinator.data.feed_complete
+    assert any(i.id == target.source_id for i in coordinator.data.containing_incidents) == (
+        target.relation == "inside"
+    )
+    grant = FixedBinding.create(hass, zone, session.user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None
+    calls: list[str] = []
+
+    def handoff() -> attempts.Outcome:
+        calls.append("sent")
+        return attempts.Outcome.HANDED_OFF
+
+    try:
+        before = journal._disk.path.read_bytes()
+        accepted = await journal.async_refresh()
+        await journal.async_attempt(target, session.user.id, CHANNEL, handoff)
+        assert not calls and not accepted
+        assert journal._disk.path.read_bytes() == before
+        if shape.startswith("split"):
+            feed["features"].remove(area)
+        feature["geometry"] = feed["emergencies"][0]["geometry"]
+        await coordinator.async_refresh()
+        current = replace(qualified(hass, zone), warnings=(target,))
+        assert await journal.async_refresh()
+        assert await journal.async_attempt(target, session.user.id, CHANNEL, handoff)
+        assert calls == ["sent"]
+    finally:
+        await journal.async_close()
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
 @pytest.mark.parametrize("missing", ["instructions", "area", "link", "wrong_pair"])
 async def test_no_provider_fallback_for_missing_or_misdirected_material(
     hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, missing: str

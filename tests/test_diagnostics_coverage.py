@@ -383,6 +383,52 @@ async def test_clean_empty_check_reports_no_absence(hass: HomeAssistant, fetch: 
     assert [report[key] for key in GAP_COUNT_KEYS] == [None] * len(GAP_COUNT_KEYS)
 
 
+@pytest.mark.parametrize("person", [False, True])
+async def test_polygon_rejection_is_specific_to_this_check(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator, fetch: AsyncMock, person: bool
+) -> None:
+    """Unusable shapes explain a gap without leaking which or where."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    entry = _person_entry() if person else _zone_entry()
+    if person:
+        _place_person(hass, LATITUDE, LONGITUDE)
+    card = _emergency()
+    point = [151.21, -33.87]
+    card["geometry"] = {
+        "type": "GeometryCollection",
+        "geometries": [
+            {"type": "Point", "coordinates": point},
+            {
+                "type": "Polygon",
+                "coordinates": [[point, [151.22, -33.87], [151.23, -33.87], point]],
+            },
+        ],
+    }
+    fetch.return_value = _response(card)
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert coordinator.data.malformed_feed and coordinator.data.nearby_count == 1
+    calls = fetch.await_count
+    client = await hass_client()
+    response = await client.get(f"/api/diagnostics/config_entry/{entry.entry_id}")
+    assert response.status == 200
+    report = await _report(hass, entry)
+    assert _coverage(json.loads(await response.text())["data"]) == _coverage(report)
+    assert _coverage(report) == ("incomplete", "polygon_rejected", True, "unconfirmed")
+    assert report["inside_polygon"] is None and fetch.await_count == calls
+    fetch.return_value = _response(MALFORMED)
+    await _refresh(hass, entry)
+    assert _coverage(await _report(hass, entry)) == (
+        "incomplete",
+        "data_incomplete",
+        True,
+        "unconfirmed",
+    )
+    fetch.return_value = _response(_emergency())
+    await _refresh(hass, entry)
+    assert _coverage(await _report(hass, entry))[1] == "completeness_unverified"
+
+
 async def test_partial_keeps_the_real_warning(hass: HomeAssistant, fetch: AsyncMock) -> None:
     """A seen warning stays counted, marked as not the whole picture."""
     fetch.return_value = _response(_emergency(), MALFORMED)

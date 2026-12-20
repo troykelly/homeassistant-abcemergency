@@ -2203,10 +2203,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # This is required because a polygon's centroid may be far away but the
         # polygon itself may still contain the monitored point (issue #73)
         containing_incidents: list[EmergencyIncident] = []
+        polygon_rejected = False
         for incident in all_incidents:
             if incident.has_polygon:
                 # Use cached prepared geometries for efficient containment check
                 if len(get_prepared_polygons(incident)) != len(incident.polygons or []):
+                    polygon_rejected = True
                     self._note_malformed_feed()
                 contains = point_in_incident(latitude, longitude, incident)
                 # Use object.__setattr__ to modify frozen-like dataclass field
@@ -2287,6 +2289,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             current_latitude=latitude,
             current_longitude=longitude,
             feed_incomplete=self._last_feed_incomplete,
+            polygon_rejected=polygon_rejected,
             alert_unclassified=any(
                 not incident.alert_level
                 for incident in [*nearby_incidents, *containment_data["containing_incidents"]]

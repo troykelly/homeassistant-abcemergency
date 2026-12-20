@@ -13,6 +13,7 @@ import re
 from collections.abc import Awaitable, Callable, Generator
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import NoReturn
 from unittest.mock import patch
 
 import pytest
@@ -43,6 +44,7 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
 )
 from pytest_homeassistant_custom_component.typing import MockHAClientWebSocket
 
+from custom_components.abcemergency.activity_anchor import async_setup_warning_activity_anchor
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
@@ -666,6 +668,41 @@ async def test_anchor_is_part_of_the_entry_device(hass: HomeAssistant, feed: Fee
     assert device.name == "ABC Emergency (Home)"
     assert device.manufacturer == "Australian Broadcasting Corporation"
     assert registry.async_get("sensor.abc_emergency_home_total_incidents").device_id == device.id
+
+
+async def test_anchor_device_does_not_unpack_device_info(hass: HomeAssistant) -> None:
+    """Core 2026.12 deprecates ``**device_info``; the anchor passes the fields itself."""
+
+    class NoUnpack:
+        """Like Core 2026.12's DeviceInfo, a mapping only through deprecated keys()."""
+
+        def __init__(self, **fields: object) -> None:
+            self.fields = fields
+
+        def keys(self) -> NoReturn:
+            raise AssertionError("DeviceInfo was unpacked")
+
+    entry = _zone_entry(hass)
+    with patch("custom_components.abcemergency.device.DeviceInfo", NoUnpack):
+        async_setup_warning_activity_anchor(hass, entry)
+
+    anchor = er.async_get(hass).async_get(HOME_ROWS)
+    assert anchor is not None and anchor.device_id is not None
+    device = dr.async_get(hass).async_get(anchor.device_id)
+    assert device is not None
+    assert device.identifiers == {(DOMAIN, entry.entry_id)}
+    if hasattr(device, "config_entry_id"):
+        assert device.config_entry_id == entry.entry_id
+    else:
+        assert device.config_entries == {entry.entry_id}
+    assert (device.name, device.manufacturer, device.model) == (
+        "ABC Emergency (Home)",
+        "Australian Broadcasting Corporation",
+        "Emergency Data Feed",
+    )
+    assert device.entry_type is dr.DeviceEntryType.SERVICE
+    assert device.configuration_url == "https://www.abc.net.au/emergency"
+    assert er.async_get(hass).async_get(HOME_ROWS).device_id == device.id
 
 
 async def test_state_entry_has_no_anchor(hass: HomeAssistant, feed: Feed) -> None:

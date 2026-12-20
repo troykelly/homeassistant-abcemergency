@@ -77,6 +77,77 @@ async def test_partial_extreme_replaces_information(
 
 
 @pytest.mark.parametrize("person", [False, True])
+@pytest.mark.parametrize("outage", [False, True])
+@pytest.mark.parametrize("distant", [False, True])
+async def test_partial_information_does_not_clear_covering_extreme(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_zone: dict[str, object],
+    mock_config_entry_data_person: dict[str, object],
+    person: bool,
+    outage: bool,
+    distant: bool,
+) -> None:
+    """An incomplete poll cannot establish an extreme polygon's downgrade (#278)."""
+    if person:
+        hass.states.async_set("person.john", "home", {"latitude": -33.8688, "longitude": 151.2093})
+    config = mock_config_entry_data_person if person else mock_config_entry_data_zone
+    extreme = _card("same", "", headline="Previous extreme")
+    if distant:
+        extreme["geometry"] = {
+            "type": "Polygon",
+            "coordinates": [[[151, -33], [155, -33], [155, -35], [151, -35], [151, -33]]],
+        }
+    minor = {
+        **extreme,
+        "headline": "Updated information",
+        "alertLevelInfoPrepared": {"text": "", "level": "minor"},
+    }
+    _respond(fetch, _feed(extreme))
+    coordinator = await _load(hass, config)
+    entity = next(
+        state.entity_id
+        for state in hass.states.async_all("binary_sensor")
+        if state.attributes.get("containing_count") == 1
+    )
+    for _ in range(2):
+        _respond(fetch, _feed(minor) if outage else _feed(minor, {}), outage=outage)
+        await _poll(hass, coordinator)
+        data = coordinator.data
+        assert data is not None and data.feed_incomplete and data.nearby_count == int(not distant)
+        inside = hass.states.get(entity)
+        assert inside is not None and inside.state == "on"
+        (report,) = inside.attributes["incidents"]
+        assert report["hazard_severity"] == "extreme" and report["headline"] == "Previous extreme"
+        assert report["official_warning_tier"] is None and not data.inside_advice
+        if not distant:
+            (near,) = data.incidents
+            if outage:
+                assert near.headline == "Updated information"
+                assert data.unmatched_containment_marker_ids == {"same"}
+                assert not inside.attributes["containing_entity_ids"]
+            else:
+                assert near is data.containing_incidents[0]
+                assert not data.unmatched_containment_marker_ids
+    _respond(fetch, _feed(minor))
+    await _poll(hass, coordinator)
+    assert coordinator.data is not None and coordinator.data.feed_complete
+    inside = hass.states.get(entity)
+    assert inside is not None
+    (report,) = inside.attributes["incidents"]
+    assert report["hazard_severity"] == "minor" and report["headline"] == "Updated information"
+
+    _respond(fetch, _feed(extreme))
+    await _poll(hass, coordinator)
+    advice = {**minor, "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate"}}
+    _respond(fetch, _feed(advice) if outage else _feed(advice, {}), outage=outage)
+    await _poll(hass, coordinator)
+    assert coordinator.data.feed_incomplete and coordinator.data.inside_advice
+    (winner,) = coordinator.data.containing_incidents
+    assert winner.official_warning_tier == "Advice" and winner.hazard_severity == "moderate"
+
+
+@pytest.mark.parametrize("person", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("distant", [False, True])
 async def test_same_poll_covering_extreme(

@@ -938,7 +938,10 @@ automation:
 
 ### Periodic Reminder While Inside Zone
 
-The `abc_emergency_inside_polygon` event fires on each update while inside a zone. Use it for periodic reminders:
+Use `abc_emergency_inside_polygon` for periodic reminders. For a Person during
+an incomplete update, Inside can stay on for a retained warning even when the
+latest GPS fix is outside its polygon. That warning no longer sends a reminder
+at that fix. **Silence is not an exit or an all-clear.** Check official warnings.
 
 ```yaml
 automation:

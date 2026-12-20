@@ -259,6 +259,21 @@ def _project_incidents(incidents: list[EmergencyIncident]) -> list[EmergencyInci
     return list(selected.values())
 
 
+def _retain_prior_alert(prior: EmergencyIncident, observed: EmergencyIncident) -> bool:
+    """Protect prior tiers without mistaking information for an official tier."""
+    # Untiered extreme has an empty compatibility level. Its zero priority
+    # must not cause a previous 'minor' observation to hide the new hazard.
+    if (
+        observed.contains_point
+        and prior.alert_level == AlertLevel.INFORMATION
+        and observed.hazard_severity == "extreme"
+    ):
+        return False
+    return ALERT_LEVEL_PRIORITY.get(observed.alert_level, 0) < ALERT_LEVEL_PRIORITY.get(
+        prior.alert_level, 0
+    )
+
+
 def _nonmatching_containment(
     nearby: list[EmergencyIncident], containing: list[EmergencyIncident]
 ) -> frozenset[str]:
@@ -1445,9 +1460,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if not current.malformed_feed and prior.id not in current.conflicting_source_ids:
                 continue
             observed = current_by_id.get(prior.id)
-            if observed is not None and ALERT_LEVEL_PRIORITY.get(
-                observed.alert_level, 0
-            ) < ALERT_LEVEL_PRIORITY.get(prior.alert_level, 0):
+            if observed is not None and _retain_prior_alert(prior, observed):
                 # Preserve the entire older observation. Do not copy its
                 # tier onto the new geometry or promote the old marker.
                 current_by_id[prior.id] = prior
@@ -1457,15 +1470,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             current_incident = observed_containing_by_id.get(previous_incident.id)
             if current_incident is None:
                 continue
-            previous_priority = ALERT_LEVEL_PRIORITY.get(previous_incident.alert_level, 0)
-            current_priority = ALERT_LEVEL_PRIORITY.get(current_incident.alert_level, 0)
-            if current_priority == previous_priority:
+            if not _retain_prior_alert(previous_incident, current_incident):
                 continue
-            retained = (
-                current_incident if current_priority > previous_priority else previous_incident
-            )
             containing = [
-                retained if incident.id == previous_incident.id else incident
+                previous_incident if incident.id == previous_incident.id else incident
                 for incident in containing
             ]
         incidents = list(current_by_id.values())

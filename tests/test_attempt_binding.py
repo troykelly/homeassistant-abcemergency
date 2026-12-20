@@ -229,6 +229,61 @@ async def test_provider_deadline_cannot_qualify_bad_source_time(
 
 
 @pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize("delay", ["history", "listeners", "reinstall", "source"])
+async def test_only_a_new_check_can_restart_the_poll_clock(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, delay: str
+) -> None:
+    """Stalled wall time cannot make an old poll eligible at listener time."""
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    saved = coordinator._save_seen_incidents
+    if delay == "source":
+        feed = coordinator._client.async_get_emergencies_by_state.return_value
+        stamp = feed["emergencies"][0]["emergencyTimestampPrepared"]
+        stamp["updatedTime"] = (datetime.now(UTC) - timedelta(hours=2, minutes=59)).isoformat()
+    grant = FixedBinding.create(hass, zone, session.user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    with patch("custom_components.abcemergency.coordinator.monotonic", return_value=1000) as clock:
+
+        async def delay_save() -> None:
+            await saved()
+            if delay in {"history", "source"}:
+                clock.return_value += 120 if delay == "source" else 300
+
+        with patch.object(coordinator, "_save_seen_incidents", delay_save):
+            await coordinator.async_refresh()
+        assert coordinator.last_update_success
+        if delay == "listeners":
+            clock.return_value += 300
+            coordinator.async_update_listeners()
+        elif delay == "reinstall":
+            coordinator.async_set_updated_data(coordinator.data)
+        current = snapshot(coordinator.fixed_publication)
+        journal = await grant.async_open(lambda: current, initialize=True)
+        assert journal is not None
+        try:
+            before = journal._disk.path.read_bytes()
+            calls: list[str] = []
+
+            def handoff() -> attempts.Outcome:
+                calls.append("attempt")
+                return attempts.Outcome.HANDED_OFF
+
+            accepted = await journal.async_refresh()
+            await journal.async_attempt(NORTH, session.user.id, CHANNEL, handoff)
+            assert not calls
+            assert not accepted and journal._disk.path.read_bytes() == before
+            if delay == "source":
+                stamp["updatedTime"] = datetime.now(UTC).isoformat()
+            await coordinator.async_refresh()
+            current = qualified(hass, zone)
+            assert await journal.async_refresh()
+            assert await journal.async_attempt(NORTH, session.user.id, CHANNEL, handoff)
+            assert calls == ["attempt"]
+        finally:
+            await journal.async_close()
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
 @pytest.mark.parametrize("offset", [-1, 120, 300, 0])
 async def test_age_rechecked_after_reservation(
     hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, offset: int

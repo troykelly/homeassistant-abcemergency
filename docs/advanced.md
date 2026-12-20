@@ -79,43 +79,18 @@ template:
 
 ### Family Safety Status Sensor
 
-Aggregate family member safety:
+**Do not use Family Emergency Status or copies.** This example was withdrawn
+because it can say “All Clear” while a person is inside a warning polygon.
+Person Active Alert checks the distance to the incident centre. The centre
+can be outside the configured radius even when the polygon covers the person.
+The individual `mum_status`, `dad_status` and `child_status` attributes can
+also say “Clear” when the corresponding sensor is unknown or unavailable.
 
-```yaml
-template:
-  - sensor:
-      - name: "Family Emergency Status"
-        unique_id: family_emergency_status
-        state: >
-          {% set alerts = namespace(count=0) %}
-          {% set unknown = namespace(count=0) %}
-          {% for entity in ['binary_sensor.abc_emergency_mum_active_alert',
-                             'binary_sensor.abc_emergency_dad_active_alert',
-                             'binary_sensor.abc_emergency_child_active_alert'] %}
-            {% if is_state(entity, 'on') %}
-              {% set alerts.count = alerts.count + 1 %}
-            {% elif not is_state(entity, 'off') %}
-              {% set unknown.count = unknown.count + 1 %}
-            {% endif %}
-          {% endfor %}
-
-          {% if unknown.count > 0 %}
-            Unknown: {{ unknown.count }} alert sensor(s) unavailable (issue #178)
-          {% elif alerts.count == 0 %}
-            All Clear
-          {% elif alerts.count == 1 %}
-            1 Member in Alert Zone
-          {% else %}
-            {{ alerts.count }} Members in Alert Zones
-          {% endif %}
-        attributes:
-          mum_status: >
-            {{ 'Alert' if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') else 'Clear' }}
-          dad_status: >
-            {{ 'Alert' if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') else 'Clear' }}
-          child_status: >
-            {{ 'Alert' if is_state('binary_sensor.abc_emergency_child_active_alert', 'on') else 'Clear' }}
-```
+Updating the integration does not change existing copies. Check your templates
+for `family_emergency_status` and any renamed copies. Stop using the sensor
+and its attributes for safety decisions. Check dashboards and automations
+that depend on them before removing the template. Do not use an `off` state
+as proof of safety. Check current warnings from your emergency authority.
 
 ---
 

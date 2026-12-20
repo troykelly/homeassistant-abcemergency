@@ -1227,10 +1227,9 @@ _FAMILY_SENSORS = {
 
 
 def _family_location_check_message_template() -> str:
-    """Return the Jinja message template of the documented family check script."""
-    text = (DOCS / "scripts.md").read_text()
-    section = text.split("## Family Location Check", 1)[1].split("\n## ", 1)[0]
-    parsed = yaml.safe_load(_yaml_blocks(section))
+    """Retain #192 coverage on the historical script withdrawn for #278."""
+    fixture = Path(__file__).parent / "fixtures/withdrawn_family_check.txt"
+    parsed = yaml.safe_load("\n".join(line[2:] for line in fixture.read_text().splitlines()[1:]))
     return str(parsed["script"]["family_location_check"]["sequence"][0]["data"]["message"])
 
 

@@ -108,37 +108,14 @@ script:
 
 ## Family Location Check
 
-Check and announce the status of all family members.
+**Do not use Family Location Check or copies.** The withdrawn script can send
+“Clear” to the group while a person is inside a warning polygon. Person Active
+Alert can be `off` when the incident centre is outside the configured radius.
 
-```yaml
-script:
-  family_location_check:
-    alias: "Family Location Check"
-    description: "Check emergency status for all family members"
-    sequence:
-      - service: notify.family_group
-        data:
-          title: "Family Emergency Check"
-          message: |
-            Current emergency status for family:
-
-            🏠 Home: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') else ('Clear' if is_state('binary_sensor.abc_emergency_home_active_alert', 'off') else 'Unknown') }}
-            {% if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') %}
-            Nearest: {{ states('sensor.abc_emergency_home_nearest_incident') }}km
-            {% endif %}
-
-            👨 Dad: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') else ('Clear' if is_state('binary_sensor.abc_emergency_dad_active_alert', 'off') else 'Unknown') }}
-            {% if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') %}
-            Nearest: {{ states('sensor.abc_emergency_dad_nearest_incident') }}km
-            {% endif %}
-
-            👩 Mum: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') else ('Clear' if is_state('binary_sensor.abc_emergency_mum_active_alert', 'off') else 'Unknown') }}
-            {% if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') %}
-            Nearest: {{ states('sensor.abc_emergency_mum_nearest_incident') }}km
-            {% endif %}
-
-            Reply with your status.
-```
+Check for `family_location_check`, the notification title “Family Emergency Check”
+and renamed copies. Stop calling this example from automations and dashboards.
+Updating the integration does not change your copies. Check current warnings
+from your emergency authority. See also the [withdrawn family sensor](advanced.md#family-safety-status-sensor).
 
 ---
 

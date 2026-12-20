@@ -173,26 +173,14 @@ Click the button above to add the integration, or manually:
 
 ### 3. Create Your First Automation
 
-```yaml
-automation:
-  - alias: "Emergency Warning Alert"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        to: "on"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "EMERGENCY WARNING"
-          message: >
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away
-          data:
-            priority: high
-            channel: emergency
-```
+**Do not use the Emergency Warning Alert example.** Check official warnings
+for your location. A warning polygon can cover your home even when the
+reported centre is hundreds of kilometres away. The example can name an
+unrelated incident and miss another warning at the same tier.
 
-**That's it!** You'll now receive critical alerts when emergencies threaten your home.
+Disable copies that use the Emergency Warning sensor to send the headline
+from Nearest Incident. Updates do not change copied automations. Before
+setting up alerts, read the [notification limits](docs/automations.md#tiered-notifications-by-warning-level).
 
 ---
 
@@ -222,61 +210,18 @@ automation:
 
 ### Tiered Notifications by Warning Level
 
-> **Supplemental alerts only.** The example below watches tier state changes, not individual warnings. The imported **ABC Emergency - Tiered Notifications** blueprint can also miss a same-tier replacement or newly covering warning and can repeat an alert after an outage. Keep other warnings enabled and see the [Tiered Notifications limits](docs/automations.md#tiered-notifications-by-warning-level).
+**Do not use the tiered YAML previously shown here.** It can report an
+unrelated incident under the wrong warning level, send both Watch and Act and Emergency Warning
+for one event, and miss another warning at the same tier. Check official warnings.
 
-```yaml
-automation:
-  # Advice level - informational notification
-  - alias: "ABC Emergency - Advice Notification"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_advice
-        to: "on"
-    condition:
-      - condition: state
-        entity_id: binary_sensor.abc_emergency_home_watch_and_act
-        state: "off"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "Emergency Advice"
-          message: >
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            ({{ states('sensor.abc_emergency_home_nearest_incident') }}km away)
+Look for `ABC Emergency - Advice Notification`, `ABC Emergency - Watch and Act`
+and `ABC Emergency - Emergency Warning`. Disable copies that take the headline
+directly from Nearest Incident. Check the message template, not just the name:
+other examples use similar names. Updates do not change copies.
 
-  # Watch and Act - more urgent
-  - alias: "ABC Emergency - Watch and Act"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_watch_and_act
-        to: "on"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "WATCH AND ACT"
-          message: >
-            Take action now! {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away
-          data:
-            priority: high
-
-  # Emergency Warning - critical
-  - alias: "ABC Emergency - Emergency Warning"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        to: "on"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "EMERGENCY WARNING"
-          message: >
-            Act immediately! {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away
-          data:
-            priority: critical
-            channel: alarm
-```
+The separate **ABC Emergency - Tiered Notifications** blueprint can also miss
+same-tier replacements or newly covering warnings and repeat alerts after an
+outage. Keep other warnings enabled. See [Tiered Notifications limits](docs/automations.md#tiered-notifications-by-warning-level).
 
 ### Family Member Safety Alert
 

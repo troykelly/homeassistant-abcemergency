@@ -266,6 +266,33 @@ def _project_incidents(incidents: list[EmergencyIncident]) -> list[EmergencyInci
     return list(selected.values())
 
 
+def _age_retained_reports(snapshot: CoordinatorData) -> CoordinatorData:
+    """Advance source ages without changing earlier publications or joining conflicting IDs."""
+    now = datetime.now(UTC)
+    aged: dict[int, EmergencyIncident] = {}
+
+    def advance(report: EmergencyIncident) -> EmergencyIncident:
+        if report.updated is None:
+            return report
+        key = id(report)
+        if key not in aged:
+            freshness, seconds = warning_freshness(report.updated, now)
+            # Clock rollback must not rejuvenate the same retained observation.
+            aged[key] = (
+                replace(report, warning_freshness=freshness, warning_age_seconds=seconds)
+                if seconds > (report.warning_age_seconds or 0)
+                else report
+            )
+        return aged[key]
+
+    return replace(
+        snapshot,
+        incidents=[advance(report) for report in snapshot.incidents],
+        containing_incidents=[advance(report) for report in snapshot.containing_incidents],
+        nearest_incident=advance(snapshot.nearest_incident) if snapshot.nearest_incident else None,
+    )
+
+
 def _retain_prior_alert(prior: EmergencyIncident, observed: EmergencyIncident) -> bool:
     """Protect prior tiers without mistaking information for an official tier."""
     # Untiered extreme has an empty compatibility level. Its zero priority
@@ -1349,8 +1376,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             )
         if data.feed_incomplete and preserve_snapshot:
             data = replace(data, malformed_feed=self._malformed_feed or self.data.malformed_feed)
-            data = self._preserve_incomplete_snapshot(self.data, data)
-            data = self._preserve_previous_aggregates(self.data, data)
+            # GPS loss keeps an exact historical snapshot; HA suppresses its
+            # detail attributes until the monitored location is available.
+            previous = _age_retained_reports(self.data) if data.location_available else self.data
+            data = self._preserve_incomplete_snapshot(previous, data)
+            data = self._preserve_previous_aggregates(previous, data)
         if data.feed_incomplete:
             self._last_feed_incomplete = True
             data = replace(

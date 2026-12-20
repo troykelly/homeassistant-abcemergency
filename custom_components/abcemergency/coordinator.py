@@ -617,8 +617,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._setup_options = entry.options
         # Live map marker entity IDs that sensors reference (#255)
         self.marker_ids = MarkerEntityIds(hass)
-        self._publication_token = object()
-        self._published_at = monotonic()
+        self._publication_token: object | None = None
+        self._checked_at = monotonic()
         self._pending_zone_containment: tuple[CoordinatorData, frozenset[str]] | None = None
         self._unpublished_zone: CoordinatorData | None = None
         self._instance_type = instance_type
@@ -1024,8 +1024,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         return self._publication_token
 
     def fixed_publication_age(self) -> float:
-        """Elapsed seconds since publication, independent of wall-clock corrections."""
-        return monotonic() - self._published_at
+        """Elapsed seconds since the Zone check, including publication delays."""
+        return monotonic() - self._checked_at
 
     def zone_miss_uncertain(self, event_type: str | None) -> bool:
         """Reject absence contradicted by a processed but unpublished Zone poll."""
@@ -1048,9 +1048,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         concurrently, so registration order does not guarantee either.
         """
 
-        # Rotate before callbacks, including on errors and equal-data recovery.
-        self._publication_token = object()
-        self._published_at = monotonic()
+        # Listener notification alone (including async_set_updated_data) is
+        # not evidence of a new feed check. Only a matching poll can qualify.
+        self._publication_token = None
 
         # Core has now installed both the snapshot and its success flag. Keep
         # the existing ordering before entity callbacks, but let inline event
@@ -1061,6 +1061,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._pending_zone_containment = None
             self._unpublished_zone = None
             if self.last_update_success and self._is_current_entry() and not self._history_removed:
+                self._publication_token = object()
                 self._dispatch_current_containment_events(*pending)
 
         def order(item: tuple[int, tuple[CALLBACK_TYPE, object]]) -> int:
@@ -1339,6 +1340,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             # Generic event listeners can check coverage before the history
             # save returns. Do not publish the candidate or reorder events.
             if self._instance_type == INSTANCE_TYPE_ZONE and self._publish_lock.locked():
+                # Pair elapsed age with the feed check above, before waiting
+                # for storage. Cancellation must not revive the old token.
+                self._publication_token = None
+                self._checked_at = monotonic()
                 self._unpublished_zone = data
             await self._handle_new_incident_detection(data)
 

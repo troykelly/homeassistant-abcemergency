@@ -2524,6 +2524,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             abc_radio_station = sanitize_plain_text(feature_affected_abc_region.get("brandName"))
             abc_radio_url = abc_local_radio_url(feature_affected_abc_region.get("region"))
 
+        area = sanitize_plain_text(feature_area_description)
+        # Display cleanup can consume geographic constraints between < and >.
+        # For private attempts allow only cosmetic runs of ordinary spaces.
+        area_preserved = (
+            area is not None
+            and feature_area_description is not None
+            and feature_area_description.isprintable()
+            and " ".join(feature_area_description.split()) == area
+        )
         return EmergencyIncident(
             id=emergency["id"],
             headline=emergency["headline"],
@@ -2533,6 +2542,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             official_warning_tier=warning_levels.official_warning_tier,
             _tier_consistent=warning_levels.tier_consistent,
             _geometry_corroborated=geometry_corroborated,
+            _area_preserved=area_preserved,
             warning_freshness=freshness,
             warning_age_seconds=age_seconds,
             event_type=emergency["eventLabelPrepared"]["labelText"],
@@ -2550,7 +2560,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             geometry_type=geometry_type,
             polygons=polygons,
             has_polygon=polygons is not None and len(polygons) > 0,
-            area_description=sanitize_plain_text(feature_area_description),
+            area_description=area,
             summary=sanitize_plain_text(feature_summary),
             source_name=sanitize_plain_text(feature_source_name),
             source_url=sanitize_web_url(feature_source_url),

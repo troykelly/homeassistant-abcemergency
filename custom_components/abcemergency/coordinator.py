@@ -1005,6 +1005,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         data = self.data
         if (
             self._instance_type != INSTANCE_TYPE_ZONE
+            # The next poll can already contain new instructions while its
+            # history save leaves the previous snapshot visible to listeners.
+            or self._unpublished_zone is not None
             or not self.coverage_config_current
             or not self.last_update_success
             or data is None

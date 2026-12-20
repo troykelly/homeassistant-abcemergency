@@ -287,6 +287,90 @@ async def test_age_rechecked_after_reservation(
 
 
 @pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize("operation", ["attempt", "reserved", "seen", "list"])
+async def test_changed_instructions_wait_for_zone_publication(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, operation: str
+) -> None:
+    """A processed revision supersedes old claims even while history is saving."""
+    user = session.user
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    previous = coordinator.data
+    grant = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    current = qualified(hass, zone)
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None and await journal.async_refresh()
+    updated = replace(NORTH, source_time=11, instructions="Changed directions")
+    feed = coordinator._client.async_get_emergencies_by_state.return_value
+    feed["emergencies"][0]["cardBody"]["instructions"] = updated.instructions
+    saving = asyncio.Event()
+    release = asyncio.Event()
+    saved = coordinator._save_seen_incidents
+    reserve = journal._save
+    calls: list[str] = []
+
+    def handoff() -> attempts.Outcome:
+        calls.append("old")
+        return attempts.Outcome.HANDED_OFF
+
+    async def delay_history() -> None:
+        saving.set()
+        await release.wait()
+        await saved()
+
+    async def after_reservation(state: attempts._State) -> bool:
+        result = await reserve(state)
+        start.set()
+        await asyncio.wait_for(saving.wait(), timeout=5)
+        return result
+
+    start = asyncio.Event()
+
+    async def poll() -> None:
+        await start.wait()
+        await coordinator.async_refresh()
+
+    try:
+        if operation in {"seen", "list"}:
+            assert await journal.async_attempt(
+                NORTH, user.id, CHANNEL, lambda: attempts.Outcome.UNKNOWN
+            )
+            (row,) = await journal.async_list(user.id)
+        with patch.object(coordinator, "_save_seen_incidents", delay_history):
+            task = asyncio.create_task(poll())
+            try:
+                if operation == "reserved":
+                    with patch.object(journal, "_save", after_reservation):
+                        await journal.async_attempt(NORTH, user.id, CHANNEL, handoff)
+                else:
+                    start.set()
+                    await asyncio.wait_for(saving.wait(), timeout=5)
+                    if operation == "seen":
+                        assert not await journal.async_seen(user.id, row.handle)
+                    elif operation == "list":
+                        assert not await journal.async_list(user.id)
+                    else:
+                        await journal.async_attempt(NORTH, user.id, CHANNEL, handoff)
+                assert not calls
+                assert coordinator.data is previous and saving.is_set()
+                assert coordinator.fixed_publication is None
+            finally:
+                start.set()
+                release.set()
+                await task
+        assert not await journal.async_refresh()
+        current = replace(qualified(hass, zone), warnings=(updated,))
+        assert await journal.async_refresh()
+        assert await journal.async_attempt(
+            updated, user.id, CHANNEL, lambda: attempts.Outcome.UNKNOWN
+        )
+        (fresh,) = await journal.async_list(user.id)
+        assert fresh.revision == 2 and await journal.async_seen(user.id, fresh.handle)
+    finally:
+        await journal.async_close()
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
 @pytest.mark.parametrize("change", ["failed", "partial", "replaced", "restored"])
 async def test_publication_interrupts_private_reservation(
     hass: HomeAssistant,

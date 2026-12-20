@@ -5184,6 +5184,68 @@ class TestContainmentEventEdgeCases:
         await hass.async_block_till_done()
         assert events == []
 
+    @pytest.mark.parametrize("escalating", [True, False])
+    @pytest.mark.parametrize("next_time", ["03", "06"])
+    async def test_undated_gap_before_dated_severity_change(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_config_entry_zone: MockConfigEntry,
+        polygon_containing_sydney: list[list[list[float]]],
+        escalating: bool,
+        next_time: str,
+    ) -> None:
+        """An undated repeat must neither erase time evidence nor invent a date."""
+
+        def response(emergency: bool, hour: str | None) -> dict:
+            result = self._create_api_response(
+                "gap",
+                polygon_containing_sydney,
+                "extreme" if emergency else "moderate",
+                "Emergency Warning" if emergency else "Advice",
+            )
+            card = result["emergencies"][0]
+            if hour is None:
+                card.pop("emergencyTimestampPrepared")
+            else:
+                card["emergencyTimestampPrepared"]["updatedTime"] = f"2024-01-15T{hour}:00:00Z"
+            return result
+
+        readings = [
+            (not escalating, "05"),
+            (not escalating, None),
+            (not escalating, None),
+            (escalating, next_time),
+            (not escalating, "07"),
+            (escalating, "08"),
+        ]
+        mock_client.async_get_emergencies_by_state = AsyncMock(
+            side_effect=[response(level, hour) for level, hour in readings]
+        )
+        coordinator = ABCEmergencyCoordinator(
+            hass,
+            mock_client,
+            mock_config_entry_zone,
+            instance_type=INSTANCE_TYPE_ZONE,
+            latitude=-33.8688,
+            longitude=151.2093,
+        )
+        events: list[Event] = []
+        hass.bus.async_listen("abc_emergency_containment_severity_changed", events.append)
+        for level, hour in readings:
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+            assert coordinator.last_update_success
+            (live,) = coordinator.data.containing_incidents
+            assert live.official_warning_tier == ("Emergency Warning" if level else "Advice")
+            assert (live.updated is None) == (hour is None)
+        expected = [("08", escalating)]
+        if next_time == "06":
+            expected = [("06", escalating), ("07", not escalating), *expected]
+        assert [
+            (event.data["updated"][11:13], event.data["escalated"]) for event in events
+        ] == expected
+
     @pytest.mark.parametrize(
         ("start_text", "stale_text", "fresh_text", "recovery_text", "direction"),
         [

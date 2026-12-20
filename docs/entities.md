@@ -792,7 +792,9 @@ Same event data structure as `abc_emergency_entered_polygon`.
 
 ### abc_emergency_containment_severity_changed
 
-Fired when an emergency's **alert level changes** while you're inside its polygon. This is critical for detecting when an incident escalates (e.g., Advice → Emergency Warning) or de-escalates while you remain inside the affected zone.
+Reports a change in official warning tier while the incident continues to cover the monitored point. It does not report every change shown by a sensor.
+
+If a dated update goes backwards, even after repeats without a usable update time, the integration withholds this event. A later complete observation with a strictly newer update time and consistent identity establishes a baseline without firing the event. For example, you may see an Emergency Warning without an escalation event. Monitor the warning sensors too and check official warnings. The comparison is in memory, not across reloads, and does not establish the order of undated reports or polygon changes.
 
 **Event Data:**
 

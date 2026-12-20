@@ -1243,7 +1243,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if self._instance_type == INSTANCE_TYPE_STATE:
             data = await self._update_state_mode()
         elif self._instance_type == INSTANCE_TYPE_ZONE:
+            self._check_zone_configuration()
             data = await self._update_zone_mode()
+            self._check_zone_configuration()
         elif self._instance_type == INSTANCE_TYPE_PERSON:
             try:
                 data = await self._update_person_mode()
@@ -1323,6 +1325,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # seen-incident store is saving. Never publish stale containment state.
         if not self._is_current_entry():
             return data
+        if self._instance_type == INSTANCE_TYPE_ZONE:
+            self._check_zone_configuration()
         # Zone refreshes dispatch when Core publishes the marked result. A
         # standalone data read has no Core publication phase.
         if self._instance_type != INSTANCE_TYPE_ZONE or not self._publish_lock.locked():
@@ -1823,6 +1827,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """Retain positives without using malformed input to confirm containment."""
         self._last_feed_incomplete = True
         self._malformed_feed = True
+
+    def _check_zone_configuration(self) -> None:
+        """Reject old coordinates or radii while waiting for Core to reload."""
+        if self._is_current_entry() and not self.coverage_config_current:
+            raise UpdateFailed("Zone configuration changed; awaiting reload")
 
     async def _update_zone_mode(self) -> CoordinatorData:
         """Fetch data for zone mode (incidents near a fixed location)."""

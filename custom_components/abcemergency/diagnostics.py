@@ -237,6 +237,14 @@ async def async_get_config_entry_diagnostics(
         diagnostics["coverage_reason"] = failure or "not_loaded"
         return diagnostics
 
+    if not coordinator.coverage_config_current:
+        # The coordinator may still describe a different person, area or radius.
+        diagnostics["coverage_status"] = "no_data"
+        diagnostics["coverage_reason"] = "configuration_changed"
+        diagnostics["feed_incomplete"] = True
+        diagnostics["marker_registry"] = _marker_registry_report(hass, entry, None)
+        return diagnostics
+
     data = coordinator.data
     diagnostics["instance_type"] = coordinator.instance_type
     diagnostics["selected_state"] = (

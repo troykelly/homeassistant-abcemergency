@@ -749,6 +749,26 @@ async def test_nearest_distance_history_does_not_name_person_incident(
             assert any("official_warning_tier" in attrs for _, attrs in rows)
             assert all(details.isdisjoint(attrs) for _, attrs in rows)
 
+            # A neutral entity ID alone does not remove a household label.
+            person_binary = "binary_sensor.abc_emergency_alex_emergency_warning"
+            zone_binary = "binary_sensor.abc_emergency_home_emergency_warning"
+            for entity_id in (renamed, person_binary):
+                assert "Alex" in hass.states.get(entity_id).attributes["friendly_name"]
+            binary = await get_instance(hass).async_add_executor_job(
+                _stored_states, hass, [person_binary, zone_binary]
+            )
+            for history in (recorded[fixed], binary[zone_binary]):
+                assert any("friendly_name" in attrs for _, attrs in history)
+            assert any(value == "on" for value, _ in binary[person_binary])
+            assert {
+                kind: [
+                    attrs["friendly_name"]
+                    for value, attrs in history
+                    if value != "unavailable" and "friendly_name" in attrs
+                ]
+                for kind, history in (("distance", rows), ("warning", binary[person_binary]))
+            } == {"distance": [], "warning": []}
+
 
 @pytest.mark.parametrize("keep_activity", [True, False], ids=["keep-activity", "include-only"])
 async def test_documented_person_recorder_filters(

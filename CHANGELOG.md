@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Safety advisory
 
+- Do not use Dad Near Emergency or Family Member Near Emergency. Disable copies that send Nearest Incident details on Person Active Alert. They can miss an Emergency Warning covering the person or describe an unrelated incident. Check official warnings. Updates do not change copied automations ([#278](https://github.com/troykelly/homeassistant-abcemergency/issues/278)).
 - Do not use Family Emergency Status or Family Location Check. Both examples can report a person as clear inside a warning polygon. Stop relying on copied templates and scripts and check official warnings. Updates do not change your copies ([#278](https://github.com/troykelly/homeassistant-abcemergency/issues/278)).
 - Do not use the Emergency Briefing example. It can give a false all-clear. Check official warnings and stop calling copied scripts. Updates do not change your copies ([#281](https://github.com/troykelly/homeassistant-abcemergency/issues/281)).
 

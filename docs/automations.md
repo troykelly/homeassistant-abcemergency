@@ -243,27 +243,21 @@ automation:
 
 ## Family Member Safety Alerts
 
-Monitor emergencies near family members as they move.
+**Do not use Dad Near Emergency or copies.** Check official warnings for the
+person's location. Person Active Alert can stay off inside an Emergency Warning
+polygon when its centre is outside the radius. The message can also name an
+unrelated incident because Nearest Incident selects by distance, not coverage.
+
+Search your automations for `abc_emergency_dad_alert`, `Dad Near Emergency`
+or `Family Member Near Emergency`. Disable copies that use Person Active Alert
+to send Nearest Incident details. Updates do not change your automations.
+
+The separate example below listens for the Emergency Warning sensor turning
+on. It does not report untiered hazards or a second warning while the sensor
+stays on. Silence does not mean anyone is safe.
 
 ```yaml
 automation:
-  # Alert when Dad enters an emergency zone
-  - id: abc_emergency_dad_alert
-    alias: "ABC Emergency - Dad Near Emergency"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_dad_active_alert
-        to: "on"
-    action:
-      - service: notify.family_group
-        data:
-          title: "Emergency Near Dad"
-          message: >
-            There's an active emergency near Dad's location.
-            {{ state_attr('sensor.abc_emergency_dad_nearest_incident', 'event_type') }}:
-            {{ state_attr('sensor.abc_emergency_dad_nearest_incident', 'headline') }}
-            Distance: {{ states('sensor.abc_emergency_dad_nearest_incident') }}km
-
   # Alert for any family member with Emergency Warning
   - id: abc_emergency_family_emergency_warning
     alias: "ABC Emergency - Family Member Emergency Warning"

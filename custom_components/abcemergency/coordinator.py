@@ -305,6 +305,15 @@ def _retain_prior_alert(prior: EmergencyIncident, observed: EmergencyIncident) -
     # must not cause a previous 'minor' observation to hide the new hazard.
     if prior.alert_level == AlertLevel.INFORMATION and _location_extreme(observed):
         return False
+    # Conversely, minor information is not a confirmed downgrade of a
+    # covering extreme during a gap. Keep its whole, aged observation.
+    if (
+        prior.contains_point
+        and prior.hazard_severity == "extreme"
+        and not prior.official_warning_tier
+        and observed.alert_level == AlertLevel.INFORMATION
+    ):
+        return True
     return ALERT_LEVEL_PRIORITY.get(observed.alert_level, 0) < ALERT_LEVEL_PRIORITY.get(
         prior.alert_level, 0
     )

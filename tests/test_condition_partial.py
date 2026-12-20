@@ -7,6 +7,7 @@ The feed is synthetic.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from typing import TypedDict
 from unittest.mock import AsyncMock, patch
@@ -179,6 +180,80 @@ async def _passes(hass: HomeAssistant, hazard: str | None = None) -> tuple[bool,
     hass.bus.async_fire(RUN)
     await hass.async_block_till_done()
     return "covered" in ran, "negated" in ran
+
+
+@pytest.mark.parametrize(
+    ("hazard", "partial", "prior", "expected"),
+    [
+        (None, False, False, []),
+        ("Bushfire", False, False, []),
+        ("Flood", True, False, []),
+        ("Flood", False, False, ["negated"]),
+        ("Flood", True, True, ["covered"]),
+    ],
+)
+async def test_new_incident_cannot_confirm_superseded_zone_miss(
+    hass: HomeAssistant,
+    feed: Feed,
+    hazard: str | None,
+    partial: bool,
+    prior: bool,
+    expected: list[str],
+) -> None:
+    """The generic event precedes history I/O and publication of the new polygon."""
+    if prior:
+        feed.warnings = [{**_warning(BORDER, "Flood"), "id": "two", "to": "/emergency/warning/two"}]
+    entry = await _add_zone(hass, BORDER)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    previous = coordinator.data
+    ran = await _listen(
+        hass, {"trigger": "event", "event_type": "abc_emergency_new_incident"}, hazard
+    )
+    events: list[str] = []
+
+    @callback
+    def record(event: Event) -> None:
+        events.append(event.event_type)
+
+    hass.bus.async_listen("abc_emergency_new_incident", record)
+    hass.bus.async_listen("abc_emergency_entered_polygon", record)
+    save = coordinator._save_seen_incidents
+
+    async def persist() -> None:
+        # Let even deferred Core automation tasks evaluate before publication.
+        await hass.async_block_till_done()
+        await save()
+        assert coordinator.data is previous
+        assert events == ["abc_emergency_new_incident"]
+
+    if partial:
+        feed.failed.add("vic")
+    feed.warnings.append(_warning(BORDER))
+    with patch.object(coordinator, "_save_seen_incidents", persist):
+        await _poll(hass, entry)
+    assert coordinator.last_update_success and coordinator.data.containing_incidents
+    assert events == ["abc_emergency_new_incident", "abc_emergency_entered_polygon"]
+    assert ran == expected
+
+
+async def test_interrupted_zone_save_does_not_restore_obsolete_negative(
+    hass: HomeAssistant, feed: Feed
+) -> None:
+    entry = await _add_zone(hass, BORDER)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    ran = await _listen(hass, {"trigger": "event", "event_type": RUN})
+    feed.warnings = [_warning(BORDER)]
+    with patch.object(coordinator, "_save_seen_incidents", side_effect=asyncio.CancelledError):
+        await coordinator.async_refresh()
+    assert not coordinator.last_update_success
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert not ran
+    feed.warnings = []
+    await _poll(hass, entry)
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ["negated"]
 
 
 @pytest.mark.parametrize("phase", ["before", "fetch", "undo", "save"])

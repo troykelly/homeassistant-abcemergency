@@ -79,6 +79,7 @@ async def test_partial_extreme_replaces_information(
 @pytest.mark.parametrize("person", [False, True])
 @pytest.mark.parametrize("outage", [False, True])
 @pytest.mark.parametrize("distant", [False, True])
+@pytest.mark.parametrize("severity", ["minor", "moderate", "severe"])
 async def test_partial_information_does_not_clear_covering_extreme(
     hass: HomeAssistant,
     fetch: AsyncMock,
@@ -87,6 +88,7 @@ async def test_partial_information_does_not_clear_covering_extreme(
     person: bool,
     outage: bool,
     distant: bool,
+    severity: str,
 ) -> None:
     """An incomplete poll cannot establish an extreme polygon's downgrade (#278)."""
     if person:
@@ -98,10 +100,10 @@ async def test_partial_information_does_not_clear_covering_extreme(
             "type": "Polygon",
             "coordinates": [[[151, -33], [155, -33], [155, -35], [151, -35], [151, -33]]],
         }
-    minor = {
+    downgrade = {
         **extreme,
         "headline": "Updated information",
-        "alertLevelInfoPrepared": {"text": "", "level": "minor"},
+        "alertLevelInfoPrepared": {"text": "", "level": severity},
     }
     _respond(fetch, _feed(extreme))
     coordinator = await _load(hass, config)
@@ -111,7 +113,7 @@ async def test_partial_information_does_not_clear_covering_extreme(
         if state.attributes.get("containing_count") == 1
     )
     for _ in range(2):
-        _respond(fetch, _feed(minor) if outage else _feed(minor, {}), outage=outage)
+        _respond(fetch, _feed(downgrade) if outage else _feed(downgrade, {}), outage=outage)
         await _poll(hass, coordinator)
         data = coordinator.data
         assert data is not None and data.feed_incomplete and data.nearby_count == int(not distant)
@@ -129,17 +131,17 @@ async def test_partial_information_does_not_clear_covering_extreme(
             else:
                 assert near is data.containing_incidents[0]
                 assert not data.unmatched_containment_marker_ids
-    _respond(fetch, _feed(minor))
+    _respond(fetch, _feed(downgrade))
     await _poll(hass, coordinator)
     assert coordinator.data is not None and coordinator.data.feed_complete
     inside = hass.states.get(entity)
     assert inside is not None
     (report,) = inside.attributes["incidents"]
-    assert report["hazard_severity"] == "minor" and report["headline"] == "Updated information"
+    assert report["hazard_severity"] == severity and report["headline"] == "Updated information"
 
     _respond(fetch, _feed(extreme))
     await _poll(hass, coordinator)
-    advice = {**minor, "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate"}}
+    advice = {**downgrade, "alertLevelInfoPrepared": {"text": "Advice", "level": "moderate"}}
     _respond(fetch, _feed(advice) if outage else _feed(advice, {}), outage=outage)
     await _poll(hass, coordinator)
     assert coordinator.data.feed_incomplete and coordinator.data.inside_advice

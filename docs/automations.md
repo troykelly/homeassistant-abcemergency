@@ -272,100 +272,24 @@ automation:
 
 ## Quiet Hours Handling
 
-Adjust notification behavior during sleep hours.
+**Do not use Quiet Hours Aware.** Check official warnings. This automation can
+suppress Advice overnight and then miss an escalation to Emergency Warning:
+Advice stays on, so the trigger does not fire again. When the automation does
+run it can name an unrelated incident.
 
-```yaml
-automation:
-  - id: abc_emergency_quiet_hours
-    alias: "ABC Emergency - Quiet Hours Aware"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_advice
-        to: "on"
-    action:
-      - choose:
-          # During quiet hours (10pm - 7am): only notify for Watch and Act or higher
-          - conditions:
-              - condition: time
-                after: "22:00:00"
-                before: "07:00:00"
-              - condition: state
-                entity_id: binary_sensor.abc_emergency_home_watch_and_act
-                state: "on"
-            sequence:
-              - service: notify.mobile_app_your_phone
-                data:
-                  title: "URGENT: Emergency Alert"
-                  message: >
-                    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-                    ({{ states('sensor.abc_emergency_home_nearest_incident') }}km)
-                  data:
-                    priority: critical
-          # During quiet hours: ignore Advice-only alerts
-          - conditions:
-              - condition: time
-                after: "22:00:00"
-                before: "07:00:00"
-            sequence: []  # Do nothing for Advice during quiet hours
-        # Normal hours: notify for everything
-        default:
-          - service: notify.mobile_app_your_phone
-            data:
-              title: "Emergency Alert"
-              message: >
-                {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-                ({{ states('sensor.abc_emergency_home_nearest_incident') }}km)
-```
+Disable copies of `abc_emergency_quiet_hours` that trigger on Advice and send
+the nearest headline. Updates do not change copies.
 
 ---
 
 ## TTS Announcements
 
-Announce emergencies on smart speakers.
+**Do not use the Google or Alexa TTS Announcement examples.** Check official warnings.
+A warning can cover your location while the speaker describes an unrelated
+incident. Another warning while Watch and Act stays on can go unannounced.
 
-```yaml
-automation:
-  # Announce on Google Home/Nest speakers
-  - id: abc_emergency_tts_google
-    alias: "ABC Emergency - TTS Announcement (Google)"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_watch_and_act
-        to: "on"
-    action:
-      - service: tts.google_translate_say
-        target:
-          entity_id: media_player.living_room_speaker
-        data:
-          message: >
-            Attention! Emergency Alert.
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-            detected {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres
-            to the {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}.
-            Please check ABC Emergency for more information.
-
-  # Announce on Amazon Alexa
-  - id: abc_emergency_tts_alexa
-    alias: "ABC Emergency - TTS Announcement (Alexa)"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_watch_and_act
-        to: "on"
-    action:
-      - service: notify.alexa_media
-        data:
-          target: media_player.kitchen_echo
-          message: >
-            <voice name="Nicole">
-            <amazon:emotion name="excited" intensity="high">
-            Attention! Emergency Alert!
-            </amazon:emotion>
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-            detected {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres away.
-            </voice>
-          data:
-            type: announce
-```
+Disable copies of `abc_emergency_tts_google` and `abc_emergency_tts_alexa`
+that announce Nearest Incident details. Updates do not change copies.
 
 ---
 

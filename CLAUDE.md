@@ -240,16 +240,18 @@ Search for Australian localities by name. Returns matching suburbs with coordina
 class LocationSearchResponse(TypedDict):
     locations: LocationResults
 
+
 class LocationResults(TypedDict):
     byLocalitySearch: list[Location]
 
+
 class Location(TypedDict):
-    id: str          # "aurora://location/loc46e6625bb24d"
-    suburb: str      # "Sydney"
-    state: State     # {"id": "nsw", "__typename": "State"}
-    postcode: str    # "2000"
-    lat: str         # "-33.8688"
-    long: str        # "151.2093"
+    id: str  # "aurora://location/loc46e6625bb24d"
+    suburb: str  # "Sydney"
+    state: State  # {"id": "nsw", "__typename": "State"}
+    postcode: str  # "2000"
+    lat: str  # "-33.8688"
+    long: str  # "151.2093"
     abcRegion: ABCRegion
 ```
 
@@ -280,25 +282,26 @@ Retrieve location details and weather forecasts.
 
 ```python
 class WeatherForecast(TypedDict):
-    dailyRainfallRange: str      # "0 mm", "0 to 1 mm"
-    dayName: str                 # "Saturday"
+    dailyRainfallRange: str  # "0 mm", "0 to 1 mm"
+    dayName: str  # "Saturday"
     expectedWeatherDescription: str  # "Cloudy", "Possible shower"
-    expectedWindDirection: str   # "NE", "SE"
-    expectedWindSpeedKph: int    # 17
-    icon: str                    # "Cloud", "LightShower", "PartCloudy"
-    maximumTemperature: int      # 39
-    minimumTemperature: int      # 23
-    rainfallProbability: int     # 20
-    startTime: str               # "2025-12-06 00:00:00"
-    uvDescription: str           # "Extreme", "High"
-    uvIndex: int                 # 11
+    expectedWindDirection: str  # "NE", "SE"
+    expectedWindSpeedKph: int  # 17
+    icon: str  # "Cloud", "LightShower", "PartCloudy"
+    maximumTemperature: int  # 39
+    minimumTemperature: int  # 23
+    rainfallProbability: int  # 20
+    startTime: str  # "2025-12-06 00:00:00"
+    uvDescription: str  # "Extreme", "High"
+    uvIndex: int  # 11
+
 
 class CurrentConditions(TypedDict):
-    feelsLikeTempC: float        # 26.8
-    generationTime: str          # ISO 8601
-    relativeHumidityPct: int     # 40
-    startTime: str               # ISO 8601
-    tempC: float                 # 30.4
+    feelsLikeTempC: float  # 26.8
+    generationTime: str  # ISO 8601
+    relativeHumidityPct: int  # 40
+    startTime: str  # ISO 8601
+    tempC: float  # 30.4
 ```
 
 **Example:**
@@ -406,24 +409,10 @@ tests/
 
 ### Emergency Warning Notification
 
-```yaml
-automation:
-  - alias: "ABC Emergency Warning Alert"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_emergency_warning
-        to: "on"
-    action:
-      - service: notify.mobile_app
-        data:
-          title: "EMERGENCY WARNING"
-          message: >
-            {{ state_attr('sensor.abc_emergency_nearest_incident', 'title') }}
-            is {{ state_attr('sensor.abc_emergency_nearest_incident', 'distance_km') }}km away
-          data:
-            priority: high
-            channel: emergency
-```
+**Do not use ABC Emergency Warning Alert or copies.** Check official warnings.
+The withdrawn example reads missing `title` and `distance_km` attributes and can
+send “None is Nonekm away”. Nearest Incident need not be the warning that
+covers the location. Disable copies; integration updates do not change them.
 
 ### Nearby Bushfire Alert
 
@@ -475,6 +464,7 @@ def mock_abc_client() -> Generator[MagicMock, None, None]:
     """Mock ABC Emergency API client."""
     with patch("custom_components.abcemergency.ABCEmergencyClient", autospec=True) as mock:
         yield mock.return_value
+
 
 @pytest.fixture
 def mock_config_entry() -> MockConfigEntry:

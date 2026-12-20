@@ -37,14 +37,11 @@ This guide uses `notify.mobile_app_your_phone` as a placeholder. It does not sen
 
 ### Basic Notification
 
-```yaml
-service: notify.mobile_app_your_phone
-data:
-  title: "Emergency Alert"
-  message: >
-    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-    is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away
-```
+**Do not use the withdrawn Nearest Incident messages.** Check official warnings
+for your location. The nearest centre can belong to an unrelated incident, and
+a warning polygon can cover you even if its centre is hundreds of kilometres away.
+Disable copies that describe a warning directly from the nearest headline,
+event type, distance or direction. Updates do not change your copies.
 
 ### With Entity Picture
 
@@ -83,20 +80,8 @@ Critical alerts bypass Do Not Disturb and silent mode - use them only for genuin
 
 ### iOS Critical Alerts
 
-```yaml
-service: notify.mobile_app_your_iphone
-data:
-  title: "EMERGENCY WARNING"
-  message: >
-    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-    is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away!
-  data:
-    push:
-      sound:
-        name: default
-        critical: 1
-        volume: 1.0
-```
+The iOS Critical Alerts message using Nearest Incident could describe an
+unrelated incident. [Identify and disable copies](#basic-notification).
 
 **Note:** Critical alerts require enabling in iOS Settings:
 1. Settings → Notifications → Home Assistant
@@ -104,18 +89,8 @@ data:
 
 ### Android High Priority
 
-```yaml
-service: notify.mobile_app_your_android
-data:
-  title: "EMERGENCY WARNING"
-  message: >
-    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-    is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away!
-  data:
-    ttl: 0
-    priority: high
-    channel: alarm_stream
-```
+The Android High Priority message using Nearest Incident could describe an
+unrelated incident. [Identify and disable copies](#basic-notification).
 
 ### Time-Sensitive Notifications (iOS 15+)
 
@@ -233,15 +208,8 @@ notify:
 
 ### Use the Group
 
-```yaml
-service: notify.family_group
-data:
-  title: "Family Emergency Alert"
-  message: >
-    Emergency near our home!
-    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-    is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away.
-```
+The Family Emergency Alert message using Nearest Incident could describe an
+unrelated incident. [Identify and disable copies](#basic-notification).
 
 ---
 
@@ -318,22 +286,8 @@ notify:
 
 ### Send Alert
 
-```yaml
-service: notify.discord_emergency
-data:
-  target: YOUR_CHANNEL_ID
-  title: "ABC Emergency Alert"
-  message: >
-    **{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}**
-
-    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-
-    📍 **Distance:** {{ states('sensor.abc_emergency_home_nearest_incident') }}km
-    🧭 **Direction:** {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
-  data:
-    embed:
-      color: 16711680  # Red
-```
+The Discord ABC Emergency Alert message using Nearest Incident could describe an
+unrelated incident. [Identify and disable copies](#basic-notification).
 
 ---
 
@@ -431,59 +385,18 @@ action:
 
 ### Google Home / Nest
 
-```yaml
-service: tts.google_translate_say
-target:
-  entity_id:
-    - media_player.living_room_speaker
-    - media_player.bedroom_speaker
-data:
-  message: >
-    Attention. Emergency Alert.
-    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-    detected {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres
-    to the {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}.
-    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}.
-    Check ABC Emergency for more information.
-```
+The Google Home / Nest message using Nearest Incident could describe an
+unrelated incident. [Identify and disable copies](#basic-notification).
 
 ### Amazon Alexa
 
-Using Alexa Media Player integration:
-
-```yaml
-service: notify.alexa_media
-data:
-  target:
-    - media_player.living_room_echo
-    - media_player.kitchen_echo
-  message: >
-    <voice name="Nicole">
-    <amazon:emotion name="excited" intensity="high">
-    Attention! Emergency Alert!
-    </amazon:emotion>
-    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-    detected {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres away.
-    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}.
-    </voice>
-  data:
-    type: announce
-```
+The Amazon Alexa message using Nearest Incident could describe an
+unrelated incident. [Identify and disable copies](#basic-notification).
 
 ### Apple HomePod
 
-```yaml
-service: tts.cloud_say
-target:
-  entity_id: media_player.homepod
-data:
-  message: >
-    Emergency Alert.
-    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-    {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres away.
-  options:
-    voice: en-AU-Standard-A
-```
+The Apple HomePod message using Nearest Incident could describe an
+unrelated incident. [Identify and disable copies](#basic-notification).
 
 ---
 
@@ -491,52 +404,12 @@ data:
 
 ### Emergency Levels
 
-Create reusable notification templates using scripts or blueprints.
-
-```yaml
-script:
-  emergency_notify_advice:
-    alias: "Send Advice Level Notification"
-    sequence:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "Emergency Advice"
-          message: >
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            ({{ states('sensor.abc_emergency_home_nearest_incident') }}km
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }})
-
-  emergency_notify_watch_and_act:
-    alias: "Send Watch and Act Notification"
-    sequence:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "WATCH AND ACT"
-          message: >
-            Take action now!
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            is {{ states('sensor.abc_emergency_home_nearest_incident') }}km to the
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
-          data:
-            priority: high
-
-  emergency_notify_emergency_warning:
-    alias: "Send Emergency Warning Notification"
-    sequence:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "EMERGENCY WARNING"
-          message: >
-            ACT IMMEDIATELY!
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away!
-          data:
-            priority: critical
-            push:
-              sound:
-                critical: 1
-                volume: 1.0
-```
+**Do not use the old Emergency Levels scripts.** Their fixed titles can give
+an unrelated incident the warning level of a hazard covering your location.
+Check official warnings. Look for `emergency_notify_advice`,
+`emergency_notify_watch_and_act` and `emergency_notify_emergency_warning`.
+Disable copies that send the nearest headline and check automations that call
+them. Updates do not change your scripts.
 
 ---
 

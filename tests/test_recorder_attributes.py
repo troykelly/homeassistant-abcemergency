@@ -841,6 +841,8 @@ async def test_documented_person_recorder_filters(
             await _commit(hass)
 
             registry = er.async_get(hass)
+            assert "Alex" in hass.states.get(person_anchor).attributes["friendly_name"]
+            registry.async_update_entity(person_anchor, name="Synthetic household label")
             registry.async_update_entity(nearest, new_entity_id=renamed_nearest)
             registry.async_update_entity(marker, new_entity_id=renamed_marker)
             await _commit(hass)
@@ -864,6 +866,19 @@ async def test_documented_person_recorder_filters(
             )
             assert {entity_id for entity_id in private_ids if stored[entity_id]} == set()
             assert bool(stored[person_anchor]) is keep_activity
+            assert (
+                hass.states.get(person_anchor).attributes["friendly_name"]
+                == "Synthetic household label"
+            )
+            if keep_activity:
+                labels = [
+                    attrs.get("friendly_name")
+                    for state, attrs in stored[person_anchor]
+                    if state == "Event log"
+                ]
+                assert len(labels) >= 2
+                assert labels == [None] * len(labels)
+            assert any("friendly_name" in attrs for _, attrs in stored[zone_anchor])
             assert stored[zone_anchor]
             assert stored[zone_nearest]
             expected = {zone_anchor, person_anchor} if keep_activity else {zone_anchor}

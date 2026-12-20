@@ -296,6 +296,24 @@ _SUMMARY_PAYLOAD = {
 _SUMMARY_INPUT = json.dumps(_SUMMARY_PAYLOAD).encode()
 
 
+def test_polygon_reason_summary() -> None:
+    """Allow this fixed code only for incomplete coverage."""
+    payload = json.loads(_SUMMARY_INPUT)
+    expected = {
+        "coverage_status": "incomplete",
+        "coverage_reason": "polygon_rejected",
+        "loaded": True,
+        "last_refresh_succeeded": True,
+        "feed_incomplete": True,
+    }
+    payload["data"].update(expected)
+    result = _run_summary(json.dumps(payload).encode())
+    assert result.returncode == 0 and not result.stderr
+    assert json.loads(result.stdout) == expected
+    payload["data"]["coverage_status"] = "failed"
+    assert _run_summary(json.dumps(payload).encode()).returncode != 0
+
+
 @pytest.mark.parametrize(
     "raw",
     [

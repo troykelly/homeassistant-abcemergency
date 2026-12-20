@@ -82,5 +82,6 @@ def assess_coverage(coordinator: ABCEmergencyCoordinator) -> Coverage:
     ):
         return Coverage("outside_coverage", "outside_supported_area", "unconfirmed")
     if data.feed_incomplete:
-        return Coverage("incomplete", "data_incomplete", "unconfirmed")
+        reason = "polygon_rejected" if data.polygon_rejected else "data_incomplete"
+        return Coverage("incomplete", reason, "unconfirmed")
     return Coverage("completeness_unverified", "completeness_unverified", "latest_check")

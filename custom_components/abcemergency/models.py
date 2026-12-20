@@ -216,6 +216,8 @@ class CoordinatorData:
     ambiguous_ids: bool = False
     conflicting_source_ids: frozenset[str] = frozenset()
     geometry_generation: int | None = None
+    # Current check only, not a property of retained warnings or the location.
+    polygon_rejected: bool = False
     _sensor_projection: object | None = field(default=None, init=False, repr=False, compare=False)
     _binary_projection: object | None = field(default=None, init=False, repr=False, compare=False)
 

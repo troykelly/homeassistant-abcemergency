@@ -1,0 +1,76 @@
+"""An information label must not hide a covering extreme hazard (#278)."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+from homeassistant.core import HomeAssistant
+
+from .test_malformed_feed import _card, _feed, _load, _poll, _respond
+from .test_malformed_feed import fetch as fetch
+
+
+@pytest.mark.parametrize("person", [False, True])
+@pytest.mark.parametrize("outage", [False, True])
+@pytest.mark.parametrize("distant", [False, True])
+async def test_partial_extreme_replaces_information(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    mock_config_entry_data_zone: dict[str, object],
+    mock_config_entry_data_person: dict[str, object],
+    person: bool,
+    outage: bool,
+    distant: bool,
+) -> None:
+    """Read real containment details, including polygons with no nearby marker."""
+    if person:
+        hass.states.async_set("person.john", "home", {"latitude": -33.8688, "longitude": 151.2093})
+    config = mock_config_entry_data_person if person else mock_config_entry_data_zone
+    minor = _card("same", alertLevelInfoPrepared={"text": "", "level": "minor"})
+    if distant:
+        minor["geometry"] = {
+            "type": "Polygon",
+            "coordinates": [[[151, -33], [155, -33], [155, -35], [151, -35], [151, -33]]],
+        }
+    extreme = {
+        **minor,
+        "alertLevelInfoPrepared": {"text": "", "level": "extreme"},
+        "headline": "New extreme hazard",
+    }
+    _respond(fetch, _feed(minor))
+    coordinator = await _load(hass, config)
+
+    def check_details(severity: str, headline: str) -> None:
+        data = coordinator.data
+        assert data is not None and data.nearby_count == int(not distant)
+        assert len(data.containing_incidents) == 1
+        inside = next(
+            state
+            for state in hass.states.async_all("binary_sensor")
+            if state.attributes.get("containing_count") == 1
+        )
+        assert inside.state == "on"
+        (report,) = inside.attributes["incidents"]
+        assert report["hazard_severity"] == severity
+        assert report["headline"] == headline
+        assert report["official_warning_tier"] is None
+        if not distant:
+            (nearby,) = data.incidents
+            assert nearby is data.containing_incidents[0]
+            assert not data.unmatched_containment_marker_ids
+        assert (
+            not data.inside_advice
+            and not data.inside_watch_and_act
+            and not data.inside_emergency_warning
+        )
+
+    check_details("minor", "Synthetic same")
+    _respond(fetch, _feed(extreme) if outage else _feed(extreme, {}), outage=outage)
+    await _poll(hass, coordinator)
+    assert coordinator.data is not None and coordinator.data.feed_incomplete
+    check_details("extreme", "New extreme hazard")
+    _respond(fetch, _feed(minor))
+    await _poll(hass, coordinator)
+    assert coordinator.data.feed_complete
+    check_details("minor", "Synthetic same")

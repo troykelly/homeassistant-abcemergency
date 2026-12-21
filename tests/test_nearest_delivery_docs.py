@@ -60,6 +60,20 @@ def test_rate_limited_copies_withdrawn() -> None:
         assert alias in section and alias in advisory
 
 
+def test_external_alert_copies_withdrawn() -> None:
+    """A steady Emergency Warning can hide a replacement in both recipes (#286)."""
+    guide = (ROOT / "docs/advanced.md").read_text()
+    section = guide.split("## Integration with External Services", 1)[1].split("\n## ", 1)[0]
+    assert "```" not in section
+    advisory = (
+        (ROOT / "CHANGELOG.md").read_text().split("### Safety advisory", 1)[1].split("\n##", 1)[0]
+    )
+    for alias in ("IFTTT Emergency Alert", "Pushover Emergency"):
+        notice = section.split(f"Do not use {alias} or copies.", 1)[1].split("\n###", 1)[0]
+        assert "unrelated" in notice and "stays on" in notice and "official warnings" in notice
+        assert alias in advisory
+
+
 def test_delivery_copy_upgrade_advisory() -> None:
     section = (
         (ROOT / "CHANGELOG.md").read_text().split("### Safety advisory", 1)[1].split("\n##", 1)[0]

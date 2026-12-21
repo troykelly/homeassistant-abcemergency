@@ -182,6 +182,9 @@ def test_multi_zone_summary_is_withdrawn() -> None:
     guide = (DOCS / "automations.md").read_text(encoding="utf-8")
     assert "- id: abc_emergency_multi_zone_summary" not in guide
     section = guide.split("## Multi-Zone Monitoring", 1)[1].split("---", 1)[0]
+    assert "```" not in section
+    advisory = (DOCS.parent / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "Disable copies of ABC Emergency - Multi-Zone Summary" in advisory
     assert "ABC Emergency - Multi-Zone Summary" in section
     assert "Morning Emergency Summary" in section
     assert "Disable" in section and "0 nearby" in section and "polygon" in section

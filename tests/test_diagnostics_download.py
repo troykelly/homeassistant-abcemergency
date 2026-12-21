@@ -296,7 +296,7 @@ _SUMMARY_PAYLOAD = {
 _SUMMARY_INPUT = json.dumps(_SUMMARY_PAYLOAD).encode()
 
 
-@pytest.mark.parametrize("reason", ["polygon_rejected", "source_conflict"])
+@pytest.mark.parametrize("reason", ["polygon_rejected", "source_conflict", "publication_pending"])
 def test_specific_incomplete_reason_summary(reason: str) -> None:
     """Allow this fixed code only for incomplete coverage."""
     payload = json.loads(_SUMMARY_INPUT)

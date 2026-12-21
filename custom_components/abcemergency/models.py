@@ -221,6 +221,9 @@ class CoordinatorData:
     geometry_generation: int | None = None
     # Current check only, not a property of retained warnings or the location.
     polygon_rejected: bool = False
+    # Only partial Person merges can carry polygons from a different fix.
+    # Empty means no verified match; None uses the normal containing list.
+    _polled_covering_hazards: frozenset[str] | None = field(default=None, repr=False)
     _sensor_projection: object | None = field(default=None, init=False, repr=False, compare=False)
     _binary_projection: object | None = field(default=None, init=False, repr=False, compare=False)
 

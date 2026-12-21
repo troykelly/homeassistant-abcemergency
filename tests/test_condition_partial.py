@@ -593,6 +593,43 @@ async def test_old_person_miss_cannot_pass_not(
     assert await _passes(hass) == (False, False)
 
 
+@pytest.mark.parametrize("hazard", [None, "Bushfire", "Flood"])
+@pytest.mark.parametrize("replacement", [None, "Bushfire", "Flood"])
+async def test_person_partial_condition_checks_the_polled_fix(
+    hass: HomeAssistant, feed: Feed, hazard: str | None, replacement: str | None
+) -> None:
+    """A retained tier cannot move its polygon or hide a new covering area."""
+    previous = {
+        **_warning((BORDER[0] - 0.0497, BORDER[1])),
+        "alertLevelInfoPrepared": {"level": "extreme", "text": "Emergency", "style": "extreme"},
+    }
+    feed.warnings = [previous]
+    entry = await _add_person(hass)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    ran = await _listen(hass, {"trigger": "event", "event_type": RUN}, hazard)
+    feed.failed = {"vic"}
+    feed.warnings = [_warning(BORDER, replacement)] if replacement else []
+    for index, step in enumerate((1, 2, 1, 0)):
+        hass.states.async_set(PERSON, "home", {**FIX, "latitude": BORDER[0] + step * 0.0007})
+        await _poll(hass, entry)
+        assert coordinator.data.feed_incomplete and coordinator.data.inside_emergency_warning
+        ran.clear()
+        hass.bus.async_fire(RUN)
+        await hass.async_block_till_done()
+        current = replacement if index == 0 else None
+        match = (step == 0 and hazard in (None, "Bushfire")) or (
+            current is not None and hazard in (None, current)
+        )
+        assert ran == (["covered"] if match else [])
+        feed.warnings = []
+    feed.failed.clear()
+    await _poll(hass, entry)
+    ran.clear()
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ["negated"]
+
+
 async def test_person_negative_recovers_only_after_poll(hass: HomeAssistant, feed: Feed) -> None:
     entry = await _add_person(hass)
     ran = await _listen(hass, {"trigger": "event", "event_type": RUN})

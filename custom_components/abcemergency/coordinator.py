@@ -1562,8 +1562,21 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             key=lambda tier: {"Advice": 1, "Watch and Act": 2, "Emergency Warning": 3}.get(tier, 0),
             default="",
         )
+        polled_hazards = None
+        if current.instance_type == INSTANCE_TYPE_PERSON and current.location_available:
+            # The display can retain a higher tier in place of a new covering
+            # report. Keep the latter's hazard for this poll only. A retained
+            # polygon must independently cover this fix to satisfy #154.
+            hazards = {report.event_type for report in current.containing_incidents}
+            lat, lon = current.current_latitude, current.current_longitude
+            if lat is not None and lon is not None:
+                for report in containing:
+                    if report.event_type not in hazards and point_in_incident(lat, lon, report):
+                        hazards.add(report.event_type)
+            polled_hazards = frozenset(hazards)
         return replace(
             current,
+            _polled_covering_hazards=polled_hazards,
             incidents=incidents,
             total_count=max(current.total_count, previous.total_count),
             containing_incidents=containing,

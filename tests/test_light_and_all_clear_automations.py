@@ -23,8 +23,10 @@ from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
     CONF_PERSON_NAME,
+    CONF_ZONE_NAME,
     DOMAIN,
     INSTANCE_TYPE_PERSON,
+    INSTANCE_TYPE_ZONE,
 )
 from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
 
@@ -79,7 +81,9 @@ class _Scenario:
         assert state is not None
         return state.state
 
-    async def load_automations(self, *, flash: bool = False, count: int = 1) -> None:
+    async def load_automations(
+        self, *, flash: bool = False, count: int = 1, tracked: str = _PERSON
+    ) -> None:
         blueprint = "synthetic/abc_emergency_light_alert.yaml"
         destination = Path(self.hass.config.path("blueprints", "automation", blueprint))
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -91,6 +95,9 @@ class _Scenario:
         assert triggers[0]["entity_id"] == "binary_sensor.abc_emergency_home_active_alert"
         triggers[0]["entity_id"] = self.entity("binary_sensor", "active_alert")
         guard = next(step for step in clear["action"] if step.get("condition") == "template")
+        guard["value_template"] = guard["value_template"].replace(
+            "REPLACE_LOCATION_SOURCE", tracked
+        )
         for platform, suffix, key in (
             ("sensor", "highest_alert_level", "highest_alert_level"),
             ("binary_sensor", "emergency_warning", "emergency_warning"),
@@ -156,13 +163,18 @@ class _Scenario:
 
 @pytest.fixture
 async def scenario(
-    hass: HomeAssistant, enable_custom_integrations: None, tmp_path: Path
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
 ) -> AsyncIterator[_Scenario]:
     """Only the feed and the downstream light/notification services are synthetic."""
     hass.config.config_dir = str(tmp_path)
     entry = MockConfigEntry(
         domain=DOMAIN,
-        data={
+        data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE, CONF_ZONE_NAME: "Synthetic", **_FIX, **_RADII}
+        if getattr(request, "param", None) == "zone"
+        else {
             CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
             CONF_PERSON_ENTITY_ID: _PERSON,
             CONF_PERSON_NAME: "Synthetic location",
@@ -524,6 +536,69 @@ async def test_confirmed_clear_supersedes_running_pulse(scenario: _Scenario) -> 
     assert [call.service for call in scenario.light_calls] == ["turn_on", "turn_off"]
     assert [notice.data["title"] for notice in scenario.notices] == ["All Clear"]
     assert not scenario.light_on
+
+
+@pytest.mark.parametrize("change", ["enter", "lost", "return", "removed", "no_fix", "same"])
+@pytest.mark.parametrize("tier", ["Emergency", ""])
+async def test_person_fix_during_clear_delay(scenario: _Scenario, change: str, tier: str) -> None:
+    """A move of 44 metres can enter a polygon without changing the person's state."""
+    await scenario.load_automations()
+    await scenario.show_warning()
+    hass = scenario.hass
+    lon, lat = _FIX["longitude"], _FIX["latitude"]
+    warning = _emergency("distant", "Synthetic", "Bushfire", "extreme", tier, lat)
+    edge = lat + 0.0002
+    ring = [[lon - 0.1, edge], [lon + 0.1, edge], [lon + 0.1, lat + 4], [lon - 0.1, lat + 4]]
+    warning["geometry"] = {"type": "Polygon", "coordinates": [[*ring, ring[0]]]}
+    started = False
+
+    @callback
+    def update_fix() -> None:
+        if change == "enter":
+            hass.states.async_set(_PERSON, "home", {**_FIX, "latitude": lat + 0.0004})
+        elif change == "removed":
+            hass.states.async_remove(_PERSON)
+        elif change == "no_fix":
+            hass.states.async_set(_PERSON, "home")
+        elif change in ("lost", "return"):
+            hass.states.async_set(_PERSON, "unavailable")
+            if change == "return":
+                hass.states.async_set(_PERSON, "home", _FIX)
+
+    @callback
+    def on_start(event: Event) -> None:
+        nonlocal started
+        if (
+            not started
+            and event.data["entity_id"] == "automation.abc_emergency_all_clear"
+            and event.data["new_state"].attributes.get("current")
+        ):
+            started = True
+            hass.loop.call_soon(update_fix)
+
+    remove = hass.bus.async_listen(EVENT_STATE_CHANGED, on_start)
+    await scenario.poll(_response(warning))
+    remove()
+    assert started
+    if change == "enter":
+        await scenario.poll(_response(warning))
+        assert scenario.state("binary_sensor", "inside_polygon") == "on"
+    assert [n.data["title"] for n in scenario.notices] == (
+        ["All Clear"] if change == "same" else []
+    )
+
+
+@pytest.mark.parametrize(
+    "scenario,tracked",
+    [("person", "REPLACE_LOCATION_SOURCE"), ("person", "person.missing"), ("zone", "fixed_zone")],
+    indirect=["scenario"],
+)
+async def test_clear_requires_location_choice(scenario: _Scenario, tracked: str) -> None:
+    await scenario.load_automations(tracked=tracked)
+    await scenario.show_warning()
+    await scenario.poll(_response())
+    assert bool(scenario.notices) == (tracked == "fixed_zone")
+    assert _automation("abc_emergency_all_clear")["trace"] == {"stored_traces": 0}
 
 
 @pytest.mark.parametrize("after", ["unknown", "unavailable", "severe", "attributes", "aba"])

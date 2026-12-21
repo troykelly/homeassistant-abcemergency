@@ -503,6 +503,26 @@ automation:
 
 ## All-Clear Notification
 
+**Disable older copies of ABC Emergency - All Clear before use.** A person
+can enter a warning polygon or lose GPS after the poll but before the message.
+An integration update does not change your copy.
+
+Replace `REPLACE_LOCATION_SOURCE` in the template. The example cannot send
+until you do this:
+
+- **Person:** use the exact `person.*` entity ID that the entry tracks.
+  Never use `fixed_zone` here. Check this ID again after any configuration
+  change. The template cannot verify which person the entry tracks.
+- **Zone:** use the literal `fixed_zone` for a fixed point only.
+
+For Person, the check skips the message if the person is unavailable, lacks
+coordinates or has an update at or after the alert turned off. Even an
+unrelated attribute update can suppress the message. It cannot detect a
+movement that the tracker has not reported, or a change after the check.
+The automation disables new stored traces to limit exposure of the person
+ID. You lose trace history for troubleshooting. This does not erase existing
+traces or protect the ID in your configuration or backups.
+
 Use this example only with a Zone or Person entry. Replace all four entity
 IDs with those from the **same entry**. Use **Inside Emergency Zone** for
 the last check, not **Inside Emergency Warning Zone**. An incident can cover
@@ -527,6 +547,8 @@ example in your Home Assistant automations to use the check.
 automation:
   - id: abc_emergency_all_clear
     alias: "ABC Emergency - All Clear"
+    trace:
+      stored_traces: 0
     mode: restart
     trigger:
       - platform: state
@@ -543,7 +565,13 @@ automation:
           {% set warning = 'binary_sensor.abc_emergency_home_emergency_warning' %}
           {% set inside = 'binary_sensor.abc_emergency_home_inside_emergency_zone' %}
           {% set containing = state_attr(inside, 'containing_count') %}
-          {{ containing is integer and containing == 0 and entry is not none and
+          {% set source = 'REPLACE_LOCATION_SOURCE' %}
+          {{ (source == 'fixed_zone' or
+              (source.startswith('person.') and has_value(source) and
+               state_attr(source, 'latitude') is number and
+               state_attr(source, 'longitude') is number and
+               states[source].last_updated < trigger.to_state.last_changed)) and
+             containing is integer and containing == 0 and entry is not none and
              config_entry_id(level) == entry and
              config_entry_id(warning) == entry and
              config_entry_id(inside) == entry and

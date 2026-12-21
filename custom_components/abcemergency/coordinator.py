@@ -703,6 +703,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
         self._identity_conflicts: set[str] = set()
+        self._source_conflict: bool = False
         self._split_layers: set[str] = set()
         self._raw_identity_uncertain: bool = False
         self._malformed_feed: bool = False
@@ -1337,6 +1338,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         self._malformed_feed = False
         self._identity_conflicts.clear()
+        self._source_conflict = False
         self._split_layers.clear()
         self._raw_identity_uncertain = False
         if self._instance_type == INSTANCE_TYPE_STATE:
@@ -1364,6 +1366,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             or self._raw_identity_uncertain
             or bool(self._identity_conflicts),
             conflicting_source_ids=data.conflicting_source_ids | self._identity_conflicts,
+            # Transition guards retain earlier disputes. Diagnostics describe
+            # this check only, before merging any retained IDs.
+            source_conflict=self._source_conflict,
         )
         if not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)
@@ -1873,6 +1878,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if feed.malformed:
             self._note_malformed_feed()
         self._identity_conflicts.update(feed.conflicting | feed.blocked)
+        # A lone malformed feature can be blocked without competing reports.
+        self._source_conflict |= bool(feed.conflicting)
         self._split_layers.update(feed.split_layers)
         self._raw_identity_uncertain |= not isinstance(response, dict) or _has_ambiguous_ids(
             response
@@ -1894,6 +1901,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             return self._pair_observations(cards, feed.features)
 
         self._identity_conflicts.update(disputed)
+        self._source_conflict = True
         self._last_feed_incomplete = True
         # A shared feature cannot supply issuer or tier to any one of these
         # cards. Preserve the existing state filter and negative authority
@@ -1941,6 +1949,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 continue
             if copies:
                 self._identity_conflicts.add(incident_id)
+                self._source_conflict = True
                 self._last_feed_incomplete = True
             copies.append(observation)
             accepted.append(observation)

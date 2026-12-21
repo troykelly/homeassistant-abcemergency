@@ -1259,9 +1259,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                         else None
                     )
             except asyncio.CancelledError:
-                # Core 2024.12 keeps the previous success flag. Only a new
-                # publication, not a listener replay, closes the diagnostic gap.
-                if self._unpublished_zone is not None:
+                # Core 2024.12 keeps the previous success flag even when the
+                # fetch itself was cancelled, before a candidate existed. Only
+                # a new publication, not a listener replay, closes this gap.
+                if self._instance_type == INSTANCE_TYPE_ZONE:
                     self._zone_publication_cancelled = True
                 # Newer Core marks a cancelled read as failed without telling
                 # listeners, and later failures then stay silent too.

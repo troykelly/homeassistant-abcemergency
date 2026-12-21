@@ -164,11 +164,13 @@ A failed complete feed (or no initial snapshot) makes the Home Assistant entity 
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_highest_hazard_severity` |
-| **State** | Highest raw hazard severity (`extreme`, `severe`, `moderate`, `minor`), `unclassified` (incidents present but none has a recognised severity), or `unknown` (no incidents) |
+| **State** | Highest raw hazard severity (`extreme`, `severe`, `moderate`, `minor`), `unclassified` (no recognised severity among the incidents counted), or `unknown` (no reading) |
 
-**Description:** Available for all instance types (State, Zone and Person modes). The highest raw hazard severity across incidents in the monitored area. It is independent of the Australian Warning System tier. An incident can be `extreme` while no official tier is confirmed (the untiered extreme case).
+**Description:** State mode uses incidents in the state. Zone and Person modes use nearby incidents, based on the distance to each incident centre. Raw severity is independent of the Australian Warning System tier.
 
-**Untiered extreme:** When this sensor is `extreme` but no official tier is confirmed, `active_alert` stays ON and `emergency_warning`, `watch_and_act` and `advice` stay OFF. Treat it as an urgent hazard: check the source instructions and follow the issuing authority. It is never an all-clear.
+**A warning area can cover you even when this sensor says `unknown` or `minor`.** If the centre of an extreme hazard is outside your radius, this sensor can miss it or show the severity of a different, nearby incident. Check **Inside Emergency Zone** and its `incidents` list for covering hazards. Follow official warnings. An empty list is not proof of safety.
+
+**Untiered extreme:** With just one nearby extreme hazard and no official tier on a complete check, `active_alert` stays ON and `emergency_warning`, `watch_and_act` and `advice` stay OFF. Treat it as an urgent hazard: check the source instructions and follow the issuing authority. It is never an all-clear.
 
 ---
 
@@ -517,9 +519,9 @@ Binary sensors are created for all instance types and are ideal for automations.
 |----------|-------|
 | **Entity ID** | `binary_sensor.abc_emergency_*_active_alert` |
 | **Device Class** | `safety` |
-| **On when** | Any incident affects the monitored area |
+| **On when** | An incident meets the mode-specific criteria below |
 
-**Description:** Indicates whether there are active emergency incidents according to the configured monitoring mode. It stays ON for an untiered extreme hazard (raw severity `extreme`, no official tier), so it is never a safe "no emergencies" signal.
+**Description:** In Person mode this sensor can be OFF while the person is inside an untiered extreme hazard whose centre is outside the radius. Never use OFF as an all-clear.
 
 **Behavior by mode:**
 - **State mode:** On when `incidents_total > 0`.
@@ -538,7 +540,7 @@ Binary sensors are created for all instance types and are ideal for automations.
 | **Device Class** | `safety` |
 | **On when** | Emergency Warning (red) level active |
 
-**Description:** Indicates an official Emergency Warning (red) tier affecting the monitored area, whether nearby or containing your monitored point. This means you may be in danger and should act immediately. An untiered extreme hazard does not turn this ON; check `highest_hazard_severity` and `active_alert` as well.
+**Description:** Indicates an official Emergency Warning (red) tier affecting the monitored area, whether nearby or containing your monitored point. This means you may be in danger and should act immediately. An untiered extreme hazard does not turn this ON. For Zone and Person, check **Inside Emergency Zone** as well. Follow official warnings.
 
 **Attributes (when on):**
 
@@ -595,6 +597,8 @@ The warning-level sensors form a hierarchy: an Emergency Warning also activates 
 ```
 emergency_warning: ON → watch_and_act: ON → advice: ON
 ```
+
+The table assumes a complete check and a nearby incident for Zone and Person. With only a distant-centre untiered extreme hazard covering a person, **all four sensors below can be OFF** while Inside Emergency Zone is ON.
 
 | Scenario | emergency_warning | watch_and_act | advice | active_alert |
 |----------|-------------------|---------------|--------|--------------|

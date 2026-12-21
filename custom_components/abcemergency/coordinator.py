@@ -272,9 +272,10 @@ def _project_incidents(incidents: list[EmergencyIncident]) -> list[EmergencyInci
     return list(selected.values())
 
 
-def _age_retained_reports(snapshot: CoordinatorData) -> CoordinatorData:
+def _age_retained_reports(snapshot: CoordinatorData, now: datetime | None) -> CoordinatorData:
     """Advance source ages without changing earlier publications or joining conflicting IDs."""
-    now = datetime.now(UTC)
+    if now is None:
+        return snapshot
     aged: dict[int, EmergencyIncident] = {}
 
     def advance(report: EmergencyIncident) -> EmergencyIncident:
@@ -713,6 +714,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._geometry_work_generation = 0
         self._geometry_cache_valid = True
         self._geometry_generation_lock = threading.Lock()
+        self._source_clock_lock = threading.Lock()
+        self._latest_source_check: datetime | None = None
         self._refresh_lock = asyncio.Lock()
         self._logged_failure_signature: tuple[tuple[str, int | None], ...] = ()
         self._single_mode_error_key: tuple[str, int | None] | None = None
@@ -767,6 +770,20 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._geometry_work_generation += 1
             self._geometry_cache_valid = False
         self._prepared_geometry_by_id.clear()
+
+    def source_age_clock(self) -> datetime | None:
+        """Withhold age estimates during an observed UTC rollback (#434).
+
+        Keep one high-water mark per loaded coordinator, not per incident or
+        location. Sample under the lock: parsing can run in an executor while
+        State diagnostics calculate source ages on the event loop.
+        """
+        with self._source_clock_lock:
+            now = datetime.now(UTC)
+            if self._latest_source_check is not None and now < self._latest_source_check:
+                return None
+            self._latest_source_check = now
+            return now
 
     def _is_current_entry(self) -> bool:
         """Return whether this coordinator still belongs to the loaded entry."""
@@ -1411,7 +1428,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             data = replace(data, malformed_feed=self._malformed_feed or self.data.malformed_feed)
             # GPS loss keeps an exact historical snapshot; HA suppresses its
             # detail attributes until the monitored location is available.
-            previous = _age_retained_reports(self.data) if data.location_available else self.data
+            previous = (
+                _age_retained_reports(self.data, self.source_age_clock())
+                if data.location_available
+                else self.data
+            )
             data = self._preserve_incomplete_snapshot(previous, data)
             data = self._preserve_previous_aggregates(previous, data)
         if data.feed_incomplete:
@@ -2569,10 +2590,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         )
         freshness: str
         age_seconds: int | None
-        if updated is None:
+        if updated is None or (age_clock := self.source_age_clock()) is None:
             freshness, age_seconds = "unknown", None
         else:
-            freshness, age_seconds = warning_freshness(updated)
+            freshness, age_seconds = warning_freshness(updated, age_clock)
 
         # Affected ABC local radio station: a plain brand name plus a verified
         # user-initiated link, built only from feed data already present on

@@ -703,7 +703,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._radii: dict[str, int] = self._load_radii()
         self._last_feed_incomplete: bool = False
         self._identity_conflicts: set[str] = set()
-        self._source_conflict = False
+        self._source_conflict: bool = False
         self._split_layers: set[str] = set()
         self._raw_identity_uncertain: bool = False
         self._malformed_feed: bool = False

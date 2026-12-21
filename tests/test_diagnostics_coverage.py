@@ -162,6 +162,54 @@ def _coverage(report: dict[str, object]) -> tuple[object, object, object, object
     )
 
 
+@pytest.mark.parametrize("prior", [False, True])
+@pytest.mark.parametrize("partial", [False, True])
+async def test_zone_waiting_for_history_is_not_latest(
+    hass: HomeAssistant, fetch: AsyncMock, prior: bool, partial: bool
+) -> None:
+    """An already processed Zone report may wait on storage before publication."""
+    entry = _zone_entry()
+    if prior:
+        fetch.return_value = _response(_emergency("prior"))
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert (await _report(hass, entry))["counts_basis"] == "latest_check"
+    rows = [_emergency(), _emergency("second")]
+    if partial:
+        rows.append(MALFORMED)
+    fetch.return_value = _response(*rows)
+    started = asyncio.Event()
+    resume = asyncio.Event()
+    save = coordinator._save_seen_incidents
+
+    async def delayed_save() -> None:
+        started.set()
+        await resume.wait()
+        await save()
+
+    with patch.object(coordinator, "_save_seen_incidents", delayed_save):
+        refresh = asyncio.create_task(coordinator.async_refresh())
+        try:
+            async with asyncio.timeout(5):
+                await started.wait()
+            requests = fetch.await_count
+            pending = await _report(hass, entry)
+            assert fetch.await_count == requests
+        finally:
+            resume.set()
+            await refresh
+    assert _coverage(pending) == ("incomplete", "publication_pending", True, "earlier_check")
+    assert pending["nearby_count"] == (1 if prior else None)
+    assert pending["last_refresh_succeeded"] is True
+    published = await _report(hass, entry)
+    # Partial snapshots keep the larger count, not the number of merged IDs.
+    assert published["nearby_count"] == 2
+    assert len(coordinator.data.incidents) == (3 if prior and partial else 2)
+    assert published["coverage_reason"] == (
+        "data_incomplete" if partial else "completeness_unverified"
+    )
+
+
 @pytest.mark.parametrize(
     ("change", "available"),
     [

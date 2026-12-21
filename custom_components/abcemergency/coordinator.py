@@ -1364,6 +1364,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             or self._raw_identity_uncertain
             or bool(self._identity_conflicts),
             conflicting_source_ids=data.conflicting_source_ids | self._identity_conflicts,
+            # Transition guards retain earlier disputes. Diagnostics describe
+            # this check only, before merging any retained IDs.
+            source_conflict=bool(self._identity_conflicts),
         )
         if not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)

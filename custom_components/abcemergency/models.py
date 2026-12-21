@@ -221,6 +221,7 @@ class CoordinatorData:
     geometry_generation: int | None = None
     # Current check only, not a property of retained warnings or the location.
     polygon_rejected: bool = False
+    source_conflict: bool = False
     # Partial polls can hide overlapping hazards behind one displayed ID or
     # carry retained Person polygons from a different fix.
     # Empty means no verified match; None uses the normal containing list.

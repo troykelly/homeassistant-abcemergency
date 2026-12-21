@@ -429,6 +429,43 @@ async def test_polygon_rejection_is_specific_to_this_check(
     assert _coverage(await _report(hass, entry))[1] == "completeness_unverified"
 
 
+@pytest.mark.parametrize("person", [False, True])
+async def test_source_conflict_reason_is_current_and_anonymous(
+    hass: HomeAssistant, hass_client: ClientSessionGenerator, fetch: AsyncMock, person: bool
+) -> None:
+    """Distinguish conflicting reports from unreadable data without naming either."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    entry = _person_entry() if person else _zone_entry()
+    if person:
+        _place_person(hass, LATITUDE, LONGITUDE)
+    advice = _emergency()
+    extreme = _emergency()
+    extreme["alertLevelInfoPrepared"] = {"level": "extreme", "text": "", "style": "extreme"}
+    fetch.return_value = _response(advice, extreme)
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert coordinator.data.conflicting_source_ids == {advice["id"]}
+    calls = fetch.await_count
+    client = await hass_client()
+    response = await client.get(f"/api/diagnostics/config_entry/{entry.entry_id}")
+    assert response.status == 200
+    downloaded = json.loads(await response.text())["data"]
+    assert "AUREMER" not in json.dumps(downloaded)
+    report = await _report(hass, entry)
+    assert _coverage(downloaded) == _coverage(report)
+    assert fetch.await_count == calls
+    assert _coverage(report) == ("incomplete", "source_conflict", True, "unconfirmed")
+
+    # The earlier dispute still blocks transitions but did not recur.
+    fetch.return_value = _response(MALFORMED)
+    await _refresh(hass, entry)
+    assert coordinator.data.conflicting_source_ids == {advice["id"]}
+    assert _coverage(await _report(hass, entry))[1] == "data_incomplete"
+    fetch.return_value = _response(advice, advice)
+    await _refresh(hass, entry)
+    assert _coverage(await _report(hass, entry))[1] == "completeness_unverified"
+
+
 async def test_partial_keeps_the_real_warning(hass: HomeAssistant, fetch: AsyncMock) -> None:
     """A seen warning stays counted, marked as not the whole picture."""
     fetch.return_value = _response(_emergency(), MALFORMED)

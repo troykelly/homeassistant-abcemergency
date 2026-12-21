@@ -694,7 +694,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._checked_at = monotonic()
         self._pending_zone_containment: tuple[CoordinatorData, frozenset[str]] | None = None
         self._unpublished_zone: CoordinatorData | None = None
-        self._zone_publication_cancelled: bool = False
+        self._publication_cancelled: bool = False
+        self._diagnostics_recovery: CoordinatorData | None = None
         self._instance_type = instance_type
         self._state = state
         self._latitude = latitude
@@ -1127,11 +1128,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         return monotonic() - self._checked_at
 
     @property
-    def zone_publication_gap(self) -> str | None:
-        """Explain an unpublished Zone check without retaining its contents."""
+    def diagnostics_publication_gap(self) -> str | None:
+        """Explain a pending Zone publication or a cancelled check in any mode."""
         if self._unpublished_zone is not None:
             return "publication_pending"
-        return "publication_cancelled" if self._zone_publication_cancelled else None
+        return "publication_cancelled" if self._publication_cancelled else None
 
     def zone_miss_uncertain(self, event_type: str | None) -> bool:
         """Reject absence contradicted by a processed but unpublished Zone poll."""
@@ -1162,12 +1163,20 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # the existing ordering before entity callbacks, but let inline event
         # conditions read this poll, not the preceding one. Consume once, even
         # if a bus callback synchronously notifies listeners again.
+        if (
+            self._diagnostics_recovery is not None
+            and self._diagnostics_recovery is self.data
+            and self.last_update_success
+            and self._is_current_entry()
+            and not self._history_removed
+        ):
+            self._publication_cancelled = False
+            self._diagnostics_recovery = None
         pending = self._pending_zone_containment
         if pending is not None and pending[0] is self.data:
             self._pending_zone_containment = None
             self._unpublished_zone = None
             if self.last_update_success and self._is_current_entry() and not self._history_removed:
-                self._zone_publication_cancelled = False
                 self._publication_token = object()
                 self._dispatch_current_containment_events(*pending)
 
@@ -1262,8 +1271,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 # Core 2024.12 keeps the previous success flag even when the
                 # fetch itself was cancelled, before a candidate existed. Only
                 # a new publication, not a listener replay, closes this gap.
-                if self._instance_type == INSTANCE_TYPE_ZONE:
-                    self._zone_publication_cancelled = True
+                self._publication_cancelled = True
                 # Newer Core marks a cancelled read as failed without telling
                 # listeners, and later failures then stay silent too.
                 if (
@@ -1275,6 +1283,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     self.async_update_listeners()
                 raise
             finally:
+                self._diagnostics_recovery = None
                 self._pending_zone_containment = None
                 self._unpublished_zone = None
                 self._person_publication = None
@@ -1353,6 +1362,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             publication = self._person_publication
             announcements = publication.announcements if publication is not None else None
             marked = (announcements or self._announced_warnings).mark(data)
+            if self._publication_cancelled and self._publish_lock.locked():
+                # Only this poll's marked result can close the diagnostics gap.
+                self._diagnostics_recovery = marked
             if self._instance_type == INSTANCE_TYPE_ZONE and self._publish_lock.locked():
                 prior = self.data.conflicting_source_ids if self.data is not None else frozenset()
                 self._pending_zone_containment = (marked, prior)

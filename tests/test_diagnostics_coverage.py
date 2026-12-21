@@ -163,11 +163,22 @@ def _coverage(report: dict[str, object]) -> tuple[object, object, object, object
 
 
 @pytest.mark.parametrize("prior", [False, True])
-async def test_zone_cancelled_during_fetch_is_not_latest(
-    hass: HomeAssistant, fetch: AsyncMock, prior: bool
+@pytest.mark.parametrize("mode", [INSTANCE_TYPE_ZONE, INSTANCE_TYPE_PERSON, INSTANCE_TYPE_STATE])
+async def test_cancelled_during_fetch_is_not_latest(
+    hass: HomeAssistant, fetch: AsyncMock, prior: bool, mode: str
 ) -> None:
     """A cancelled read can leave the old snapshot and success flag intact (#253)."""
-    entry = _zone_entry()
+    if mode == INSTANCE_TYPE_PERSON:
+        entry = _person_entry()
+        _place_person(hass, LATITUDE, LONGITUDE)
+    elif mode == INSTANCE_TYPE_STATE:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            version=3,
+            data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "nsw"},
+        )
+    else:
+        entry = _zone_entry()
     if prior:
         fetch.return_value = _response(_emergency())
     await _load(hass, entry)
@@ -198,7 +209,12 @@ async def test_zone_cancelled_during_fetch_is_not_latest(
     coordinator.async_update_listeners()
     report = await _report(hass, entry)
     assert _coverage(report) == ("incomplete", "publication_cancelled", True, "earlier_check")
-    assert report["nearby_count"] == (1 if prior else None)
+    if mode == INSTANCE_TYPE_ZONE:
+        assert report["nearby_count"] == (1 if prior else None)
+    assert report["total_count"] == (1 if prior else None)
+    if mode == INSTANCE_TYPE_PERSON:
+        _place_person(hass, LATITUDE + 0.001, LONGITUDE)
+        assert (await _report(hass, entry))["coverage_reason"] == "location_unverified"
     await _refresh(hass, entry)
     assert (await _report(hass, entry))["counts_basis"] == "latest_check"
 

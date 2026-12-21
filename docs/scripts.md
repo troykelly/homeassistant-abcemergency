@@ -58,130 +58,20 @@ from your emergency authority. See also the [withdrawn family sensor](advanced.m
 
 ## Emergency Mode Activation
 
-Activate a house-wide "emergency mode" with multiple actions.
+**Disable copies of Emergency Mode On and Emergency Mode Off.** Check official warnings
+and follow your local emergency services’ instructions. These scripts change
+household settings, not the status of a warning.
 
-```yaml
-script:
-  emergency_mode_on:
-    alias: "Emergency Mode On"
-    description: "Activate emergency mode for the house"
-    sequence:
-      # Set an input boolean to track mode
-      - service: input_boolean.turn_on
-        target:
-          entity_id: input_boolean.emergency_mode
+- `script.emergency_mode_on` uses Nearest Incident. Even inside a warning
+  polygon, it can announce a distance of hundreds of kilometres or send
+  details of a different incident.
+- `script.emergency_mode_off` restores lighting and announces a return to
+  normal operations without checking for warnings. The old **All Clear**
+  button calls this script. It cannot tell you whether the danger has passed.
 
-      # Flash exterior lights to alert neighbors
-      - repeat:
-          count: 3
-          sequence:
-            - service: light.turn_on
-              target:
-                entity_id: light.front_porch
-              data:
-                color_name: red
-                brightness: 255
-            - delay: "00:00:01"
-            - service: light.turn_on
-              target:
-                entity_id: light.front_porch
-              data:
-                color_name: red
-                brightness: 128
-            - delay: "00:00:01"
-
-      # Leave exterior lights on red
-      - service: light.turn_on
-        target:
-          entity_id:
-            - light.front_porch
-            - light.back_porch
-        data:
-          color_name: red
-          brightness: 255
-
-      # Interior lights bright white
-      - service: light.turn_on
-        target:
-          entity_id:
-            - light.living_room
-            - light.kitchen
-            - light.hallway
-        data:
-          brightness: 255
-          color_temp_kelvin: 6500
-
-      # Turn on all TVs to ABC
-      - service: media_player.turn_on
-        target:
-          entity_id: media_player.living_room_tv
-
-      # Announce
-      - service: tts.google_translate_say
-        target:
-          entity_id: media_player.living_room_speaker
-        data:
-          message: >
-            Emergency mode activated.
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-            detected {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres away.
-            Check TV for updates.
-
-      # Notify everyone
-      - service: notify.family_group
-        data:
-          title: "EMERGENCY MODE ACTIVATED"
-          message: >
-            Home is now in emergency mode.
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away.
-          data:
-            priority: critical
-
-  emergency_mode_off:
-    alias: "Emergency Mode Off"
-    description: "Deactivate emergency mode"
-    sequence:
-      - service: input_boolean.turn_off
-        target:
-          entity_id: input_boolean.emergency_mode
-
-      # Restore normal lighting
-      - service: light.turn_on
-        target:
-          entity_id:
-            - light.front_porch
-            - light.back_porch
-        data:
-          color_temp_kelvin: 3000
-          brightness: 128
-
-      - service: scene.turn_on
-        target:
-          entity_id: scene.evening_lighting
-
-      # Announce all clear
-      - service: tts.google_translate_say
-        target:
-          entity_id: media_player.living_room_speaker
-        data:
-          message: >
-            Emergency mode deactivated. Returning to normal operations.
-
-      - service: notify.family_group
-        data:
-          title: "Emergency Mode Off"
-          message: "Home has returned to normal mode. Stay safe."
-```
-
-**Supporting input_boolean:**
-
-```yaml
-input_boolean:
-  emergency_mode:
-    name: Emergency Mode
-    icon: mdi:alert-circle
-```
+Remove calls from automations, dashboard buttons and voice routines. Check for
+renamed copies too. Keep other warning channels active. Updating the integration
+does not change your copies.
 
 ---
 

@@ -2280,7 +2280,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if incident.id in active_polygons:
                 geometry_snapshot = incident._prepared_polygon_source
                 prepared = incident._prepared_polygons
-                if geometry_snapshot is not None and prepared is not None:
+                # A preparation error may be transient. Keep usable parts for
+                # this poll, but retry incomplete sets on the next poll (#278).
+                if (
+                    geometry_snapshot is not None
+                    and prepared is not None
+                    and len(prepared) == len(geometry_snapshot)
+                ):
                     self._prepared_geometry_by_id[incident.id] = (
                         geometry_snapshot,
                         cast(list[object], prepared),

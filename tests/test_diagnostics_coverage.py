@@ -10,7 +10,7 @@ import asyncio
 import json
 from collections.abc import Generator
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import DEFAULT, AsyncMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -552,6 +552,50 @@ async def test_failed_polygon_predicate_is_not_an_exit(
     fetch.return_value = _response()
     await _refresh(hass, entry)
     assert len(exits) == 1
+
+
+@pytest.mark.parametrize("person", [False, True])
+@pytest.mark.parametrize("multipart", [False, True])
+async def test_retry_incomplete_preparation_on_unchanged_feed(
+    hass: HomeAssistant, fetch: AsyncMock, person: bool, multipart: bool
+) -> None:
+    """A transient preparation failure must not hide the polygon on later polls (#278)."""
+    from pytest_homeassistant_custom_component.common import async_capture_events
+    from shapely.prepared import prep
+
+    entry = _person_entry() if person else _zone_entry()
+    if person:
+        _place_person(hass, LATITUDE, LONGITUDE)
+    fetch.return_value = _response()
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    entered = async_capture_events(hass, "abc_emergency_entered_polygon")
+    card = _emergency()
+    parts = [[[[150, -33], [156, -33], [156, -35], [150, -35], [150, -33]]]]
+    if multipart:
+        parts.append([[[140, -33], [141, -33], [141, -35], [140, -35], [140, -33]]])
+    card["geometry"] = {
+        "type": "GeometryCollection",
+        "geometries": [
+            {"type": "Point", "coordinates": [155.6, -33.87]},
+            {"type": "MultiPolygon", "coordinates": parts},
+        ],
+    }
+    fetch.return_value = _response(card)
+    with patch("custom_components.abcemergency.helpers_geo.prep", wraps=prep) as prepare:
+        prepare.side_effect = [RuntimeError(RAW_ERROR), DEFAULT]
+        await _refresh(hass, entry)
+        assert prepare.call_count == len(parts)
+        assert coordinator.data.feed_incomplete and coordinator.data.polygon_rejected
+        assert not coordinator.data.inside_polygon and not entered
+        prepare.side_effect = None
+        await _refresh(hass, entry)
+        assert coordinator.data.inside_polygon and coordinator.data.nearby_count == 0
+        assert not coordinator.data.feed_incomplete and not coordinator.data.polygon_rejected
+        prepare.reset_mock()
+        await _refresh(hass, entry)
+        prepare.assert_not_called()
+        assert coordinator.data.inside_polygon and len(entered) == 1
 
 
 async def test_failed_polygon_part_preserves_an_independent_match(

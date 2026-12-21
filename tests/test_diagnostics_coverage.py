@@ -510,6 +510,36 @@ async def test_clean_empty_check_reports_no_absence(hass: HomeAssistant, fetch: 
     assert [report[key] for key in GAP_COUNT_KEYS] == [None] * len(GAP_COUNT_KEYS)
 
 
+async def test_partial_reminder_requires_both_coordinates(
+    hass: HomeAssistant, fetch: AsyncMock
+) -> None:
+    """An incomplete snapshot without a full fix must not repeat an inside claim."""
+    from dataclasses import replace
+
+    from pytest_homeassistant_custom_component.common import async_capture_events
+
+    entry = _person_entry()
+    _place_person(hass, LATITUDE, LONGITUDE)
+    card = _emergency()
+    card["geometry"] = {
+        "type": "Polygon",
+        "coordinates": [[[150, -33], [156, -33], [156, -35], [150, -35], [150, -33]]],
+    }
+    fetch.return_value = _response(card)
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert coordinator.data.inside_polygon
+    reminders = async_capture_events(hass, "abc_emergency_inside_polygon")
+    partial = replace(coordinator.data, feed_incomplete=True)
+    coordinator._fire_containment_events(replace(partial, current_latitude=None))
+    coordinator._fire_containment_events(replace(partial, current_longitude=None))
+    await hass.async_block_till_done()
+    assert not reminders
+    coordinator._fire_containment_events(partial)
+    await hass.async_block_till_done()
+    assert len(reminders) == 1
+
+
 async def test_person_reminder_failure_retires_the_reused_shape(
     hass: HomeAssistant, fetch: AsyncMock
 ) -> None:

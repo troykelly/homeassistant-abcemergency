@@ -79,7 +79,7 @@ async def test_partial_extreme_replaces_information(
 @pytest.mark.parametrize("person", [False, True])
 @pytest.mark.parametrize("outage", [False, True])
 @pytest.mark.parametrize("distant", [False, True])
-@pytest.mark.parametrize("severity", ["minor", "moderate", "severe"])
+@pytest.mark.parametrize("severity", ["minor", "moderate", "severe", "", "unrecognised"])
 async def test_partial_information_does_not_clear_covering_extreme(
     hass: HomeAssistant,
     fetch: AsyncMock,

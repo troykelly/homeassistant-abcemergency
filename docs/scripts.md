@@ -304,56 +304,13 @@ script:
 
 ## Emergency Info Summary
 
-Generate a comprehensive emergency summary for sharing.
-
-```yaml
-script:
-  emergency_summary:
-    alias: "Generate Emergency Summary"
-    description: "Create a text summary of current emergency conditions"
-    fields:
-      notify_target:
-        description: "Notification service to send summary to"
-        example: "notify.mobile_app_your_phone"
-    sequence:
-      - service: "{{ notify_target }}"
-        data:
-          title: "Emergency Summary - {{ now().strftime('%H:%M %d/%m') }}"
-          message: |
-            === ABC EMERGENCY SUMMARY ===
-
-            🏠 HOME STATUS
-            {% if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') %}
-            ⚠️ ACTIVE ALERT
-            Nearest: {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            Distance: {{ states('sensor.abc_emergency_home_nearest_incident') }}km {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
-            Level: {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'alert_level') }}
-            Type: {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-            {% elif is_state('binary_sensor.abc_emergency_home_active_alert', 'off') %}
-            ✅ No active alerts near home
-            {% else %}
-            ❔ Alert status unknown: the alert sensor is unavailable (issue #190)
-            {% endif %}
-
-            📊 STATE OVERVIEW (NSW)
-            Total Incidents: {{ states('sensor.abc_emergency_nsw_incidents_total') }}
-            Bushfires: {{ states('sensor.abc_emergency_nsw_bushfires') }}
-            Floods: {{ states('sensor.abc_emergency_nsw_floods') }}
-            Storms: {{ states('sensor.abc_emergency_nsw_storms') }}
-            Highest Level: {{ states('sensor.abc_emergency_nsw_highest_alert_level') }}
-
-            🔗 More info: abc.net.au/emergency
-
-            Generated: {{ now().strftime('%Y-%m-%d %H:%M:%S') }}
-```
-
-**Usage:**
-
-```yaml
-service: script.emergency_summary
-data:
-  notify_target: notify.mobile_app_your_phone
-```
+**Do not use Generate Emergency Summary** (`script.emergency_summary`).
+Check official warnings. If you adapted this script to a Person entry, it
+can send “No active alerts near home” while the person is inside a warning
+polygon. With a Zone or Person entry, the nearest incident in the message
+may not be the warning covering that location. Stop calling copies and
+check automations that send or share these summaries. Integration updates
+do not change copied scripts.
 
 ---
 

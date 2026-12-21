@@ -693,6 +693,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._checked_at = monotonic()
         self._pending_zone_containment: tuple[CoordinatorData, frozenset[str]] | None = None
         self._unpublished_zone: CoordinatorData | None = None
+        self._zone_publication_cancelled: bool = False
         self._instance_type = instance_type
         self._state = state
         self._latitude = latitude
@@ -1109,9 +1110,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         return monotonic() - self._checked_at
 
     @property
-    def zone_publication_pending(self) -> bool:
-        """A processed Zone poll has not yet replaced the published snapshot."""
-        return self._unpublished_zone is not None
+    def zone_publication_gap(self) -> str | None:
+        """Explain an unpublished Zone check without retaining its contents."""
+        if self._unpublished_zone is not None:
+            return "publication_pending"
+        return "publication_cancelled" if self._zone_publication_cancelled else None
 
     def zone_miss_uncertain(self, event_type: str | None) -> bool:
         """Reject absence contradicted by a processed but unpublished Zone poll."""
@@ -1147,6 +1150,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._pending_zone_containment = None
             self._unpublished_zone = None
             if self.last_update_success and self._is_current_entry() and not self._history_removed:
+                self._zone_publication_cancelled = False
                 self._publication_token = object()
                 self._dispatch_current_containment_events(*pending)
 
@@ -1238,6 +1242,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                         else None
                     )
             except asyncio.CancelledError:
+                # Core 2024.12 keeps the previous success flag. Only a new
+                # publication, not a listener replay, closes the diagnostic gap.
+                if self._unpublished_zone is not None:
+                    self._zone_publication_cancelled = True
                 # Newer Core marks a cancelled read as failed without telling
                 # listeners, and later failures then stay silent too.
                 if (

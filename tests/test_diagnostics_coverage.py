@@ -164,8 +164,9 @@ def _coverage(report: dict[str, object]) -> tuple[object, object, object, object
 
 @pytest.mark.parametrize("prior", [False, True])
 @pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("cancel", [False, True])
 async def test_zone_waiting_for_history_is_not_latest(
-    hass: HomeAssistant, fetch: AsyncMock, prior: bool, partial: bool
+    hass: HomeAssistant, fetch: AsyncMock, prior: bool, partial: bool, cancel: bool
 ) -> None:
     """An already processed Zone report may wait on storage before publication."""
     entry = _zone_entry()
@@ -196,11 +197,32 @@ async def test_zone_waiting_for_history_is_not_latest(
             pending = await _report(hass, entry)
             assert fetch.await_count == requests
         finally:
-            resume.set()
-            await refresh
+            if cancel:
+                refresh.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await refresh
+            else:
+                resume.set()
+                await refresh
     assert _coverage(pending) == ("incomplete", "publication_pending", True, "earlier_check")
     assert pending["nearby_count"] == (1 if prior else None)
     assert pending["last_refresh_succeeded"] is True
+    if cancel:
+        interrupted = await _report(hass, entry)
+        if not coordinator.last_update_success:
+            assert interrupted["coverage_status"] == "failed"
+            # Model the minimum Core's preserved success flag and data.
+            coordinator.async_set_updated_data(coordinator.data)
+        coordinator.async_update_listeners()
+        interrupted = await _report(hass, entry)
+        assert _coverage(interrupted) == (
+            "incomplete",
+            "publication_cancelled",
+            True,
+            "earlier_check",
+        )
+        assert interrupted["nearby_count"] == (1 if prior else None)
+        await _refresh(hass, entry)
     published = await _report(hass, entry)
     # Partial snapshots keep the larger count, not the number of merged IDs.
     assert published["nearby_count"] == 2

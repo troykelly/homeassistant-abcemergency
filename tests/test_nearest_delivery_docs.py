@@ -44,6 +44,22 @@ def test_notification_actions_never_describe_a_warning_from_raw_nearest_fields()
     assert "official warnings" in guide and "unrelated" in guide
 
 
+def test_rate_limited_copies_withdrawn() -> None:
+    """A timer cannot make Active Alert detect a replacement warning (#286)."""
+    guide = (ROOT / "docs/notifications.md").read_text()
+    section = guide.split("## Rate Limiting", 1)[1].split("\n##", 1)[0]
+    assert "```" not in section
+    assert "Disable copies" in section and "official warnings" in section
+    assert "first" in section and "replacement" in section
+    advisory = (ROOT / "CHANGELOG.md").read_text().split("### Safety advisory", 1)[1]
+    for suffix in ("", "_v2"):
+        identifier = f"abc_emergency_rate_limited{suffix}"
+        assert f"`{identifier}`" in section
+        assert f"- id: {identifier}" not in guide
+    for alias in ("Rate Limited Notification", "Rate Limited v2"):
+        assert alias in section and alias in advisory
+
+
 def test_delivery_copy_upgrade_advisory() -> None:
     section = (
         (ROOT / "CHANGELOG.md").read_text().split("### Safety advisory", 1)[1].split("\n##", 1)[0]

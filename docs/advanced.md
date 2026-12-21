@@ -506,48 +506,19 @@ LIMIT 100;
 
 ### IFTTT Integration
 
-Create applets triggered by ABC Emergency:
-
-1. **Trigger:** Webhook (receive from HA)
-2. **Action:** SMS, email, smart home action
-
-In Home Assistant:
-
-```yaml
-automation:
-  - alias: "IFTTT Emergency Alert"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        to: "on"
-    action:
-      - service: ifttt.trigger
-        data:
-          event: emergency_warning
-          value1: "{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}"
-          value2: "{{ states('sensor.abc_emergency_home_nearest_incident') }}"
-```
+**Do not use IFTTT Emergency Alert or copies.** Check official warnings now.
+The withdrawn automation can send an unrelated incident’s headline and distance
+to IFTTT. If a second Emergency Warning replaces the first while the sensor
+stays on, the applet may receive no new alert. Disable copied automations and
+review any connected applets. Integration updates do not change them.
 
 ### Pushover with Sounds
 
-```yaml
-automation:
-  - alias: "Pushover Emergency"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        to: "on"
-    action:
-      - service: notify.pushover
-        data:
-          title: "EMERGENCY"
-          message: "{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}"
-          data:
-            sound: siren
-            priority: 2
-            retry: 30
-            expire: 3600
-```
+**Do not use Pushover Emergency or copies.** Check official warnings now.
+The withdrawn automation can request a siren for an unrelated incident’s
+headline. The nearest incident need not be the warning covering your location.
+A second Emergency Warning can go unannounced while the sensor stays on.
+Disable copies; integration updates do not change them.
 
 ---
 

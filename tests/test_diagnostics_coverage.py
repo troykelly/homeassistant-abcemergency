@@ -598,6 +598,55 @@ async def test_retry_incomplete_preparation_on_unchanged_feed(
         assert coordinator.data.inside_polygon and len(entered) == 1
 
 
+@pytest.mark.parametrize("person", [False, True])
+@pytest.mark.parametrize("warm", [False, True])
+async def test_retire_only_the_prepared_shape_that_raises(
+    hass: HomeAssistant, fetch: AsyncMock, person: bool, warm: bool
+) -> None:
+    """A complete set can still contain an unusable predicate (#278)."""
+    from pytest_homeassistant_custom_component.common import async_capture_events
+    from shapely.geometry import Polygon
+    from shapely.prepared import prep
+
+    entry = _person_entry() if person else _zone_entry()
+    if person:
+        _place_person(hass, LATITUDE, LONGITUDE)
+    other = _emergency("OTHER")
+    other["geometry"] = {
+        "type": "Polygon",
+        "coordinates": [[[140, -33], [141, -33], [141, -35], [140, -35], [140, -33]]],
+    }
+    card = _emergency("COVER")
+    ring = [[150, -33], [156, -33], [156, -35], [150, -35], [150, -33]]
+    card["geometry"] = {
+        "type": "GeometryCollection",
+        "geometries": [
+            {"type": "Point", "coordinates": [155.6, -33.87]},
+            {"type": "Polygon", "coordinates": [ring]},
+        ],
+    }
+    fetch.return_value = _response(other, card) if warm else _response(other)
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert coordinator.data.inside_polygon is warm
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    entered = async_capture_events(hass, "abc_emergency_entered_polygon")
+    cache = coordinator._prepared_geometry_by_id
+    healthy = cache["OTHER"][1]
+    broken = cache["COVER"][1][0] if warm else prep(Polygon(ring))
+    fetch.return_value = _response(other, card)
+    with patch.object(broken, "contains", side_effect=RuntimeError(RAW_ERROR)):
+        with patch("custom_components.abcemergency.helpers_geo.prep", return_value=broken):
+            await _refresh(hass, entry)
+        assert coordinator.data.feed_incomplete and coordinator.data.polygon_rejected
+        assert not exits and not entered
+        await _refresh(hass, entry)
+        assert coordinator.data.inside_polygon and not coordinator.data.feed_incomplete
+        assert coordinator.data.nearby_count == 0
+        assert coordinator._prepared_geometry_by_id["OTHER"][1] is healthy
+        assert not exits and len(entered) == (0 if warm else 1)
+
+
 async def test_failed_polygon_part_preserves_an_independent_match(
     hass: HomeAssistant, fetch: AsyncMock
 ) -> None:

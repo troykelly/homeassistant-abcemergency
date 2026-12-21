@@ -2272,10 +2272,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 current_latitude=latitude,
                 current_longitude=longitude,
             )
+        rejected_ids: set[str] = set()
         result = self._process_location_emergencies_from_incidents(
-            incidents, latitude, longitude, instance_type
+            incidents, latitude, longitude, instance_type, rejected_ids=rejected_ids
         )
         result.geometry_generation = generation
+        # Even a fully prepared set can raise during containment. Retire the
+        # cached set and prevent re-admission until a fresh check succeeds.
+        for incident_id in rejected_ids:
+            self._prepared_geometry_by_id.pop(incident_id, None)
+            active_polygons.pop(incident_id, None)
         for incident in incidents:
             if incident.id in active_polygons:
                 geometry_snapshot = incident._prepared_polygon_source
@@ -2358,6 +2364,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         latitude: float,
         longitude: float,
         instance_type: Literal["zone", "person"],
+        *,
+        rejected_ids: set[str] | None = None,
     ) -> CoordinatorData:
         """Compute containment and publish the location snapshot on the loop."""
         # CRITICAL: Check containment for ALL incidents BEFORE radius filtering
@@ -2371,6 +2379,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 contains, failed = check_incident_containment(latitude, longitude, incident)
                 if failed:
                     polygon_rejected = True
+                    if rejected_ids is not None:
+                        rejected_ids.add(incident.id)
                     self._note_malformed_feed()
                 # Use object.__setattr__ to modify frozen-like dataclass field
                 object.__setattr__(incident, "contains_point", contains)

@@ -454,6 +454,73 @@ async def test_clean_empty_check_reports_no_absence(hass: HomeAssistant, fetch: 
 
 
 @pytest.mark.parametrize("person", [False, True])
+@pytest.mark.parametrize("prior", [False, True])
+async def test_failed_polygon_predicate_is_not_an_exit(
+    hass: HomeAssistant, fetch: AsyncMock, person: bool, prior: bool
+) -> None:
+    """An unusable prepared shape must not confirm that the fix is outside (#278)."""
+    from pytest_homeassistant_custom_component.common import async_capture_events
+    from shapely.prepared import PreparedGeometry
+
+    entry = _person_entry() if person else _zone_entry()
+    if person:
+        _place_person(hass, LATITUDE, LONGITUDE)
+    card = _emergency()
+    card["geometry"] = {
+        "type": "GeometryCollection",
+        "geometries": [
+            {"type": "Point", "coordinates": [155.6, -33.87]},
+            {
+                "type": "Polygon",
+                "coordinates": [[[150, -33], [156, -33], [156, -35], [150, -35], [150, -33]]],
+            },
+        ],
+    }
+    fetch.return_value = _response(card) if prior else _response()
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert coordinator.data.inside_polygon is prior
+    assert coordinator.data.nearby_count == 0
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    fetch.return_value = _response(card)
+    with patch.object(PreparedGeometry, "contains", side_effect=RuntimeError(RAW_ERROR)):
+        await _refresh(hass, entry)
+    report = await _report(hass, entry)
+    assert _coverage(report) == ("incomplete", "polygon_rejected", True, "unconfirmed")
+    assert RAW_ERROR not in str(report)
+    assert coordinator.data.inside_polygon is prior and not exits
+    await _refresh(hass, entry)
+    assert coordinator.data.inside_polygon and not coordinator.data.feed_incomplete
+    assert not exits
+    fetch.return_value = _response()
+    await _refresh(hass, entry)
+    assert len(exits) == 1
+
+
+async def test_failed_polygon_part_preserves_an_independent_match(
+    hass: HomeAssistant, fetch: AsyncMock
+) -> None:
+    """Keep a verified match without concealing the other failed part."""
+    from shapely.prepared import PreparedGeometry
+
+    entry = _zone_entry()
+    card = _emergency()
+    card["geometry"] = {
+        "type": "MultiPolygon",
+        "coordinates": [
+            [[[140, -33], [141, -33], [141, -35], [140, -35], [140, -33]]],
+            [[[150, -33], [152, -33], [152, -35], [150, -35], [150, -33]]],
+        ],
+    }
+    fetch.return_value = _response(card)
+    with patch.object(PreparedGeometry, "contains", side_effect=[RuntimeError(RAW_ERROR), True]):
+        await _load(hass, entry)
+    data = hass.data[DOMAIN][entry.entry_id].data
+    assert data.inside_polygon and data.inside_advice
+    assert data.feed_incomplete and data.polygon_rejected
+
+
+@pytest.mark.parametrize("person", [False, True])
 async def test_polygon_rejection_is_specific_to_this_check(
     hass: HomeAssistant, hass_client: ClientSessionGenerator, fetch: AsyncMock, person: bool
 ) -> None:

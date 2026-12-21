@@ -109,7 +109,7 @@ from .helpers import (
     sanitize_plain_text,
     sanitize_web_url,
 )
-from .helpers_geo import get_prepared_polygons, point_in_incident, prepare_incident_geometry
+from .helpers_geo import check_incident_containment, point_in_incident, prepare_incident_geometry
 from .models import Coordinate, CoordinatorData, EmergencyIncident
 from .notification import AnnouncedWarnings, select_notification_incident
 from .warning_levels import (
@@ -2339,10 +2339,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         for incident in all_incidents:
             if incident.has_polygon:
                 # Use cached prepared geometries for efficient containment check
-                if len(get_prepared_polygons(incident)) != len(incident.polygons or []):
+                contains, failed = check_incident_containment(latitude, longitude, incident)
+                if failed:
                     polygon_rejected = True
                     self._note_malformed_feed()
-                contains = point_in_incident(latitude, longitude, incident)
                 # Use object.__setattr__ to modify frozen-like dataclass field
                 object.__setattr__(incident, "contains_point", contains)
                 if contains:

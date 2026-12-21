@@ -274,7 +274,7 @@ async def async_get_config_entry_diagnostics(
     coverage = assess_coverage(coordinator)
     live_available: bool | None = None
     marker_coordinator: ABCEmergencyCoordinator | None = coordinator
-    if coverage.counts_basis == "latest_check" and (gap := coordinator.zone_publication_gap):
+    if coverage.counts_basis == "latest_check" and (gap := coordinator.diagnostics_publication_gap):
         # Keep published positives. Do not inspect the uncommitted candidate.
         coverage = Coverage("incomplete", gap, "earlier_check")
         marker_coordinator = None

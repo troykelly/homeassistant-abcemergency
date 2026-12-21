@@ -335,14 +335,21 @@ async def test_cancelled_refresh_reports_by_its_own_basis(
 
     data = await _served(hass, hass_client, entry)
 
-    # Newer Core marks a cancelled refresh as failed; Core 2024.12 leaves the published
-    # snapshot as the latest check. Each report must match its own basis.
-    if data["coverage_status"] == "failed":
-        assert data["counts_basis"] == "earlier_check"
-        assert data["source_freshness"] is None
+    # Core 2024.12 preserves success, but the cancelled check cannot certify
+    # the old snapshot. Withhold its freshness until a real poll recovers.
+    if data["last_refresh_succeeded"]:
+        assert data["coverage_status"] == "incomplete"
+        assert data["coverage_reason"] == "publication_cancelled"
     else:
-        assert data["counts_basis"] == "latest_check"
-        assert data["source_freshness"] == {"current": 1}
+        assert data["coverage_status"] == "failed"
+    assert data["counts_basis"] == "earlier_check"
+    assert data["source_freshness"] is None
+
+    fetch.side_effect = None
+    await hass.data[DOMAIN][entry.entry_id].async_refresh()
+    recovered = await _served(hass, hass_client, entry)
+    assert recovered["counts_basis"] == "latest_check"
+    assert recovered["source_freshness"] == {"current": 1}
 
 
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)])

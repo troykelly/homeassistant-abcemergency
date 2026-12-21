@@ -510,6 +510,72 @@ async def test_clean_empty_check_reports_no_absence(hass: HomeAssistant, fetch: 
     assert [report[key] for key in GAP_COUNT_KEYS] == [None] * len(GAP_COUNT_KEYS)
 
 
+async def test_person_reminder_failure_retires_the_reused_shape(
+    hass: HomeAssistant, fetch: AsyncMock
+) -> None:
+    """A partial poll can also discover a broken object after primary containment."""
+    entry = _person_entry()
+    _place_person(hass, LATITUDE, LONGITUDE)
+    card = _emergency()
+    card["geometry"] = {
+        "type": "Polygon",
+        "coordinates": [[[150, -33], [156, -33], [156, -35], [150, -35], [150, -33]]],
+    }
+    fetch.return_value = _response(card)
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    (incident,) = coordinator.data.containing_incidents
+    (shape,) = incident._prepared_polygons
+    fetch.return_value = _response(card, MALFORMED)
+    with patch.object(shape, "contains", side_effect=[True, RuntimeError(RAW_ERROR)]) as check:
+        await _refresh(hass, entry)
+        assert check.call_count == 2
+        assert _coverage(await _report(hass, entry))[1] == "polygon_rejected"
+        assert coordinator.data.inside_polygon
+        check.side_effect = RuntimeError(RAW_ERROR)
+        fetch.return_value = _response(card)
+        await _refresh(hass, entry)
+        assert coordinator.data.inside_polygon and not coordinator.data.feed_incomplete
+        assert check.call_count == 2
+
+
+@pytest.mark.parametrize("failure", [0, 1, 2])
+async def test_retained_boundary_failure_is_reported_for_this_check_only(
+    hass: HomeAssistant, fetch: AsyncMock, failure: int
+) -> None:
+    """A partial Person poll checks the retained polygon for conditions and reminders."""
+    from pytest_homeassistant_custom_component.common import async_capture_events
+
+    entry = _person_entry()
+    _place_person(hass, LATITUDE, LONGITUDE)
+    card = _emergency()
+    card["geometry"] = {
+        "type": "Polygon",
+        "coordinates": [[[150, -33], [156, -33], [156, -35], [150, -35], [150, -33]]],
+    }
+    fetch.return_value = _response(card)
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    (incident,) = coordinator.data.containing_incidents
+    (shape,) = incident._prepared_polygons
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    reminders = async_capture_events(hass, "abc_emergency_inside_polygon")
+    fetch.return_value = _response(MALFORMED)
+    results = [RuntimeError(RAW_ERROR) if failure == n else True for n in (1, 2)]
+    with patch.object(shape, "contains", side_effect=results) as check:
+        await _refresh(hass, entry)
+    assert check.call_count == 2
+    report = await _report(hass, entry)
+    assert RAW_ERROR not in str(report)
+    assert coordinator.data.inside_polygon and not exits
+    assert len(reminders) == int(failure != 2)
+    reason = "polygon_rejected" if failure else "data_incomplete"
+    assert _coverage(report) == ("incomplete", reason, True, "unconfirmed")
+    await _refresh(hass, entry)
+    assert _coverage(await _report(hass, entry))[1] == "data_incomplete"
+    assert coordinator.data.inside_polygon and not exits
+
+
 @pytest.mark.parametrize("person", [False, True])
 @pytest.mark.parametrize("prior", [False, True])
 async def test_failed_polygon_predicate_is_not_an_exit(

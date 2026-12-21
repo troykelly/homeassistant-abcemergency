@@ -16,6 +16,7 @@ import asyncio
 import logging
 import re
 import threading
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -109,7 +110,7 @@ from .helpers import (
     sanitize_plain_text,
     sanitize_web_url,
 )
-from .helpers_geo import check_incident_containment, point_in_incident, prepare_incident_geometry
+from .helpers_geo import check_incident_containment, prepare_incident_geometry
 from .models import Coordinate, CoordinatorData, EmergencyIncident
 from .notification import AnnouncedWarnings, select_notification_incident
 from .warning_levels import (
@@ -1451,7 +1452,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 if data.location_available
                 else self.data
             )
-            data = self._preserve_incomplete_snapshot(previous, data)
+            data = self._preserve_incomplete_snapshot(previous, data, self._recheck_boundary)
             data = self._preserve_previous_aggregates(previous, data)
         if data.feed_incomplete:
             self._last_feed_incomplete = True
@@ -1543,10 +1544,24 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             <= 0.1
         )
 
+    def _recheck_boundary(
+        self, latitude: float, longitude: float, incident: EmergencyIncident
+    ) -> tuple[bool, bool]:
+        """Retire a failed prepared set without evicting newer geometry for this ID."""
+        matches, failed = check_incident_containment(latitude, longitude, incident)
+        if failed:
+            cached = self._prepared_geometry_by_id.get(incident.id)
+            if cached is not None and cached[1] is incident._prepared_polygons:
+                del self._prepared_geometry_by_id[incident.id]
+        return matches, failed
+
     @staticmethod
     def _preserve_incomplete_snapshot(
         previous: CoordinatorData,
         current: CoordinatorData,
+        recheck: Callable[
+            [float, float, EmergencyIncident], tuple[bool, bool]
+        ] = check_incident_containment,
     ) -> CoordinatorData:
         """Retain prior alerts and containment when coverage is incomplete."""
         observed_nearby_by_id = {incident.id: incident for incident in current.incidents}
@@ -1628,12 +1643,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # higher tier in place of a new covering report with the same ID.
         hazards = {report.event_type for report in current.containing_incidents}
         hazards.update(current._polled_covering_hazards or ())
+        rejected = current.polygon_rejected
         if current.instance_type == INSTANCE_TYPE_PERSON and current.location_available:
             # A retained polygon must independently cover this fix.
             lat, lon = current.current_latitude, current.current_longitude
             if lat is not None and lon is not None:
                 for report in containing:
-                    if report.event_type not in hazards and point_in_incident(lat, lon, report):
+                    if report.event_type in hazards:
+                        continue
+                    matches, failed = recheck(lat, lon, report)
+                    rejected |= failed
+                    if matches:
                         hazards.add(report.event_type)
         elif current.instance_type == INSTANCE_TYPE_ZONE:
             # The fixed location also keeps its retained matches.
@@ -1641,6 +1661,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         return replace(
             current,
             _polled_covering_hazards=frozenset(hazards),
+            polygon_rejected=rejected,
             incidents=incidents,
             total_count=max(current.total_count, previous.total_count),
             containing_incidents=containing,
@@ -3157,16 +3178,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             # A partial snapshot can carry a warning across many small GPS
             # moves. Keep that warning, but do not repeat an inside claim
             # beyond its own polygon. A missed reminder is not an exit.
-            if (
-                self._instance_type == INSTANCE_TYPE_PERSON
-                and data.feed_incomplete
-                and (
-                    monitored_lat is None
-                    or monitored_lon is None
-                    or not point_in_incident(monitored_lat, monitored_lon, incident)
-                )
-            ):
-                continue
+            if self._instance_type == INSTANCE_TYPE_PERSON and data.feed_incomplete:
+                if monitored_lat is None or monitored_lon is None:
+                    continue
+                matches, failed = self._recheck_boundary(monitored_lat, monitored_lon, incident)
+                data.polygon_rejected |= failed
+                if not matches:
+                    continue
             self._fire_inside_polygon_event(incident, data, monitored_lat, monitored_lon)
             check_dispatch()
 

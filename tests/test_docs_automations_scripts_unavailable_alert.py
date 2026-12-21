@@ -56,7 +56,8 @@ def _yaml_blocks(name: str) -> list[object]:
 
 def _script(name: str, key: str) -> dict[str, object]:
     """Keep #190 coverage for both withdrawn scripts."""
-    for block in _yaml_blocks(key):
+    source = key if key in {"emergency_briefing", "emergency_summary"} else "scripts.md"
+    for block in _yaml_blocks(source):
         if isinstance(block, dict) and "script" in block:
             scripts = block["script"]
             if isinstance(scripts, dict) and key in scripts:

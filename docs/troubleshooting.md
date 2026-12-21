@@ -102,6 +102,16 @@ If **Settings → Marketplace** is missing, check that you are an administrator 
 
 ## Entity Issues
 
+### Warning age unknown after a clock correction
+
+Check the host clock and time synchronisation. If the clock moves behind a
+previous age check, `warning_freshness` can be `unknown` even with an `updated`
+timestamp. Newly processed reports and State diagnostics resume age estimates
+when the clock catches up. If the clock was a day ahead, this can take a day.
+The last check time is held in memory per entry and resets on reload or restart.
+Reports retained during incomplete checks can still show their earlier age and
+label. Neither an unknown age nor a retained label confirms safety. Check official warnings.
+
 ### Entities Show "Unknown" or "Unavailable"
 
 **Symptom:** Sensors show `unknown` or `unavailable` instead of values.

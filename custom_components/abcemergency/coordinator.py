@@ -775,8 +775,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """Withhold age estimates during an observed UTC rollback (#434).
 
         Keep one high-water mark per loaded coordinator, not per incident or
-        location. Sample under the lock: parsing can run in an executor while
-        State diagnostics calculate source ages on the event loop.
+        location. Keep sampling, comparison and update together for both
+        incident parsing and State diagnostics.
         """
         with self._source_clock_lock:
             now = datetime.now(UTC)

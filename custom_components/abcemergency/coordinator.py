@@ -1577,18 +1577,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 # Preserve the entire older observation. Do not copy its
                 # tier onto the new geometry or promote the old marker.
                 current_by_id[prior.id] = prior
+        replacements: dict[str, EmergencyIncident] = {}
         for previous_incident in previous.containing_incidents:
             # Only an observation that covers the location can change the
             # retained containment tier. A nearby report is independent evidence.
             current_incident = observed_containing_by_id.get(previous_incident.id)
             if current_incident is None:
                 continue
-            if not _retain_prior_alert(previous_incident, current_incident):
-                continue
-            containing = [
-                previous_incident if incident.id == previous_incident.id else incident
-                for incident in containing
-            ]
+            if _retain_prior_alert(previous_incident, current_incident):
+                replacements[previous_incident.id] = previous_incident
+        if replacements:
+            # Keep display order and whole observations without rescanning
+            # every polygon for each downgrade on the event loop.
+            containing = [replacements.get(incident.id, incident) for incident in containing]
         incidents = list(current_by_id.values())
         retained_containing_levels = [incident.alert_level for incident in containing]
         if current.feed_incomplete:

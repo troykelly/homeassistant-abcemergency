@@ -299,6 +299,8 @@ async def test_zone_waiting_for_history_is_not_latest(
         ("replacement-same-revision", True),
         ("tracker-same-revision", True),
         ("gps-aba", True),
+        ("gps-aba-same-revision", True),
+        ("removed-same-revision", True),
         ("identical", True),
     ],
 )
@@ -369,6 +371,21 @@ async def test_http_diagnostics_after_live_person_change_without_poll(
         assert changed.attributes != original.attributes
         assert changed.last_updated == original.last_updated
         assert changed.context.id == original.context.id
+    elif change in {"gps-aba-same-revision", "removed-same-revision"}:
+        original = hass.states.get(PERSON)
+        assert original is not None
+        if change == "removed-same-revision":
+            hass.states.async_remove(PERSON)
+        else:
+            hass.states.async_set(PERSON, "unavailable", timestamp=timestamp)
+        hass.states.async_set(
+            PERSON, "not_home", attributes, timestamp=timestamp, context=original.context
+        )
+        restored = hass.states.get(PERSON)
+        assert restored is not None and restored is not original
+        assert restored.attributes == original.attributes
+        assert restored.last_updated == original.last_updated
+        assert restored.context.id == original.context.id
     elif change == "gps-aba":
         hass.states.async_set(
             PERSON, "not_home", {**attributes, "latitude": 51.5}, timestamp=timestamp

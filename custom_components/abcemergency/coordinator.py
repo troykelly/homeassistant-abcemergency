@@ -1333,12 +1333,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if fix is None or state is None:
             return False, False
         data = self.data
+        revision = self._person_diagnostics_revision
         return True, bool(
             entity_id == self._person_entity_id
             and data is not None
             and data.location_available
             and (fix.latitude, fix.longitude) == (data.current_latitude, data.current_longitude)
-            and self._person_diagnostics_revision == (fix, state.last_updated, state.context.id)
+            and revision is not None
+            and revision[0] == fix
+            # A return after GPS loss can reuse both the context and the
+            # timestamp value. Core keeps this datetime object on identical
+            # writes but replaces it on changes. Avoid retaining a whole State.
+            and revision[1] is state.last_updated
+            and revision[2] == state.context.id
         )
 
     def _remember_seen_warnings(self) -> None:

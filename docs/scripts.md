@@ -29,80 +29,17 @@ script to test it.
 
 ## Evacuation Checklist Trigger
 
-Activate a checklist and notification sequence when evacuation might be needed.
+**Do not use Evacuation Checklist or copies.** Check official warnings and
+follow your local emergency services’ instructions. You can be inside an
+Emergency Warning polygon while the script says the emergency is hundreds
+of kilometres away. Nearest Incident measures distance to an incident centre,
+not the warning boundary. It may even refer to a different incident.
 
-```yaml
-script:
-  evacuation_checklist:
-    alias: "Evacuation Checklist"
-    description: "Trigger evacuation preparation checklist"
-    sequence:
-      # Turn on bright lights throughout the house
-      - service: light.turn_on
-        target:
-          entity_id:
-            - light.living_room
-            - light.bedroom
-            - light.hallway
-            - light.garage
-        data:
-          brightness: 255
-          color_temp_kelvin: 6500
-
-      # Announce the checklist
-      - service: tts.google_translate_say
-        target:
-          entity_id: media_player.living_room_speaker
-        data:
-          message: >
-            Attention. Evacuation may be required.
-            Emergency is {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres away.
-            Beginning evacuation checklist.
-
-      - delay: "00:00:05"
-
-      # Send detailed checklist to phones
-      - service: notify.family_group
-        data:
-          title: "EVACUATION CHECKLIST"
-          message: |
-            Emergency is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away.
-
-            Immediate actions:
-            [ ] Close all windows and doors
-            [ ] Move cars to driveway, facing out
-            [ ] Fill bathtubs and sinks with water
-            [ ] Locate important documents
-
-            Grab:
-            [ ] Medications
-            [ ] Phone chargers
-            [ ] Cash/cards
-            [ ] Pet supplies
-            [ ] Emergency kit
-
-            Before leaving:
-            [ ] Turn off gas
-            [ ] Unlock gates
-            [ ] Inform neighbors
-          data:
-            priority: high
-
-      - delay: "00:00:02"
-
-      # Announce key items
-      - service: tts.google_translate_say
-        target:
-          entity_id: media_player.living_room_speaker
-        data:
-          message: >
-            Step 1. Close all windows and doors.
-            Step 2. Move cars to driveway, facing out for quick exit.
-            Step 3. Fill bathtubs with water.
-            Step 4. Gather medications, documents, and emergency kit.
-            Step 5. Put pets in carriers.
-            Monitor ABC Emergency for updates.
-```
+Disable the automation that calls `script.evacuation_checklist`. Check for
+renamed copies, voice routines and the **Evacuate** button. The script gives
+the same checklist regardless of the authority’s instructions. Do not run it
+to test it. Keep other warning channels active. Updating the integration does
+not change your copies.
 
 ---
 
@@ -432,19 +369,10 @@ script:
 
 ## Using Scripts in Automations
 
-Trigger scripts from automations:
-
-```yaml
-automation:
-  - id: abc_emergency_trigger_evacuation
-    alias: "Trigger Evacuation Checklist on Emergency"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        to: "on"
-    action:
-      - service: script.evacuation_checklist
-```
+**Disable Trigger Evacuation Checklist on Emergency**
+(`abc_emergency_trigger_evacuation`). It calls the withdrawn
+[Evacuation Checklist](#evacuation-checklist-trigger) when Emergency Warning
+turns on. Check for renamed automations that call the script.
 
 ---
 
@@ -470,39 +398,10 @@ Check for the `EmergencyBriefing` intent and any aliases.
 **Do not use Emergency Briefing.** It can give a false all-clear.
 Remove the Briefing button from existing cards. [Read the warning](#emergency-briefing-script).
 
-```yaml
-type: vertical-stack
-cards:
-  - type: markdown
-    content: |
-      ## Emergency Scripts
-      Tap to activate emergency procedures
-  - type: horizontal-stack
-    cards:
-      - type: button
-        entity: script.evacuation_checklist
-        name: Evacuate
-        icon: mdi:exit-run
-        tap_action:
-          action: call-service
-          service: script.evacuation_checklist
-  - type: horizontal-stack
-    cards:
-      - type: button
-        entity: script.emergency_mode_on
-        name: Emergency On
-        icon: mdi:alert
-        tap_action:
-          action: call-service
-          service: script.emergency_mode_on
-      - type: button
-        entity: script.emergency_mode_off
-        name: All Clear
-        icon: mdi:check-circle
-        tap_action:
-          action: call-service
-          service: script.emergency_mode_off
-```
+Remove the **Evacuate** button that runs the withdrawn
+[Evacuation Checklist](#evacuation-checklist-trigger). The old **All Clear**
+button only runs `script.emergency_mode_off`. It does not check whether a
+warning has ended. Remove that button and check official warnings.
 
 ---
 

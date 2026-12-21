@@ -177,6 +177,28 @@ def test_info_summary_off_active_alert_still_says_no_active_alerts() -> None:
     assert "No active alerts near home" in rendered
 
 
+def test_evacuation_checklist_and_callers_are_withdrawn() -> None:
+    """Do not describe the distance to a covering warning with Nearest Incident (#278)."""
+    guide = (DOCS / "scripts.md").read_text(encoding="utf-8")
+    assert "  evacuation_checklist:" not in guide
+    assert "service: script.evacuation_checklist" not in guide
+    assert "- id: abc_emergency_trigger_evacuation" not in guide
+    for title in (
+        "Evacuation Checklist Trigger",
+        "Using Scripts in Automations",
+        "Script Dashboard Card",
+    ):
+        section = guide.split(f"## {title}", 1)[1].split("---", 1)[0]
+        assert "```" not in section
+        assert "Evacuation Checklist" in section
+    warning = guide.split("## Evacuation Checklist Trigger", 1)[1].split("---", 1)[0]
+    assert "inside" in warning and "polygon" in warning and "Nearest Incident" in warning
+    assert "official warnings" in warning
+    assert "abc_emergency_trigger_evacuation" in guide
+    advisory = (DOCS.parent / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "Disable copies of Evacuation Checklist" in advisory
+
+
 def test_multi_zone_summary_is_withdrawn() -> None:
     """Nearby counts alone omit polygons covering the monitored location (#278)."""
     guide = (DOCS / "automations.md").read_text(encoding="utf-8")

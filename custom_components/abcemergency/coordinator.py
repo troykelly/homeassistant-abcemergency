@@ -1562,21 +1562,23 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             key=lambda tier: {"Advice": 1, "Watch and Act": 2, "Emergency Warning": 3}.get(tier, 0),
             default="",
         )
-        polled_hazards = None
+        # Preserve fresh hazard matches even when the display retains a
+        # higher tier in place of a new covering report with the same ID.
+        hazards = {report.event_type for report in current.containing_incidents}
+        hazards.update(current._polled_covering_hazards or ())
         if current.instance_type == INSTANCE_TYPE_PERSON and current.location_available:
-            # The display can retain a higher tier in place of a new covering
-            # report. Keep the latter's hazard for this poll only. A retained
-            # polygon must independently cover this fix to satisfy #154.
-            hazards = {report.event_type for report in current.containing_incidents}
+            # A retained polygon must independently cover this fix.
             lat, lon = current.current_latitude, current.current_longitude
             if lat is not None and lon is not None:
                 for report in containing:
                     if report.event_type not in hazards and point_in_incident(lat, lon, report):
                         hazards.add(report.event_type)
-            polled_hazards = frozenset(hazards)
+        elif current.instance_type == INSTANCE_TYPE_ZONE:
+            # The fixed location also keeps its retained matches.
+            hazards.update(report.event_type for report in containing)
         return replace(
             current,
-            _polled_covering_hazards=polled_hazards,
+            _polled_covering_hazards=frozenset(hazards),
             incidents=incidents,
             total_count=max(current.total_count, previous.total_count),
             containing_incidents=containing,
@@ -2307,7 +2309,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 object.__setattr__(incident, "contains_point", False)
 
         # Calculate containment summary fields
-        containing_incidents = _project_incidents(containing_incidents)
+        # A single displayed winner per ID cannot answer every hazard filter.
+        # Capture only actual polygon matches, without linking IDs or tiers.
+        covering = containing_incidents
+        containing_incidents = _project_incidents(covering)
+        polled_hazards = (
+            frozenset(report.event_type for report in covering)
+            if len(covering) != len(containing_incidents)
+            else None
+        )
         containment_data = self._calculate_containment_summary(containing_incidents)
 
         # Sort by distance (nearest first)
@@ -2382,6 +2392,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 for incident in [*nearby_incidents, *containment_data["containing_incidents"]]
             ),
             containing_incidents=containment_data["containing_incidents"],
+            _polled_covering_hazards=polled_hazards,
             unmatched_containment_marker_ids=_nonmatching_containment(
                 nearby_incidents, containing_incidents
             ),

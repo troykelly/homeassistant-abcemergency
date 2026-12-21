@@ -630,6 +630,72 @@ async def test_person_partial_condition_checks_the_polled_fix(
     assert ran == ["negated"]
 
 
+@pytest.mark.parametrize("person", [False, True])
+@pytest.mark.parametrize("cold", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_conflicting_id_does_not_hide_covering_hazard(
+    hass: HomeAssistant, feed: Feed, person: bool, cold: bool, reverse: bool
+) -> None:
+    """Match the polygon, without associating its hazard with the winning tier."""
+    fire = {
+        **_warning(BORDER),
+        "alertLevelInfoPrepared": {"level": "extreme", "text": "Emergency", "style": "extreme"},
+    }
+    flood = _warning(BORDER, "Flood")
+    pair = [flood, fire] if reverse else [fire, flood]
+    feed.warnings = pair if cold else []
+    entry = await _add_person(hass) if person else await _add_zone(hass, BORDER)
+    if not cold:
+        feed.warnings = pair
+        await _poll(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    data = coordinator.data
+    assert data.feed_incomplete and data.conflicting_source_ids == {"one"}
+    (winner,) = data.containing_incidents
+    assert winner.event_type == "Bushfire" and winner.official_warning_tier == "Emergency Warning"
+    ran = await _listen(hass, {"trigger": "event", "event_type": RUN}, "Flood")
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ["covered"]
+
+    # A same-ID flood with a nearby centre but no containment does not
+    # inherit the bushfire polygon or the prior poll's positive match.
+    ran.clear()
+    feed.warnings = [fire, _warning((BORDER[0] + 0.08, BORDER[1]), "Flood")]
+    await _poll(hass, entry)
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert not ran
+    feed.warnings = [fire]
+    await _poll(hass, entry)
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ["negated"]
+
+
+@pytest.mark.parametrize("hazard", ["Bushfire", "Flood"])
+@pytest.mark.parametrize("duplicate", [False, True])
+async def test_partial_zone_keeps_current_and_retained_hazards(
+    hass: HomeAssistant, feed: Feed, hazard: str, duplicate: bool
+) -> None:
+    """A higher retained tier must neither mask a new match nor be forgotten."""
+    feed.warnings = [
+        {
+            **_warning(BORDER),
+            "alertLevelInfoPrepared": {"level": "extreme", "text": "Emergency", "style": "extreme"},
+        }
+    ]
+    entry = await _add_zone(hass, BORDER)
+    feed.failed = {"vic"}
+    feed.warnings = [_warning(BORDER, "Flood")]
+    if duplicate:
+        feed.warnings.append(_warning(BORDER, "Storm"))
+    await _poll(hass, entry)
+    (winner,) = hass.data[DOMAIN][entry.entry_id].data.containing_incidents
+    assert winner.event_type == "Bushfire"
+    assert await _passes(hass, hazard) == (True, False)
+
+
 async def test_person_negative_recovers_only_after_poll(hass: HomeAssistant, feed: Feed) -> None:
     entry = await _add_person(hass)
     ran = await _listen(hass, {"trigger": "event", "event_type": RUN})

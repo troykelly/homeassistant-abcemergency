@@ -52,30 +52,12 @@ template:
 
 ### Nearest Incident Summary Sensor
 
-A single sensor with formatted summary:
-
-```yaml
-template:
-  - sensor:
-      - name: "Emergency Summary"
-        unique_id: emergency_summary
-        state: >
-          {% if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') %}
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-            {{ states('sensor.abc_emergency_home_nearest_incident') }}km
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
-          {% elif is_state('binary_sensor.abc_emergency_home_active_alert', 'off') %}
-            No active alerts
-          {% else %}
-            Unknown: the alert sensor is unavailable (issue #178)
-          {% endif %}
-        attributes:
-          headline: >
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-          alert_level: >
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'alert_level') }}
-          url: "https://www.abc.net.au/emergency"
-```
+**Do not use the Emergency Summary template sensor** (`emergency_summary`).
+Check official warnings. With a Person entry it can say “No active alerts”
+inside a warning polygon if the incident centre is outside the radius.
+Even with a Zone entry, the nearest incident can be unrelated to the warning
+that covers the location. Updates do not change copies. Check dashboards and
+automations that depend on the sensor before removing it.
 
 ### Family Safety Status Sensor
 
@@ -98,39 +80,11 @@ as proof of safety. Check current warnings from your emergency authority.
 
 ### Emergency Status Card
 
-```yaml
-type: vertical-stack
-cards:
-  - type: markdown
-    content: |
-      # Emergency Status
-      **Highest Alert:** {{ states('sensor.abc_emergency_home_highest_alert_level') }}
-
-      {% if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') %}
-      ## ⚠️ Active Alert
-
-      **{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}**
-
-      | | |
-      |---|---|
-      | Type | {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }} |
-      | Distance | {{ states('sensor.abc_emergency_home_nearest_incident') }} km |
-      | Direction | {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }} |
-      | Level | {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'alert_level') }} |
-      {% elif is_state('binary_sensor.abc_emergency_home_active_alert', 'off') %}
-      ✅ No active emergencies near your location.
-      {% else %}
-      ❔ Unknown: the alert sensor is unavailable (issue #178).
-      {% endif %}
-
-  - type: entities
-    entities:
-      - entity: sensor.abc_emergency_home_incidents_total
-      - entity: sensor.abc_emergency_home_nearby_incidents
-      - entity: sensor.abc_emergency_home_bushfires
-      - entity: sensor.abc_emergency_home_floods
-      - entity: sensor.abc_emergency_home_storms
-```
+**Do not use the Emergency Status card.** Check official warnings. When
+adapted to a Person entry, this card can say “No active emergencies” even
+when an Emergency Warning polygon covers the person. For both Zone and
+Person entries it can show details of an unrelated, nearer incident.
+Remove copies from your dashboards. Integration updates do not change them.
 
 ### Conditional Alert Banner
 

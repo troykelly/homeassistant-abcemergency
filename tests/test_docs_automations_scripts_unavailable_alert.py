@@ -16,6 +16,7 @@ import yaml
 from jinja2 import Environment
 
 from .withdrawn_briefing import historical_briefing
+from .withdrawn_summaries import historical_summaries
 
 DOCS = Path(__file__).parents[1] / "docs"
 
@@ -40,7 +41,12 @@ class _Now:
 
 def _yaml_blocks(name: str) -> list[object]:
     """Return every parsed ```yaml block of a docs page."""
-    text = historical_briefing() if name == "withdrawn" else (DOCS / name).read_text()
+    if name == "emergency_briefing":
+        text = historical_briefing()
+    elif name == "emergency_summary":
+        text = historical_summaries()
+    else:
+        text = (DOCS / name).read_text()
     blocks: list[object] = []
     for chunk in text.split("```yaml")[1:]:
         body = chunk.split("```", 1)[0]
@@ -49,8 +55,9 @@ def _yaml_blocks(name: str) -> list[object]:
 
 
 def _script(name: str, key: str) -> dict[str, object]:
-    """Use the historical fixture only for the withdrawn briefing."""
-    for block in _yaml_blocks("withdrawn" if key == "emergency_briefing" else "scripts.md"):
+    """Keep #190 coverage for both withdrawn scripts."""
+    source = key if key in {"emergency_briefing", "emergency_summary"} else "scripts.md"
+    for block in _yaml_blocks(source):
         if isinstance(block, dict) and "script" in block:
             scripts = block["script"]
             if isinstance(scripts, dict) and key in scripts:

@@ -251,6 +251,51 @@ async def test_restart_with_a_failed_first_check_reports_nothing(
     assert data["source_freshness_population"] is None
 
 
+@pytest.mark.parametrize("mode", ["state", "zone", "person"])
+@pytest.mark.parametrize("partial", [False, True])
+async def test_repeated_source_after_clock_rollback(
+    hass: HomeAssistant, fetch: AsyncMock, freezer: FrozenDateTimeFactory, mode: str, partial: bool
+) -> None:
+    """A clock correction alone cannot make an old warning fresh (#434)."""
+    start = datetime.now(UTC)
+    freezer.move_to(start)
+    record = _dated("A", _at(-timedelta(seconds=10801)))
+    fetch.return_value = _response(record)
+    if mode == "person":
+        _place_person(hass, -33.8688, 151.2093)
+    entry = {"zone": _zone_entry, "state": _state_entry, "person": _person_entry}[mode]()
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    original = coordinator.data.incidents[0]
+    assert original.warning_freshness == "stale"
+    freezer.move_to(start - timedelta(minutes=10))
+    if mode == "state":
+        report = await async_get_config_entry_diagnostics(hass, entry)
+        assert report["source_freshness"] == {"unknown": 1}
+    fetch.return_value = _response(record, MALFORMED) if partial else _response(record)
+    await _refresh(hass, entry)
+    repeated = coordinator.data.incidents[0]
+    assert repeated.updated == original.updated
+    assert repeated.official_warning_tier == original.official_warning_tier
+    assert repeated.warning_freshness == "unknown"
+    assert repeated.warning_age_seconds is None
+    freezer.move_to(start - timedelta(minutes=5))
+    await _refresh(hass, entry)
+    assert coordinator.data.incidents[0].warning_freshness == "unknown"
+    if mode != "state":
+        fetch.return_value = _response(MALFORMED, _dated("other", None))
+        await _refresh(hass, entry)
+        retained = next(i for i in coordinator.data.incidents if i.id == original.id)
+        assert retained.warning_freshness == "unknown"
+    freezer.move_to(start + timedelta(seconds=1))
+    fetch.return_value = _response(record)
+    await _refresh(hass, entry)
+    assert coordinator.data.incidents[0].warning_freshness == "stale"
+    fetch.return_value = _response(_dated("A", _at(-timedelta(seconds=30))))
+    await _refresh(hass, entry)
+    assert coordinator.data.incidents[0].warning_freshness == "current"
+
+
 async def test_clock_rollback_is_unknown(
     hass: HomeAssistant,
     fetch: AsyncMock,

@@ -17,7 +17,7 @@ Import these ready-to-use blueprints with one click:
 
 ### Proximity Blueprints
 
-> **Before importing Tiered Notifications:** It can stay silent when a different warning at the same tier is selected or a warning starts covering your monitored location. Do not rely on it as your only alert. See the [Tiered Notifications limits](#tiered-notifications-by-warning-level).
+> **Before importing Tiered Notifications:** It can stay silent when a different warning at the same tier is selected or a warning starts covering your monitored location. Partial reports can also cause misleading changes in tier or repeated alerts. Do not rely on it as your only alert. See the [Tiered Notifications limits](#tiered-notifications-by-warning-level).
 
 | Blueprint | Description | Import |
 |-----------|-------------|--------|
@@ -65,6 +65,8 @@ copied YAML, not the similarly named blueprint.
 Send different notification priorities based on the warning level.
 
 > **Tier changes are not per-warning alerts.** The shipped Tiered Notifications blueprint watches the tier, not `notice_id`. It can stay silent when another warning at the same tier replaces the selected warning or when a warning starts covering the monitored location without a tier change. After a total outage, it can notify again for the same warning without a new `notice_id`. The YAML example below also uses tier state changes, not per-warning changes.
+
+**A lower notification is not confirmation that danger has eased.** If one state feed fails, the blueprint can send Watch and Act for the same incident after an Emergency Warning, then repeat the Emergency Warning when the feed recovers. It can also repeat a warning that disappeared from a partial report. Check the issuing authority’s current instructions before changing your response.
 
 Already imported it? In Home Assistant, open **Settings → Automations & scenes → Blueprints** and look for **ABC Emergency - Tiered Notifications**. An automation made from it may have a different name; in its YAML, look for a `use_blueprint.path` ending in `abc_emergency_tiered_notifications.yaml`.
 

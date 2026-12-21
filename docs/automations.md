@@ -295,7 +295,18 @@ that announce Nearest Incident details. Updates do not change copies.
 
 ## Smart Light Alerts
 
-Use your lights to indicate emergency status.
+**Do not use the Light Alert blueprint or older Warning Level Light Color
+copies to track a Person.** They can switch off after the person enters a
+warning polygon or loses GPS. Re-importing the blueprint does not fix this.
+Check official warnings.
+
+For the **Warning Level Light Color YAML below**, replace `REPLACE_LOCATION_SOURCE`
+with the exact `person.*` entity ID tracked by the entry, or `fixed_zone`
+only for a fixed Zone. The placeholder blocks switch-off. A wrong choice can
+allow a false clear. The example skips switch-off if the person is unavailable,
+has no coordinates or has updated since the level changed, even for unrelated
+updates. It cannot detect unreported or later moves. It disables stored traces
+for this automation, not old traces or Recorder history.
 
 The Light Alert blueprint and the pulsing example below alternate bright and
 dimmer red without turning the light off. If a run is interrupted after an on
@@ -364,6 +375,8 @@ automation:
   # Set light color based on warning level
   - id: abc_emergency_lights_color
     alias: "ABC Emergency - Warning Level Light Color"
+    trace:
+      stored_traces: 0
     mode: restart
     trigger:
       - platform: state
@@ -415,7 +428,13 @@ automation:
                 value_template: >-
                   {% set entry = config_entry_id(trigger.entity_id) %}
                   {% set warning = 'binary_sensor.abc_emergency_home_emergency_warning' %}
-                  {{ entry is not none and config_entry_id(warning) == entry and
+                  {% set source = 'REPLACE_LOCATION_SOURCE' %}
+                  {{ (source == 'fixed_zone' or
+                      (source.startswith('person.') and has_value(source) and
+                       state_attr(source, 'latitude') is number and
+                       state_attr(source, 'longitude') is number and
+                       states[source].last_updated < trigger.to_state.last_changed)) and
+                     entry is not none and config_entry_id(warning) == entry and
                      is_state(warning, 'off') and is_state(trigger.entity_id, 'none') and
                      states[trigger.entity_id].last_changed == trigger.to_state.last_changed }}
               - service: light.turn_off

@@ -81,6 +81,30 @@ class _Scenario:
         assert state is not None
         return state.state
 
+    async def load_level_example(self, tracked: str = _PERSON) -> None:
+        """Bind the light and the two registered sensors in the copied example."""
+        registry = er.async_get(self.hass)
+        for platform, key in (
+            ("sensor", "highest_alert_level"),
+            ("binary_sensor", "emergency_warning"),
+        ):
+            registry.async_update_entity(
+                self.entity(platform, key), new_entity_id=f"{platform}.abc_emergency_home_{key}"
+            )
+        await self.hass.async_block_till_done()
+        automation = _automation("abc_emergency_lights_color")
+        for branch in automation["action"][0]["choose"]:
+            for step in branch["sequence"]:
+                if "target" in step:
+                    assert step["target"]["entity_id"] == "light.status_lamp"
+                    step["target"]["entity_id"] = _LIGHT
+                if "value_template" in step:
+                    step["value_template"] = step["value_template"].replace(
+                        "REPLACE_LOCATION_SOURCE", tracked
+                    )
+        assert await async_setup_component(self.hass, "automation", {"automation": [automation]})
+        await self.hass.async_block_till_done()
+
     async def load_automations(
         self, *, flash: bool = False, count: int = 1, tracked: str = _PERSON
     ) -> None:
@@ -540,9 +564,17 @@ async def test_confirmed_clear_supersedes_running_pulse(scenario: _Scenario) -> 
 
 @pytest.mark.parametrize("change", ["enter", "lost", "return", "removed", "no_fix", "same"])
 @pytest.mark.parametrize("tier", ["Emergency", ""])
-async def test_person_fix_during_clear_delay(scenario: _Scenario, change: str, tier: str) -> None:
+@pytest.mark.parametrize("example", [False, True])
+async def test_person_fix_during_clear_delay(
+    scenario: _Scenario, change: str, tier: str, example: bool
+) -> None:
     """A move of 44 metres can enter a polygon without changing the person's state."""
-    await scenario.load_automations()
+    if example:
+        await scenario.load_level_example()
+        automation_id = "automation.abc_emergency_warning_level_light_color"
+    else:
+        await scenario.load_automations()
+        automation_id = "automation.abc_emergency_all_clear"
     await scenario.show_warning()
     hass = scenario.hass
     lon, lat = _FIX["longitude"], _FIX["latitude"]
@@ -570,7 +602,7 @@ async def test_person_fix_during_clear_delay(scenario: _Scenario, change: str, t
         nonlocal started
         if (
             not started
-            and event.data["entity_id"] == "automation.abc_emergency_all_clear"
+            and event.data["entity_id"] == automation_id
             and event.data["new_state"].attributes.get("current")
         ):
             started = True
@@ -580,11 +612,15 @@ async def test_person_fix_during_clear_delay(scenario: _Scenario, change: str, t
     await scenario.poll(_response(warning))
     remove()
     assert started
+    if example:
+        assert [call.service for call in scenario.light_calls] == (
+            ["turn_off"] if change == "same" else []
+        )
     if change == "enter":
         await scenario.poll(_response(warning))
         assert scenario.state("binary_sensor", "inside_polygon") == "on"
     assert [n.data["title"] for n in scenario.notices] == (
-        ["All Clear"] if change == "same" else []
+        ["All Clear"] if change == "same" and not example else []
     )
 
 
@@ -994,23 +1030,8 @@ async def test_light_does_not_clear_on_another_persons_quiet_poll(
     level = scenario.entity("sensor", "highest_alert_level")
     registry = er.async_get(hass)
     if example:
-        warning = scenario.entity("binary_sensor", "emergency_warning")
+        await scenario.load_level_example()
         level = "sensor.abc_emergency_home_highest_alert_level"
-        registry.async_update_entity(
-            scenario.entity("sensor", "highest_alert_level"), new_entity_id=level
-        )
-        registry.async_update_entity(
-            warning, new_entity_id="binary_sensor.abc_emergency_home_emergency_warning"
-        )
-        await hass.async_block_till_done()
-        automation = _automation("abc_emergency_lights_color")
-        for branch in automation["action"][0]["choose"]:
-            for step in branch["sequence"]:
-                if "target" in step:
-                    assert step["target"]["entity_id"] == "light.status_lamp"
-                    step["target"]["entity_id"] = _LIGHT
-        assert await async_setup_component(hass, "automation", {"automation": [automation]})
-        await hass.async_block_till_done()
     else:
         await scenario.load_automations()
     row = _emergency(
@@ -1046,6 +1067,12 @@ async def test_documented_level_light_rejects_unregistered_pair(hass: HomeAssist
 
     hass.services.async_register("light", "turn_off", capture)
     automation = _automation("abc_emergency_lights_color")
+    for branch in automation["action"][0]["choose"]:
+        for step in branch["sequence"]:
+            if "value_template" in step:
+                step["value_template"] = step["value_template"].replace(
+                    "REPLACE_LOCATION_SOURCE", "fixed_zone"
+                )
     assert await async_setup_component(hass, "automation", {"automation": [automation]})
     await hass.async_block_till_done()
     hass.states.async_set("binary_sensor.abc_emergency_home_emergency_warning", "off")
@@ -1054,36 +1081,35 @@ async def test_documented_level_light_rejects_unregistered_pair(hass: HomeAssist
     assert not calls
 
 
+@pytest.mark.parametrize(
+    "scenario,tracked",
+    [("person", "REPLACE_LOCATION_SOURCE"), ("person", "person.missing"), ("zone", "fixed_zone")],
+    indirect=["scenario"],
+)
+async def test_level_example_location_choice(scenario: _Scenario, tracked: str) -> None:
+    await scenario.load_level_example(tracked)
+    await scenario.show_warning()
+    await scenario.poll(_response())
+    assert [call.service for call in scenario.light_calls] == (
+        ["turn_off"] if tracked == "fixed_zone" else []
+    )
+    assert _automation("abc_emergency_lights_color")["trace"] == {"stored_traces": 0}
+
+
 @pytest.mark.parametrize("emergency", ["on", "unavailable", "off"])
 async def test_documented_level_light_requires_corroborated_clear(
     scenario: _Scenario, emergency: str
 ) -> None:
     """Exercise the copied warning-level automation, not a re-created action."""
     hass = scenario.hass
-    registry = er.async_get(hass)
-    for platform, key in (
-        ("sensor", "highest_alert_level"),
-        ("binary_sensor", "emergency_warning"),
-    ):
-        registry.async_update_entity(
-            scenario.entity(platform, key), new_entity_id=f"{platform}.abc_emergency_home_{key}"
-        )
-    await hass.async_block_till_done()
-    calls: list[ServiceCall] = []
-
-    @callback
-    def capture(call: ServiceCall) -> None:
-        calls.append(call)
-
-    hass.services.async_register("light", "turn_off", capture)
-    automation = _automation("abc_emergency_lights_color")
-    assert await async_setup_component(hass, "automation", {"automation": [automation]})
-    await hass.async_block_till_done()
+    await scenario.load_level_example()
     hass.states.async_set("binary_sensor.abc_emergency_home_emergency_warning", emergency)
     hass.states.async_set("sensor.abc_emergency_home_highest_alert_level", "unknown")
     hass.states.async_set("sensor.abc_emergency_home_highest_alert_level", "none")
     await hass.async_block_till_done()
-    assert [call.service for call in calls] == (["turn_off"] if emergency == "off" else [])
+    assert [call.service for call in scenario.light_calls] == (
+        ["turn_off"] if emergency == "off" else []
+    )
 
 
 @pytest.mark.parametrize("example", ["lights", "containment", "emergency_mode"])

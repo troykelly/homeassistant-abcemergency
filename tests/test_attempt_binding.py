@@ -88,6 +88,7 @@ async def zone(
                     "properties": {
                         "id": card["id"],
                         "state": "nsw",
+                        "systemArchivedTime": None,
                         "areaDesc": NORTH.affected_area,
                     },
                 }
@@ -335,6 +336,32 @@ async def test_private_relation_needs_matching_spatial_evidence(
         assert await journal.async_refresh()
         assert await journal.async_attempt(target, session.user.id, CHANNEL, handoff)
         assert calls == ["sent"]
+    finally:
+        await journal.async_close()
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize("marker", ["missing", "2025-01-01T00:00:00Z", "invalid", False])
+async def test_archive_change_invalidates_private_evidence(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, marker: object
+) -> None:
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    feed = coordinator._client.async_get_emergencies_by_state.return_value
+    props = feed["features"][0]["properties"]
+    current = qualified(hass, zone)
+    grant = FixedBinding.create(hass, zone, session.user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None
+    try:
+        assert await journal.async_refresh()
+        if marker == "missing":
+            del props["systemArchivedTime"]
+        else:
+            props["systemArchivedTime"] = marker
+        await coordinator.async_refresh()
+        current = qualified(hass, zone)
+        assert not await journal.async_refresh()
     finally:
         await journal.async_close()
 

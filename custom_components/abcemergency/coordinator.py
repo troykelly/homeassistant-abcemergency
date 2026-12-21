@@ -2374,6 +2374,13 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 feature_affected_abc_region=matched.affected_abc_region,
             )
             if incident is not None:
+                # Private veto only. Null is not proof of an active warning.
+                if observation.feature is not None:
+                    properties = observation.feature["properties"]
+                    incident._archive_explicitly_null = (
+                        "systemArchivedTime" in properties
+                        and properties["systemArchivedTime"] is None
+                    )
                 incidents.append(incident)
             else:
                 self._last_feed_incomplete = True

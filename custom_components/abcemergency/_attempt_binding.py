@@ -53,6 +53,7 @@ def _corroborated(data: CoordinatorData, observation: Snapshot, now: datetime) -
             or not incident.official_warning_tier
             or not incident._tier_consistent
             or not incident._geometry_corroborated
+            or not incident._archive_explicitly_null
             or incident.official_warning_tier != _TIERS.get(warning.tier)
             or incident.instructions != warning.instructions
             or not incident._area_preserved

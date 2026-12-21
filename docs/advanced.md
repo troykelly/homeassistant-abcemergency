@@ -10,45 +10,14 @@ Create custom sensors derived from ABC Emergency data.
 
 ### Bushfire Risk Level Sensor
 
-Combine multiple factors into a risk level:
+**Do not use Bushfire Risk Level or copies.** Check official warnings now.
+The withdrawn template can show **Low** with a crossed-out fire icon while a
+bushfire Emergency Warning covers the monitored location. A warning area can
+extend well beyond the incident centre, so the nearby bushfire count can be
+zero and the nearest incident can be unrelated.
 
-```yaml
-template:
-  - sensor:
-      - name: "Bushfire Risk Level"
-        unique_id: bushfire_risk_level
-        state: >
-          {% set bushfires = states('sensor.abc_emergency_home_bushfires') | int(0) %}
-          {% set nearest = states('sensor.abc_emergency_home_nearest_incident') | float(999) %}
-          {% set is_bushfire = state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') == 'Bushfire' %}
-          {% set level = states('sensor.abc_emergency_home_highest_alert_level') %}
-
-          {% if level in ['unknown', 'unavailable'] %}
-            Unknown — check official warnings
-          {% elif level == 'extreme' and is_bushfire and nearest < 20 %}
-            Extreme
-          {% elif level in ['extreme', 'severe'] and is_bushfire and nearest < 50 %}
-            Very High
-          {% elif bushfires > 0 and nearest < 75 %}
-            High
-          {% elif bushfires > 0 %}
-            Moderate
-          {% else %}
-            Low
-          {% endif %}
-        icon: >
-          {% if is_state('sensor.bushfire_risk_level', 'Unknown — check official warnings') %}
-            mdi:help-circle-outline
-          {% elif is_state('sensor.bushfire_risk_level', 'Extreme') %}
-            mdi:fire-alert
-          {% elif is_state('sensor.bushfire_risk_level', 'Very High') %}
-            mdi:fire
-          {% elif is_state('sensor.bushfire_risk_level', 'High') %}
-            mdi:fire
-          {% else %}
-            mdi:fire-off
-          {% endif %}
-```
+Disable copies and review dashboards and automations that use
+`sensor.bushfire_risk_level`. Integration updates do not change your copies.
 
 ### Nearest Incident Summary Sensor
 

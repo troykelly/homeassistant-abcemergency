@@ -466,6 +466,20 @@ async def test_source_conflict_reason_is_current_and_anonymous(
     assert _coverage(await _report(hass, entry))[1] == "completeness_unverified"
 
 
+@pytest.mark.parametrize("bad_field", [{"state": "zz"}, {"alertLevel": 5}])
+async def test_rejection_alone_is_not_a_source_conflict(
+    hass: HomeAssistant, fetch: AsyncMock, bad_field: dict[str, object]
+) -> None:
+    """A blocked ID need not have competing reports."""
+    payload = _response(_emergency())
+    payload["features"] = [{"id": "bad", "properties": {"id": "bad", **bad_field}}]
+    fetch.return_value = payload
+    entry = _zone_entry()
+    await _load(hass, entry)
+    assert hass.data[DOMAIN][entry.entry_id].data.conflicting_source_ids == {"bad"}
+    assert _coverage(await _report(hass, entry))[1] == "data_incomplete"
+
+
 async def test_partial_keeps_the_real_warning(hass: HomeAssistant, fetch: AsyncMock) -> None:
     """A seen warning stays counted, marked as not the whole picture."""
     fetch.return_value = _response(_emergency(), MALFORMED)

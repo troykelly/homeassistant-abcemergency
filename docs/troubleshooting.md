@@ -390,7 +390,7 @@ Review the printed JSON before sharing it. This is an optional local summary of 
 |---|---|---|
 | `completeness_unverified` | `completeness_unverified` | Nothing to repair. Still follow official warnings. |
 | `incomplete` | `data_incomplete` | A state request or some records could not be read. Check your local emergency service. |
-| `incomplete` | `source_conflict` | This check could not reliably match or distinguish some source records. One displayed report can hide another hazard. The records may be far away. Check official warnings for your area. A rejected boundary takes precedence over this code. Use the current offline summary script; older copies may reject this reason. |
+| `incomplete` | `source_conflict` | Multiple records shared an ID and could not be reconciled on this check. One displayed report can hide another hazard. The records may be far away. Check official warnings for your area. Other gaps can coexist; a rejected boundary takes precedence. Use the current offline summary script; older copies may reject this reason. |
 | `incomplete` | `polygon_rejected` | This Zone or Person check could not use at least one warning boundary for containment. The boundary may be far away. Other gaps can coexist. Do not assume you are outside the warning area. Check your local emergency service. |
 | `failed`, `setup_failed` | `connection_failed` | Check the internet connection of Home Assistant. Check your local emergency service until it recovers. |
 | `failed`, `setup_failed` | `api_error` | ABC Emergency returned an error. Check your local emergency service until it recovers. |

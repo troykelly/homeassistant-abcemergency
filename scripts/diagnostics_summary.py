@@ -25,7 +25,13 @@ _REASONS = {
     "location_unavailable": {"location_unavailable"},
     "location_unverified": {"location_unverified"},
     "outside_coverage": {"outside_supported_area"},
-    "incomplete": {"data_incomplete", "polygon_rejected", "source_conflict", "publication_pending"},
+    "incomplete": {
+        "data_incomplete",
+        "polygon_rejected",
+        "source_conflict",
+        "publication_pending",
+        "publication_cancelled",
+    },
     "completeness_unverified": {"completeness_unverified"},
 }
 

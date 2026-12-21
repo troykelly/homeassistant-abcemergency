@@ -154,12 +154,29 @@ def test_unknown_upstream_level_is_not_reported_as_no_alert() -> None:
     assert desc.value_fn(CoordinatorData(highest_alert_level="catastrophic")) == "unknown"
 
 
+def test_bushfire_risk_template_withdrawn() -> None:
+    """A covering bushfire can have a distant centre and a zero nearby count (#278)."""
+    root = Path(__file__).parents[1]
+    guide = (root / "docs/advanced.md").read_text(encoding="utf-8")
+    section = guide.split("### Bushfire Risk Level Sensor", 1)[1].split("\n##", 1)[0]
+    assert "```" not in section and "unique_id: bushfire_risk_level" not in guide
+    assert "Do not use" in section and "official warnings" in section
+    assert "Low" in section and "Emergency Warning" in section
+    advisory = (
+        (root / "CHANGELOG.md").read_text(encoding="utf-8").split("### Safety advisory", 1)[1]
+    )
+    assert "Bushfire Risk Level" in advisory.split("\n##", 1)[0]
+
+
 def test_documented_machine_values_match_enum_options() -> None:
     """User examples compare machine states, not translated display labels."""
     docs = Path(__file__).parents[1] / "docs"
     entities = (docs / "entities.md").read_text(encoding="utf-8")
     automations = (docs / "automations.md").read_text(encoding="utf-8")
-    advanced = (docs / "advanced.md").read_text(encoding="utf-8")
+    # Keep checking the exact historical enum and unknown-icon comparisons.
+    advanced = (Path(__file__).parent / "fixtures/withdrawn_bushfire_risk.txt").read_text(
+        encoding="utf-8"
+    )
     assert "| `extreme` | Emergency Warning |" in entities
     assert "| `unknown` | Unknown |" in entities
     assert 'state: "extreme"' in automations

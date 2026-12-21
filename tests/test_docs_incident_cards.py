@@ -135,6 +135,12 @@ def _automation_section(heading: str) -> str:
     return text.split(heading, 1)[1].split("\n## ", 1)[0]
 
 
+def _historical_untiered() -> str:
+    """Recover only the withdrawn example for its historical regression tests."""
+    path = Path(__file__).parent / "fixtures/withdrawn_untiered.txt"
+    return "\n".join(line[2:] for line in path.read_text().splitlines()[1:])
+
+
 def _yaml_blocks(section: str) -> str:
     """Return the concatenated YAML code blocks of a section (what users copy)."""
     return "\n".join(part.split("```", 1)[0] for part in section.split("```yaml")[1:])
@@ -142,7 +148,7 @@ def _yaml_blocks(section: str) -> str:
 
 def test_automations_untiered_extreme_automation_has_no_emergency_warning_wording() -> None:
     """The untiered extreme automation gives source instructions, not an official tier."""
-    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    yaml_text = _yaml_blocks(_historical_untiered())
     assert "highest_hazard_severity" in yaml_text
     assert '"extreme"' in yaml_text
     assert "priority: high" in yaml_text
@@ -289,7 +295,7 @@ def test_scripts_cite_issue_171_not_175() -> None:
 
 def test_automations_untiered_extreme_reads_hazard_sensor_with_urgent_wording() -> None:
     """The untiered automation triggers on the hazard sensor and gives source instructions."""
-    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    yaml_text = _yaml_blocks(_historical_untiered())
     automation = yaml.safe_load(yaml_text)["automation"][0]
     assert [trigger["platform"] for trigger in automation["trigger"]] == ["template"]
     assert [
@@ -337,14 +343,14 @@ def test_automations_untiered_message_reads_real_nearby_incidents_entity() -> No
     """The documented entity id must be the one HA actually creates."""
     entity_id = _nearby_incidents_entity_id()
     assert entity_id == "sensor.abc_emergency_home_nearby_incidents"
-    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    yaml_text = _yaml_blocks(_historical_untiered())
     assert f"state_attr('{entity_id}', 'incidents')" in yaml_text
     assert "_incidents_nearby'" not in yaml_text
 
 
 def _render_untiered_message(incidents: list[dict[str, object]] | None) -> str:
     """Render the untiered automation message with a stub incidents_nearby list."""
-    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    yaml_text = _yaml_blocks(_historical_untiered())
     automation = yaml.safe_load(yaml_text)["automation"][0]
     template = automation["action"][0]["data"]["message"]
     env = Environment(autoescape=False)
@@ -359,7 +365,7 @@ def _render_untiered_message(incidents: list[dict[str, object]] | None) -> str:
 
 def test_automations_untiered_message_names_the_extreme_incident() -> None:
     """The message names the incident carrying the extreme hazard, not nearest_incident."""
-    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    yaml_text = _yaml_blocks(_historical_untiered())
     assert "nearest_incident" not in yaml_text
     rendered = _render_untiered_message(
         [
@@ -441,7 +447,7 @@ def test_automations_untiered_message_skips_extreme_incident_with_official_tier(
 
 def _untiered_trigger_template() -> str:
     """Return the single template trigger of the untiered automation."""
-    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    yaml_text = _yaml_blocks(_historical_untiered())
     automation = yaml.safe_load(yaml_text)["automation"][0]
     triggers = automation["trigger"]
     assert len(triggers) == 1
@@ -526,7 +532,7 @@ def test_automations_untiered_lone_advice_extreme_does_not_fire() -> None:
     """
     quiet = {_HAZARD_SENSOR: "severe", _ACTIVE: "on", _EMERGENCY: "off", _WATCH: "off"}
     assert _trigger_rising_edges([quiet, {_HAZARD_SENSOR: "extreme"}], _ADVICE_EXTREME) == 0
-    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    yaml_text = _yaml_blocks(_historical_untiered())
     automation = yaml.safe_load(yaml_text)["automation"][0]
     templates = [
         str(condition["value_template"])
@@ -1179,6 +1185,19 @@ def test_docs_use_real_nearby_incidents_entity_name() -> None:
     assert offenders == []
 
 
+def test_no_untiered_recipe_that_can_miss_a_covering_polygon() -> None:
+    """Keep the warning where users previously copied the example (#278)."""
+    section = _automation_section("## Severe Hazard With No Official Tier")
+    assert not _yaml_blocks(section)
+    assert "abc_emergency_untiered_extreme" in section
+    for text in (section, (DOCS.parent / "CHANGELOG.md").read_text().split("### Added", 1)[0]):
+        assert "Severe Hazard, No Official Tier" in text
+        assert "Disable copies" in text
+        assert "Check official warnings" in text
+    assert "polygon" in section and "Emergency Warning" in section
+    assert "Extreme hazard nearby - check source" not in (DOCS / "automations.md").read_text()
+
+
 def test_automations_untiered_coverage_is_qualified() -> None:
     """The untiered section must not state coverage as unconditional (issue #175).
 
@@ -1186,7 +1205,7 @@ def test_automations_untiered_coverage_is_qualified() -> None:
     present does not fire it, and another incident holding Watch and Act or
     Emergency Warning delays it. The text must say so.
     """
-    section = _automation_section("## Severe Hazard With No Official Tier")
+    section = _historical_untiered()
     assert "That covers a new untiered extreme hazard" not in section
     assert "already present" in section
     assert "delayed" in section

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import pytest
+import yaml
 from homeassistant.components.light import DATA_COMPONENT, ColorMode, LightEntity
 from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import Event, callback
@@ -30,7 +31,7 @@ from custom_components.abcemergency.const import (
 )
 from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
 
-from .test_docs_automations_scripts_unavailable_alert import _automation, _script, _yaml_blocks
+from .test_docs_automations_scripts_unavailable_alert import _automation, _yaml_blocks
 from .test_history_store_real import _record_new_incidents, _stored_ids
 from .test_notification_incident import _RADII, _emergency, _response
 
@@ -1114,7 +1115,7 @@ async def test_documented_level_light_requires_corroborated_clear(
 
 @pytest.mark.parametrize("example", ["lights", "containment", "emergency_mode"])
 async def test_documented_pulse_actions_never_turn_off(hass: HomeAssistant, example: str) -> None:
-    """Run the exact documented lighting actions without the non-light services."""
+    """Run published pulses and retain #295 coverage for the withdrawn porch actions."""
     if example == "lights":
         actions = _automation("abc_emergency_lights_flash")["action"]
         count, steady, target = 5, 128, "light.living_room"
@@ -1133,9 +1134,8 @@ async def test_documented_pulse_actions_never_turn_off(hass: HomeAssistant, exam
         hass.states.async_set("binary_sensor.abc_emergency_home_inside_emergency_warning", "on")
         count, steady, target = 10, 200, "light.living_room"
     else:
-        sequence = _script("Emergency Mode On", "emergency_mode_on")["sequence"]
-        assert isinstance(sequence, list)
-        actions = sequence[1:3]  # Only the porch repeat and steady red action.
+        fixture = Path(__file__).parent / "fixtures" / "withdrawn_mode_pulse.txt"
+        actions = yaml.safe_load(fixture.read_text(encoding="utf-8"))
         count, steady, target = 3, 255, "light.front_porch"
     assert isinstance(actions, list)
     calls: list[ServiceCall] = []

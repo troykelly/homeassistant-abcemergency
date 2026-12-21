@@ -177,6 +177,21 @@ def test_info_summary_off_active_alert_still_says_no_active_alerts() -> None:
     assert "No active alerts near home" in rendered
 
 
+def test_emergency_mode_examples_are_withdrawn() -> None:
+    """Do not confuse manual house mode or centre distance with polygon safety (#278)."""
+    guide = (DOCS / "scripts.md").read_text(encoding="utf-8")
+    warning = guide.split("## Emergency Mode Activation", 1)[1].split("---", 1)[0]
+    assert "```" not in warning
+    for key in ("emergency_mode_on", "emergency_mode_off"):
+        assert f"script.{key}" in warning
+        assert f"  {key}:" not in guide
+        assert f"service: script.{key}" not in guide
+    assert "Nearest Incident" in warning and "polygon" in warning
+    assert "All Clear" in warning and "official warnings" in warning
+    advisory = (DOCS.parent / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "Disable copies of Emergency Mode On and Emergency Mode Off" in advisory
+
+
 def test_evacuation_checklist_and_callers_are_withdrawn() -> None:
     """Do not describe the distance to a covering warning with Nearest Incident (#278)."""
     guide = (DOCS / "scripts.md").read_text(encoding="utf-8")

@@ -614,37 +614,14 @@ automation:
 
 ## Multi-Zone Monitoring
 
-Monitor multiple locations and summarize.
+**Disable copies of ABC Emergency - Multi-Zone Summary**
+(`abc_emergency_multi_zone_summary`). Integration updates do not change your copy.
 
-```yaml
-automation:
-  - id: abc_emergency_multi_zone_summary
-    alias: "ABC Emergency - Multi-Zone Summary"
-    trigger:
-      - platform: time
-        at: "08:00:00"  # Daily morning summary
-    condition:
-      - condition: or
-        conditions:
-          - condition: state
-            entity_id: binary_sensor.abc_emergency_home_active_alert
-            state: "on"
-          - condition: state
-            entity_id: binary_sensor.abc_emergency_office_active_alert
-            state: "on"
-          - condition: state
-            entity_id: binary_sensor.abc_emergency_beach_house_active_alert
-            state: "on"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "Morning Emergency Summary"
-          message: >
-            Active emergencies:
-            Home: {{ states('sensor.abc_emergency_home_nearby_incidents') }} nearby
-            Office: {{ states('sensor.abc_emergency_office_nearby_incidents') }} nearby
-            Beach House: {{ states('sensor.abc_emergency_beach_house_nearby_incidents') }} nearby
-```
+The withdrawn **Morning Emergency Summary** could say `0 nearby` for a location
+inside an Emergency Warning polygon. The nearby count uses distance to the
+incident centre, not the boundary. If you used a Person entry, the summary
+could also stay silent while the person was inside the polygon. Check official warnings
+for each location. Neither zero nor silence means it is safe.
 
 ---
 

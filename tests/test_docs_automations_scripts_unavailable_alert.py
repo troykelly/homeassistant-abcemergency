@@ -177,6 +177,17 @@ def test_info_summary_off_active_alert_still_says_no_active_alerts() -> None:
     assert "No active alerts near home" in rendered
 
 
+def test_multi_zone_summary_is_withdrawn() -> None:
+    """Nearby counts alone omit polygons covering the monitored location (#278)."""
+    guide = (DOCS / "automations.md").read_text(encoding="utf-8")
+    assert "- id: abc_emergency_multi_zone_summary" not in guide
+    section = guide.split("## Multi-Zone Monitoring", 1)[1].split("---", 1)[0]
+    assert "ABC Emergency - Multi-Zone Summary" in section
+    assert "Morning Emergency Summary" in section
+    assert "Disable" in section and "0 nearby" in section and "polygon" in section
+    assert "official warnings" in section
+
+
 def test_all_clear_automation_trigger_only_fires_from_on_to_off() -> None:
     """The All Clear automation fires only on a real on -> off transition.
 

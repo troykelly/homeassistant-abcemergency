@@ -163,6 +163,47 @@ def _coverage(report: dict[str, object]) -> tuple[object, object, object, object
 
 
 @pytest.mark.parametrize("prior", [False, True])
+async def test_zone_cancelled_during_fetch_is_not_latest(
+    hass: HomeAssistant, fetch: AsyncMock, prior: bool
+) -> None:
+    """A cancelled read can leave the old snapshot and success flag intact (#253)."""
+    entry = _zone_entry()
+    if prior:
+        fetch.return_value = _response(_emergency())
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    original = coordinator.data
+    assert (await _report(hass, entry))["counts_basis"] == "latest_check"
+    started = asyncio.Event()
+
+    async def blocked(*args: object, **kwargs: object) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    fetch.side_effect = blocked
+    refresh = asyncio.create_task(coordinator.async_refresh())
+    try:
+        async with asyncio.timeout(5):
+            await started.wait()
+    finally:
+        refresh.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await refresh
+        fetch.side_effect = None
+    assert coordinator.data is original
+    if not coordinator.last_update_success:
+        assert (await _report(hass, entry))["coverage_status"] == "failed"
+        # Exercise minimum Core semantics on newer versions too.
+        coordinator.async_set_updated_data(original)
+    coordinator.async_update_listeners()
+    report = await _report(hass, entry)
+    assert _coverage(report) == ("incomplete", "publication_cancelled", True, "earlier_check")
+    assert report["nearby_count"] == (1 if prior else None)
+    await _refresh(hass, entry)
+    assert (await _report(hass, entry))["counts_basis"] == "latest_check"
+
+
+@pytest.mark.parametrize("prior", [False, True])
 @pytest.mark.parametrize("partial", [False, True])
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_zone_waiting_for_history_is_not_latest(

@@ -1435,12 +1435,16 @@ Otherwise a matching warning covering the polled position still counts, even
 if a Person tracker has since stopped reporting. That is not proof of current
 coverage.
 
-**Person automation change:** During an incomplete update, Inside can stay on
-for an earlier polygon that no longer covers the polled position. That polygon
-alone no longer passes this condition. A newly reported covering hazard can
-pass it even if Inside keeps a higher tier for the same ID. For example, a
-Flood condition can pass while Inside still lists a bushfire. Do not use that
-listing to identify the flood. Review actions that depend on this condition:
+**Zone and Person automation change:** If reports share an ID, more than one
+hazard can pass this condition even though Inside lists only one. For example,
+a Flood condition can pass while Inside lists a bushfire with a higher tier
+from this or an earlier update. The flood polygon must itself cover the
+polled position. Do not use the bushfire's tier, headline or link for the
+flood. This does not create another entry or escalation event.
+
+For a Person, Inside can stay on during an incomplete update for an earlier
+polygon that no longer covers the polled position. That polygon alone no
+longer passes this condition. Review actions that depend on this condition:
 they may start or stop running. A missing match on a partial update never
 confirms an exit.
 

@@ -593,6 +593,31 @@ async def test_old_person_miss_cannot_pass_not(
     assert await _passes(hass) == (False, False)
 
 
+async def test_restored_fix_with_same_context_cannot_confirm_absence(
+    hass: HomeAssistant, feed: Feed
+) -> None:
+    """A tracker outage and return need a new poll even within one clock tick."""
+    timestamp = 1769490000.0
+    hass.states.async_set(PERSON, "home", FIX, timestamp=timestamp)
+    entry = await _add_person(hass)
+    original = hass.states.get(PERSON)
+    assert original is not None
+    ran = await _listen(hass, {"trigger": "event", "event_type": RUN})
+    hass.states.async_set(PERSON, "unavailable", timestamp=timestamp)
+    hass.states.async_set(PERSON, "home", FIX, timestamp=timestamp, context=original.context)
+    restored = hass.states.get(PERSON)
+    assert restored is not None and restored is not original
+    assert restored.last_updated == original.last_updated
+    assert restored.context.id == original.context.id
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert not ran
+    await _poll(hass, entry)
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ["negated"]
+
+
 @pytest.mark.parametrize("hazard", [None, "Bushfire", "Flood"])
 @pytest.mark.parametrize("replacement", [None, "Bushfire", "Flood"])
 async def test_person_partial_condition_checks_the_polled_fix(

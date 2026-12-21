@@ -415,59 +415,18 @@ them. Updates do not change your scripts.
 
 ## Rate Limiting
 
-Avoid notification spam with conditions and delays.
+**Disable copies of both rate-limited examples and check official warnings.**
+Integration updates do not change your automations.
 
-```yaml
-automation:
-  - id: abc_emergency_rate_limited
-    alias: "ABC Emergency - Rate Limited Notification"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_active_alert
-        to: "on"
-    condition:
-      # Don't send if we've notified in the last 30 minutes
-      - condition: template
-        value_template: >
-          {{ (as_timestamp(now()) - as_timestamp(state_attr('automation.abc_emergency_rate_limited', 'last_triggered'))) > 1800 }}
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "Emergency Alert"
-          message: "Active emergency nearby"
-```
+- **Rate Limited Notification** (`abc_emergency_rate_limited`) can fail on the
+  first warning because the time of the last notification is missing.
+- **Rate Limited v2** (`abc_emergency_rate_limited_v2`) can fail even with a
+  saved time because only one of the two times includes a time zone.
 
-Or use an input_datetime to track:
-
-```yaml
-input_datetime:
-  last_emergency_notification:
-    name: Last Emergency Notification
-    has_date: true
-    has_time: true
-
-automation:
-  - id: abc_emergency_rate_limited_v2
-    alias: "ABC Emergency - Rate Limited v2"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_active_alert
-        to: "on"
-    condition:
-      - condition: template
-        value_template: >
-          {{ (now() - states('input_datetime.last_emergency_notification') | as_datetime).total_seconds() > 1800 }}
-    action:
-      - service: input_datetime.set_datetime
-        target:
-          entity_id: input_datetime.last_emergency_notification
-        data:
-          datetime: "{{ now().isoformat() }}"
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "Emergency Alert"
-          message: "Active emergency nearby"
-```
+Removing the 30-minute check is not enough. A replacement Emergency Warning
+can arrive while Active Alert stays on, so neither trigger fires again. For a
+Person, Active Alert can even stay off inside a warning polygon. Silence does
+not mean it is safe.
 
 ---
 

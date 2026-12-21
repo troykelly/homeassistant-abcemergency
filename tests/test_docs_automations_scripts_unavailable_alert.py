@@ -41,7 +41,9 @@ class _Now:
 
 def _yaml_blocks(name: str) -> list[object]:
     """Return every parsed ```yaml block of a docs page."""
-    if name == "emergency_briefing":
+    if name == "abc_emergency_all_clear":
+        text = (DOCS.parent / "tests/fixtures/withdrawn_all_clear.txt").read_text(encoding="utf-8")
+    elif name == "emergency_briefing":
         text = historical_briefing()
     elif name == "emergency_summary":
         text = historical_summaries()
@@ -68,9 +70,22 @@ def _script(name: str, key: str) -> dict[str, object]:
     raise AssertionError(msg)
 
 
+def test_no_all_clear_from_pending_zone_snapshot() -> None:
+    """A new covering polygon can be waiting on history while old sensors agree."""
+    guide = (DOCS / "automations.md").read_text(encoding="utf-8")
+    notice = guide.split("## All-Clear Notification", 1)[1].split("\n##", 1)[0]
+    assert "```" not in notice and "id: abc_emergency_all_clear" not in guide
+    assert "Disable all copies" in notice and "official warnings" in notice
+    assert "fixed_zone" in notice and "warning area" in notice
+    changelog = (DOCS.parent / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "Disable all copies of ABC Emergency - All Clear" in changelog
+    assert "[revised example](docs/automations.md#all-clear-notification)" not in changelog
+
+
 def _automation(alias_id: str) -> dict[str, object]:
-    """Return the automation with ``id`` from automations.md."""
-    for block in _yaml_blocks("automations.md"):
+    """Read the published automation or the last withdrawn All Clear for regression tests."""
+    source = alias_id if alias_id == "abc_emergency_all_clear" else "automations.md"
+    for block in _yaml_blocks(source):
         if isinstance(block, dict) and "automation" in block:
             for item in block["automation"]:
                 if isinstance(item, dict) and item.get("id") == alias_id:

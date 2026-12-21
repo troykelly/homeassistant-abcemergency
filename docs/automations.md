@@ -529,88 +529,16 @@ automation:
 
 ## All-Clear Notification
 
-**Disable older copies of ABC Emergency - All Clear before use.** A person
-can enter a warning polygon or lose GPS after the poll but before the message.
-An integration update does not change your copy.
+**Disable all copies of ABC Emergency - All Clear** (`abc_emergency_all_clear`),
+including the version that asks for a person ID or `fixed_zone`. Check official warnings.
+Integration updates do not change your copies.
 
-Replace `REPLACE_LOCATION_SOURCE` in the template. The example cannot send
-until you do this:
-
-- **Person:** use the exact `person.*` entity ID that the entry tracks.
-  Never use `fixed_zone` here. Check this ID again after any configuration
-  change. The template cannot verify which person the entry tracks.
-- **Zone:** use the literal `fixed_zone` for a fixed point only.
-
-For Person, the check skips the message if the person is unavailable, lacks
-coordinates or has an update at or after the alert turned off. Even an
-unrelated attribute update can suppress the message. It cannot detect a
-movement that the tracker has not reported, or a change after the check.
-The automation disables new stored traces to limit exposure of the person
-ID. You lose trace history for troubleshooting. This does not erase existing
-traces or protect the ID in your configuration or backups.
-
-Use this example only with a Zone or Person entry. Replace all four entity
-IDs with those from the **same entry**. Use **Inside Emergency Zone** for
-the last check, not **Inside Emergency Warning Zone**. An incident can cover
-the location even if its centre is outside the radius and it has no official tier.
-
-The example briefly waits and checks that the same `off` transition still
-holds, with `none` on the highest alert level and `off` on both Emergency
-Warning and Inside Emergency Zone. Inside Emergency Zone must also report
-`containing_count` as the integer `0`. This prevents a tier-specific sensor
-from standing in for the full containment check. A missing sensor or one
-registered to a different entry blocks the message. Replace the trigger ID and all three IDs
-in the template. Check them again after renaming or replacing entities: the
-entry check cannot detect a wrong sensor from the same entry or all four IDs
-pointing to the wrong location. Use the integration entities directly, not
-template copies. If the check fails, it does not retry when coverage changes.
-Brief false clears, new warnings, and unavailable data can prevent the
-notification. This cannot recall a notification already sent, and the absence
-of alerts here is not proof of safety. Update and reload any copy of this
-example in your Home Assistant automations to use the check.
-
-```yaml
-automation:
-  - id: abc_emergency_all_clear
-    alias: "ABC Emergency - All Clear"
-    trace:
-      stored_traces: 0
-    mode: restart
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_active_alert
-        from: "on"
-        to: "off"
-    action:
-      - delay:
-          milliseconds: 100
-      - condition: template
-        value_template: >-
-          {% set entry = config_entry_id(trigger.entity_id) %}
-          {% set level = 'sensor.abc_emergency_home_highest_alert_level' %}
-          {% set warning = 'binary_sensor.abc_emergency_home_emergency_warning' %}
-          {% set inside = 'binary_sensor.abc_emergency_home_inside_emergency_zone' %}
-          {% set containing = state_attr(inside, 'containing_count') %}
-          {% set source = 'REPLACE_LOCATION_SOURCE' %}
-          {{ (source == 'fixed_zone' or
-              (source.startswith('person.') and has_value(source) and
-               state_attr(source, 'latitude') is number and
-               state_attr(source, 'longitude') is number and
-               states[source].last_updated < trigger.to_state.last_changed)) and
-             containing is integer and containing == 0 and entry is not none and
-             config_entry_id(level) == entry and
-             config_entry_id(warning) == entry and
-             config_entry_id(inside) == entry and
-             is_state(trigger.entity_id, 'off') and
-             states[trigger.entity_id].last_changed == trigger.to_state.last_changed and
-             is_state(level, 'none') and is_state(warning, 'off') and is_state(inside, 'off') }}
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "All Clear"
-          message: >
-            No active emergencies near your location.
-            Stay safe and remain vigilant.
-```
+The withdrawn automation can send “No active emergencies near your location”
+even after the integration has detected a new warning area covering a fixed
+Zone. If another refresh starts during the delay, all four sensors can still
+show the previous result while Home Assistant saves incident history. The
+100 ms delay and location checks do not guarantee an all-clear. Older copies
+can also miss a person moving into a warning area or losing GPS.
 
 ---
 

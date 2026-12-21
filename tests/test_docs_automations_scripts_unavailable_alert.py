@@ -177,6 +177,19 @@ def test_info_summary_off_active_alert_still_says_no_active_alerts() -> None:
     assert "No active alerts near home" in rendered
 
 
+def test_unhandled_emergency_mode_prompt_is_withdrawn() -> None:
+    """No generic confirmation for a warning that may have been replaced (#278, #286)."""
+    guide = (DOCS / "advanced.md").read_text(encoding="utf-8")
+    section = guide.split("### Automation Safety", 1)[1].split("---", 1)[0]
+    assert "```" not in section
+    assert 'action: "ACTIVATE_EMERGENCY"' not in guide
+    assert "Emergency Mode with Confirmation" in section
+    assert "ACTIVATE_EMERGENCY" in section and "official warnings" in section
+    assert "scripts.md#emergency-mode-activation" in section
+    advisory = (DOCS.parent / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "Disable copies of Emergency Mode with Confirmation" in advisory
+
+
 def test_emergency_mode_examples_are_withdrawn() -> None:
     """Do not confuse manual house mode or centre distance with polygon safety (#278)."""
     guide = (DOCS / "scripts.md").read_text(encoding="utf-8")

@@ -307,7 +307,12 @@ power loss, failed commands, or other automations changing it.
 
 The blueprint and warning-level example check that the same `none` transition
 still holds after a short pause and that the emergency warning sensor is `off`
-before turning a light off. These sensors should monitor the same location.
+before turning a light off. Use Highest Alert Level and Emergency Warning
+from the **same ABC Emergency entry**. Both must have the same registered
+entry for the off command. This blocks a false clear if one ID moves to
+another entry. It does not verify sensor roles, detect both IDs moving to
+another location or check a person's live position. Check both IDs after
+renaming or replacing sensors. Other light commands do not check ownership.
 A new warning or confirmed clear can supersede a running pulse; if the emergency
 binary sensor starts a pulse before the level sensor reports `extreme`, the
 level change can replace that pulse with steady red. Attribute-only updates do
@@ -408,11 +413,11 @@ automation:
                   milliseconds: 100
               - condition: template
                 value_template: >-
-                  {{ is_state(trigger.entity_id, 'none') and
+                  {% set entry = config_entry_id(trigger.entity_id) %}
+                  {% set warning = 'binary_sensor.abc_emergency_home_emergency_warning' %}
+                  {{ entry is not none and config_entry_id(warning) == entry and
+                     is_state(warning, 'off') and is_state(trigger.entity_id, 'none') and
                      states[trigger.entity_id].last_changed == trigger.to_state.last_changed }}
-              - condition: state
-                entity_id: binary_sensor.abc_emergency_home_emergency_warning
-                state: "off"
               - service: light.turn_off
                 target:
                   entity_id: light.status_lamp

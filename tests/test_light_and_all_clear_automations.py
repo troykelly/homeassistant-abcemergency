@@ -971,11 +971,104 @@ async def test_emergency_blueprint_respects_light_capabilities(
             assert all(set(entry) == {"brightness"} for entry in light.parameters)
 
 
+@pytest.mark.parametrize("example", [False, True])
+async def test_light_does_not_clear_on_another_persons_quiet_poll(
+    scenario: _Scenario, example: bool
+) -> None:
+    """The level entity ID can change owners while the first person remains covered."""
+    hass = scenario.hass
+    other = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+            CONF_PERSON_ENTITY_ID: "person.other",
+            CONF_PERSON_NAME: "Other",
+            **_RADII,
+        },
+        unique_id="other_person",
+        version=3,
+    )
+    other.add_to_hass(hass)
+    hass.states.async_set("person.other", "home", _FIX)
+    assert await hass.config_entries.async_setup(other.entry_id)
+    level = scenario.entity("sensor", "highest_alert_level")
+    registry = er.async_get(hass)
+    if example:
+        warning = scenario.entity("binary_sensor", "emergency_warning")
+        level = "sensor.abc_emergency_home_highest_alert_level"
+        registry.async_update_entity(
+            scenario.entity("sensor", "highest_alert_level"), new_entity_id=level
+        )
+        registry.async_update_entity(
+            warning, new_entity_id="binary_sensor.abc_emergency_home_emergency_warning"
+        )
+        await hass.async_block_till_done()
+        automation = _automation("abc_emergency_lights_color")
+        for branch in automation["action"][0]["choose"]:
+            for step in branch["sequence"]:
+                if "target" in step:
+                    assert step["target"]["entity_id"] == "light.status_lamp"
+                    step["target"]["entity_id"] = _LIGHT
+        assert await async_setup_component(hass, "automation", {"automation": [automation]})
+        await hass.async_block_till_done()
+    else:
+        await scenario.load_automations()
+    row = _emergency(
+        "distant", "Synthetic", "Bushfire", "severe", "Watch and Act", _FIX["latitude"]
+    )
+    row["geometry"] = {
+        "type": "Polygon",
+        "coordinates": [[[144, -37], [145, -37], [145, -41], [144, -41], [144, -37]]],
+    }
+    await scenario.poll(_response(row))
+    assert scenario.state("binary_sensor", "inside_polygon") == "on"
+    assert scenario.state("binary_sensor", "emergency_warning") == "off"
+    assert scenario.light_on
+    scenario.light_calls.clear()
+    second = registry.async_get_entity_id("sensor", DOMAIN, f"{other.entry_id}_highest_alert_level")
+    assert second is not None
+    registry.async_update_entity(level, new_entity_id="sensor.first_person_moved")
+    await hass.async_block_till_done()
+    registry.async_update_entity(second, new_entity_id=level)
+    await hass.async_block_till_done()
+    assert hass.states.get(level).state == "none"
+    assert scenario.state("sensor", "highest_alert_level") == "severe"
+    assert not scenario.light_calls and scenario.light_on
+
+
+async def test_documented_level_light_rejects_unregistered_pair(hass: HomeAssistant) -> None:
+    """Two missing registry owners do not establish a common entry."""
+    calls: list[ServiceCall] = []
+
+    @callback
+    def capture(call: ServiceCall) -> None:
+        calls.append(call)
+
+    hass.services.async_register("light", "turn_off", capture)
+    automation = _automation("abc_emergency_lights_color")
+    assert await async_setup_component(hass, "automation", {"automation": [automation]})
+    await hass.async_block_till_done()
+    hass.states.async_set("binary_sensor.abc_emergency_home_emergency_warning", "off")
+    hass.states.async_set("sensor.abc_emergency_home_highest_alert_level", "none")
+    await hass.async_block_till_done()
+    assert not calls
+
+
 @pytest.mark.parametrize("emergency", ["on", "unavailable", "off"])
 async def test_documented_level_light_requires_corroborated_clear(
-    hass: HomeAssistant, emergency: str
+    scenario: _Scenario, emergency: str
 ) -> None:
     """Exercise the copied warning-level automation, not a re-created action."""
+    hass = scenario.hass
+    registry = er.async_get(hass)
+    for platform, key in (
+        ("sensor", "highest_alert_level"),
+        ("binary_sensor", "emergency_warning"),
+    ):
+        registry.async_update_entity(
+            scenario.entity(platform, key), new_entity_id=f"{platform}.abc_emergency_home_{key}"
+        )
+    await hass.async_block_till_done()
     calls: list[ServiceCall] = []
 
     @callback
@@ -987,6 +1080,7 @@ async def test_documented_level_light_requires_corroborated_clear(
     assert await async_setup_component(hass, "automation", {"automation": [automation]})
     await hass.async_block_till_done()
     hass.states.async_set("binary_sensor.abc_emergency_home_emergency_warning", emergency)
+    hass.states.async_set("sensor.abc_emergency_home_highest_alert_level", "unknown")
     hass.states.async_set("sensor.abc_emergency_home_highest_alert_level", "none")
     await hass.async_block_till_done()
     assert [call.service for call in calls] == (["turn_off"] if emergency == "off" else [])

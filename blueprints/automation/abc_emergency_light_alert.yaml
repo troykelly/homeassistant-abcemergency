@@ -60,6 +60,7 @@ trigger:
 variables:
   flash_enabled: !input flash_on_emergency
   num_flashes: !input flash_count
+  warning_entity: !input emergency_warning_sensor
 
 condition:
   # A disabled flash must not interrupt a running level action.
@@ -150,7 +151,9 @@ action:
           # Verify this is still the same clear, even if attributes changed.
           - condition: template
             value_template: >-
-              {{ is_state(trigger.entity_id, 'none') and
+              {% set entry = config_entry_id(trigger.entity_id) %}
+              {{ entry is not none and config_entry_id(warning_entity) == entry and
+                 is_state(trigger.entity_id, 'none') and
                  states[trigger.entity_id].last_changed == trigger.to_state.last_changed }}
           - condition: state
             entity_id: !input emergency_warning_sensor

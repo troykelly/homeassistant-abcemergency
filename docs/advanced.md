@@ -626,27 +626,19 @@ logbook:
 
 ### Automation Safety
 
-Add confirmation for destructive actions:
+**Disable copies of Emergency Mode with Confirmation.** Check official warnings
+and follow your local emergency services’ instructions. Do not wait for a prompt.
+If one Emergency Warning replaces another while the sensor stays on, the
+automation sends no new prompt.
 
-```yaml
-automation:
-  - alias: "Emergency Mode with Confirmation"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        to: "on"
-    action:
-      - service: notify.mobile_app_phone
-        data:
-          title: "Activate Emergency Mode?"
-          message: "Tap to confirm"
-          data:
-            actions:
-              - action: "ACTIVATE_EMERGENCY"
-                title: "Activate"
-              - action: "DISMISS"
-                title: "Dismiss"
-```
+The withdrawn example sends “Activate Emergency Mode?” but includes no action
+to run when you tap **Activate**. If you added an automation that listens for
+`ACTIVATE_EMERGENCY`, an old notification can still trigger it. The action
+does not identify a particular warning or expire when that warning ends.
+
+Do not tap old prompts to test them. Check for renamed copies and disable
+handlers that call the [withdrawn Emergency Mode scripts](scripts.md#emergency-mode-activation).
+Keep other warning channels active. Integration updates do not change your copies.
 
 ---
 

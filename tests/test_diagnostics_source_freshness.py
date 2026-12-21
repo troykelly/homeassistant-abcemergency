@@ -314,6 +314,70 @@ async def test_clock_rollback_is_unknown(
     assert report["source_freshness"] == {"unknown": 1}
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize("partial", [False, True])
+async def test_state_waiting_for_history_withholds_freshness(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    signed_in: None,
+    cancel: bool,
+    partial: bool,
+) -> None:
+    """Do not label earlier State counts as latest while a new check awaits storage."""
+    fetch.return_value = _response(_dated("A-1", _at(-timedelta(minutes=5))))
+    entry = _state_entry()
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert (await _served(hass, hass_client, entry))["source_freshness"] == {"current": 1}
+    rows = [_dated("B-1", None), _dated("B-2", None)]
+    if partial:
+        rows.append(MALFORMED)
+    fetch.return_value = _response(*rows)
+    started = asyncio.Event()
+    resume = asyncio.Event()
+    save = coordinator._save_seen_incidents
+
+    async def pause() -> None:
+        started.set()
+        await resume.wait()
+        await save()
+
+    with patch.object(coordinator, "_save_seen_incidents", pause):
+        refresh = asyncio.create_task(coordinator.async_refresh())
+        try:
+            async with asyncio.timeout(5):
+                await started.wait()
+            coordinator.async_update_listeners()
+            requests = fetch.await_count
+            pending = await _served(hass, hass_client, entry)
+            assert fetch.await_count == requests
+        finally:
+            if cancel:
+                refresh.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await refresh
+            else:
+                resume.set()
+                await refresh
+    assert pending["counts_basis"] == "earlier_check"
+    assert pending["coverage_reason"] == "publication_pending"
+    assert pending["total_count"] == 1
+    assert pending["source_freshness"] is None
+    assert pending["source_freshness_population"] is None
+    if cancel:
+        interrupted = await _served(hass, hass_client, entry)
+        assert interrupted["counts_basis"] == "earlier_check"
+        assert interrupted["coverage_reason"] != "publication_pending"
+        await _refresh(hass, entry)
+    published = await _served(hass, hass_client, entry)
+    assert published["total_count"] == 2
+    assert published["coverage_reason"] == (
+        "data_incomplete" if partial else "completeness_unverified"
+    )
+    assert published["source_freshness"] == (None if partial else {"unknown": 2})
+
+
 async def test_cancelled_refresh_reports_by_its_own_basis(
     hass: HomeAssistant, hass_client: ClientSessionGenerator, fetch: AsyncMock, signed_in: None
 ) -> None:

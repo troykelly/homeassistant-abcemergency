@@ -694,6 +694,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._checked_at = monotonic()
         self._pending_zone_containment: tuple[CoordinatorData, frozenset[str]] | None = None
         self._unpublished_zone: CoordinatorData | None = None
+        self._state_publication_pending: bool = False
         self._publication_cancelled: bool = False
         self._diagnostics_recovery: CoordinatorData | None = None
         self._instance_type = instance_type
@@ -1129,8 +1130,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     @property
     def diagnostics_publication_gap(self) -> str | None:
-        """Explain a pending Zone publication or a cancelled check in any mode."""
-        if self._unpublished_zone is not None:
+        """Explain a pending Zone or State publication or a cancelled check in any mode."""
+        if self._unpublished_zone is not None or self._state_publication_pending:
             return "publication_pending"
         return "publication_cancelled" if self._publication_cancelled else None
 
@@ -1171,6 +1172,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             and not self._history_removed
         ):
             self._publication_cancelled = False
+            self._state_publication_pending = False
             self._diagnostics_recovery = None
         pending = self._pending_zone_containment
         if pending is not None and pending[0] is self.data:
@@ -1283,6 +1285,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     self.async_update_listeners()
                 raise
             finally:
+                self._state_publication_pending = False
                 self._diagnostics_recovery = None
                 self._pending_zone_containment = None
                 self._unpublished_zone = None
@@ -1362,7 +1365,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             publication = self._person_publication
             announcements = publication.announcements if publication is not None else None
             marked = (announcements or self._announced_warnings).mark(data)
-            if self._publication_cancelled and self._publish_lock.locked():
+            if (
+                self._publication_cancelled or self._state_publication_pending
+            ) and self._publish_lock.locked():
                 # Only this poll's marked result can close the diagnostics gap.
                 self._diagnostics_recovery = marked
             if self._instance_type == INSTANCE_TYPE_ZONE and self._publish_lock.locked():
@@ -1481,6 +1486,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 self._publication_token = None
                 self._checked_at = monotonic()
                 self._unpublished_zone = data
+            elif self._instance_type == INSTANCE_TYPE_STATE and self._publish_lock.locked():
+                # Until Core publishes, State counts and freshness still belong
+                # to the previous check. No candidate details are needed here.
+                self._state_publication_pending = True
             await self._handle_new_incident_detection(data)
 
         # Unload or a newer location poll can supersede this result while the

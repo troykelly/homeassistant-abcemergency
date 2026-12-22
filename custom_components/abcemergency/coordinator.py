@@ -2753,6 +2753,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             hazard_severity=warning_levels.hazard_severity,
             official_warning_tier=warning_levels.official_warning_tier,
             _tier_consistent=warning_levels.tier_consistent,
+            _tier_absent=warning_levels.tier_absent,
             _geometry_corroborated=geometry_corroborated,
             _area_preserved=area_preserved,
             warning_freshness=freshness,

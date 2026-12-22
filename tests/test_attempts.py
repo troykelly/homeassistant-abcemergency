@@ -1309,3 +1309,62 @@ async def test_instruction_presence_change_at_the_same_source_time_holds(
     context.set(changed)
     assert not await journal.async_refresh()
     assert await journal.async_attempt(changed, ALICE, CHANNEL, send()) is None
+
+
+UNTIERED = replace(
+    NORTH, tier="untiered", instructions=None, headline="Minor Flood Warning for Synthetic River"
+)
+
+
+async def test_untiered_headline_change_is_a_new_revision(
+    backend: tuple[Context, attempts.Attempts],
+) -> None:
+    """Without a tier, only the headline shows a minor flood becoming major (#304)."""
+    context, journal = backend
+    context.set(UNTIERED)
+    assert await journal.async_refresh()
+    assert await journal.async_attempt(UNTIERED, ALICE, CHANNEL, send())
+    assert await journal.async_attempt(UNTIERED, ALICE, CHANNEL, send()) is None
+    same_time = replace(UNTIERED, headline="Major Flood Warning for Synthetic River")
+    context.set(same_time)
+    assert not await journal.async_refresh()
+    major = replace(same_time, source_time=11)
+    context.set(major)
+    assert await journal.async_refresh()
+    assert await journal.async_attempt(major, ALICE, CHANNEL, send())
+    (row,) = await journal.async_list(ALICE)
+    assert row.revision == 2
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        replace(UNTIERED, headline=None),
+        replace(UNTIERED, headline=""),
+        replace(UNTIERED, headline=" padded"),
+        replace(UNTIERED, headline="line\nbreak"),
+        replace(UNTIERED, headline="x" * 16385),
+        replace(UNTIERED, headline=cast(str, ["bad"])),
+        replace(NORTH, headline="a tiered claim must not carry one"),
+    ],
+)
+async def test_headline_is_required_only_without_a_tier(
+    backend: tuple[Context, attempts.Attempts], bad: attempts.Warning
+) -> None:
+    context, journal = backend
+    context.set(bad)
+    assert not await journal.async_refresh()
+    assert await journal.async_attempt(bad, ALICE, CHANNEL, send()) is None
+
+
+async def test_gaining_a_tier_is_a_new_revision(
+    backend: tuple[Context, attempts.Attempts],
+) -> None:
+    context, journal = backend
+    context.set(UNTIERED)
+    assert await journal.async_refresh()
+    assert await journal.async_attempt(UNTIERED, ALICE, CHANNEL, send())
+    tiered = replace(UNTIERED, tier="advice", headline=None, source_time=11)
+    context.set(tiered)
+    assert await journal.async_refresh()
+    assert await journal.async_attempt(tiered, ALICE, CHANNEL, send())

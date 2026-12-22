@@ -1203,3 +1203,64 @@ async def test_malformed_instructions_cannot_pass_as_absent(
     del feed["emergencies"][0]["cardBody"]["instructions"]
     await coordinator.async_refresh()
     assert coordinator.fixed_publication is not None
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize(
+    ("card_text", "feature", "claim", "allowed"),
+    [
+        ("", {}, {}, True),
+        ("", {"alertLevel": None}, {}, True),
+        ("", {"alertLevel": ""}, {}, True),
+        ("", {}, {"headline": "Another headline"}, False),
+        ("", {}, {"tier": "advice", "headline": None}, False),
+        ("Advice", {}, {}, False),
+        ("", {"alertLevel": "Advice"}, {}, False),
+        ("Unrecognised", {}, {}, False),
+        ("", {"alertLevel": "Unrecognised"}, {}, False),
+        (
+            "",
+            {"alertLevelInfoPrepared": {"level": "minor", "text": "Odd", "style": "minor"}},
+            {},
+            False,
+        ),
+        ("", {"alertLevel": "Advice", "alertType": "incident"}, {}, False),
+    ],
+)
+async def test_untiered_claim_needs_a_poll_with_no_tier_label(
+    hass: HomeAssistant,
+    zone: MockConfigEntry,
+    session: RefreshToken,
+    card_text: str,
+    feature: dict[str, object],
+    claim: dict[str, str | None],
+    allowed: bool,
+) -> None:
+    """An unrecognised or suppressed label is a gap, never proof of no tier (#304)."""
+    user = session.user
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    feed = coordinator._client.async_get_emergencies_by_state.return_value
+    card = feed["emergencies"][0]
+    card["alertLevelInfoPrepared"]["text"] = card_text
+    next(f for f in feed["features"] if f["id"] == card["id"])["properties"].update(feature)
+    await coordinator.async_refresh()
+    warning = replace(NORTH, **{"tier": "untiered", "headline": card["headline"], **claim})
+    grant = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    token = coordinator.fixed_publication
+    assert token is not None
+    current = replace(snapshot(token), warnings=(warning,))
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None
+    calls: list[bool] = []
+
+    def handoff() -> attempts.Outcome:
+        calls.append(True)
+        return attempts.Outcome.HANDED_OFF
+
+    try:
+        assert await journal.async_refresh() is allowed
+        await journal.async_attempt(warning, user.id, CHANNEL, handoff)
+        assert calls == ([True] if allowed else [])
+    finally:
+        await journal.async_close()

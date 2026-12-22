@@ -365,34 +365,18 @@ automation:
 
 ### Alert Family When Member Enters Zone
 
-For Person mode instances tracking family members:
+**Disable copies of Dad Entered Emergency Zone** (`abc_emergency_dad_entered_zone`).
+Updates do not change copies. Check official warnings.
 
-```yaml
-automation:
-  - id: abc_emergency_dad_entered_zone
-    alias: "Dad Entered Emergency Zone"
-    # Not every warning is certain to run: Home Assistant refuses runs above max,
-    # and waiting runs are lost at a restart. Check the warning entities too.
-    mode: queued
-    max: 100
-    trigger:
-      - platform: event
-        event_type: abc_emergency_entered_polygon
-        event_data:
-          instance_type: "person"
-    condition:
-      - condition: template
-        value_template: "{{ 'dad' in trigger.event.data.instance_name | lower }}"
-    action:
-      - service: notify.family_group
-        data:
-          title: "Dad is in an Emergency Zone"
-          message: >
-            Dad has entered {{ trigger.event.data.headline }}.
-            Alert level: {{ trigger.event.data.alert_text }}
-          data:
-            priority: high
-```
+The withdrawn example searched the entry title for “Dad”. It can tell the
+family that Dad entered a warning area when the entry was Grandad’s, revealing
+someone else's incident location. Renaming Dad's entry to “Parent A” can
+silence the notice entirely.
+
+Review who receives these notifications. Check the exact `config_entry_id`
+on `abc_emergency_entered_polygon` events, not a name. An entry ID identifies
+the configuration. It does not prove that the entry still tracks the intended
+person or that the recipients have permission to see their location.
 
 ### Family Member Inside Emergency Warning
 

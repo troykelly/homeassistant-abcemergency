@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Safety advisory
 
+- Disable copies of Dad Entered Emergency Zone. The [withdrawn automation](docs/containment-safety.md#alert-family-when-member-enters-zone) can identify the wrong person or miss a warning after a rename. Check recipients and official warnings. Updates do not change copies ([#154](https://github.com/troykelly/homeassistant-abcemergency/issues/154)).
 - Disable copies of [Bushfire Risk Level](docs/advanced.md#bushfire-risk-level-sensor). It can show Low while a bushfire Emergency Warning covers your location. Check official warnings and review dependent automations. Updates do not change copies ([#278](https://github.com/troykelly/homeassistant-abcemergency/issues/278)).
 - Disable copies of IFTTT Emergency Alert and Pushover Emergency. The [withdrawn automations](docs/advanced.md#integration-with-external-services) can send an unrelated headline and miss a replacement Emergency Warning. Check official warnings. Updates do not change copies ([#286](https://github.com/troykelly/homeassistant-abcemergency/issues/286)).
 - Disable copies of Emergency Mode with Confirmation. The [withdrawn prompt](docs/advanced.md#automation-safety) can miss a replacement warning and has no built-in response handler. Check local `ACTIVATE_EMERGENCY` automations and official warnings. Updates do not change copies ([#278](https://github.com/troykelly/homeassistant-abcemergency/issues/278), [#286](https://github.com/troykelly/homeassistant-abcemergency/issues/286)).

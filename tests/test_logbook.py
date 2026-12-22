@@ -1000,6 +1000,12 @@ def test_each_queued_example_states_the_queue_limits() -> None:
         if "event_type: abc_emergency_" in block and "mode: queued" in block
     ]
 
+    # Keep the same queue checks on the withdrawn #154 copy too.
+    historical = (root / "tests/fixtures/withdrawn_dad_entered.txt").read_text()
+    assert "event_type: abc_emergency_entered_polygon" in historical
+    assert "mode: queued" in historical
+    assert all("abc_emergency_dad_entered_zone" not in block for block in blocks)
+    queued.append(historical)
     assert len(queued) >= 24
     for block in queued:
         lines = "\n".join(line.strip() for line in block.splitlines())

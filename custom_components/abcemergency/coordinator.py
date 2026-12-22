@@ -336,7 +336,10 @@ def _nonmatching_containment(
 
 
 async def _async_fetch_state(
-    hass: HomeAssistant, client: ABCEmergencyClient, state: str
+    hass: HomeAssistant,
+    client: ABCEmergencyClient,
+    state: str,
+    reads: set[asyncio.Task[EmergencySearchResponse]] | None = None,
 ) -> EmergencySearchResponse:
     """Share identical in-flight state reads within this Home Assistant instance.
 
@@ -365,11 +368,15 @@ async def _async_fetch_state(
         request.task.add_done_callback(release)
 
     request.waiters += 1
+    if reads is not None:
+        reads.add(request.task)
     try:
         # Unlike awaiting the task, wait() does not forward our cancellation
         await asyncio.wait([request.task])
         response: EmergencySearchResponse = request.task.result()
     finally:
+        if reads is not None:
+            reads.discard(request.task)
         request.waiters -= 1
         if not request.waiters and not request.task.done():
             del requests[key]
@@ -696,6 +703,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._pending_zone_containment: tuple[CoordinatorData, frozenset[str]] | None = None
         self._unpublished_location: CoordinatorData | None = None
         self._location_inputs_pending: bool = False
+        self._location_reads: set[asyncio.Task[EmergencySearchResponse]] = set()
         self._state_publication_pending: bool = False
         self._publication_cancelled: bool = False
         self._diagnostics_recovery: CoordinatorData | None = None
@@ -1131,10 +1139,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         return monotonic() - self._checked_at
 
     @property
+    def _location_result_pending(self) -> bool:
+        """Include shared task completion before asyncio.wait resumes this entry."""
+        return self._location_inputs_pending or any(task.done() for task in self._location_reads)
+
+    @property
     def diagnostics_publication_gap(self) -> str | None:
         """Explain a pending publication or a cancelled check in any mode."""
         if (
-            self._location_inputs_pending
+            self._location_result_pending
             or self._unpublished_location is not None
             or self._state_publication_pending
         ):
@@ -1143,7 +1156,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     def location_miss_uncertain(self, event_type: str | None) -> bool:
         """Reject absence while inputs are unchecked or a pending result contradicts it."""
-        if self._location_inputs_pending:
+        if self._location_result_pending:
             return True
         pending = self._unpublished_location
         return pending is not None and (
@@ -1893,14 +1906,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         ) -> tuple[str, EmergencySearchResponse | None, Exception | None]:
             error: Exception | None = None
             try:
-                response = await _async_fetch_state(self.hass, self._client, state)
+                response = await _async_fetch_state(
+                    self.hass, self._client, state, self._location_reads
+                )
             except (ABCEmergencyConnectionError, ABCEmergencyAPIError, TimeoutError) as err:
                 response = None
                 error = err
-            # Once the first result arrives, a slow neighbour must not let
-            # the old miss stand over a new warning or a known feed failure.
-            self._publication_token = None
-            self._location_inputs_pending = True
+            finally:
+                # Keep the veto until all workers drain, even for cancellation
+                # or an unexpected exception that must still reach Core.
+                self._publication_token = None
+                self._location_inputs_pending = True
             return state, response, error
 
         tasks = [asyncio.create_task(fetch(state)) for state in states]

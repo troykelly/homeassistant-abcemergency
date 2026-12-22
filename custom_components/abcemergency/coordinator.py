@@ -695,7 +695,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._checked_at = monotonic()
         self._pending_zone_containment: tuple[CoordinatorData, frozenset[str]] | None = None
         self._unpublished_location: CoordinatorData | None = None
-        self._geometry_pending: bool = False
+        self._location_inputs_pending: bool = False
         self._state_publication_pending: bool = False
         self._publication_cancelled: bool = False
         self._diagnostics_recovery: CoordinatorData | None = None
@@ -1134,7 +1134,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     def diagnostics_publication_gap(self) -> str | None:
         """Explain a pending publication or a cancelled check in any mode."""
         if (
-            self._geometry_pending
+            self._location_inputs_pending
             or self._unpublished_location is not None
             or self._state_publication_pending
         ):
@@ -1142,8 +1142,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         return "publication_cancelled" if self._publication_cancelled else None
 
     def location_miss_uncertain(self, event_type: str | None) -> bool:
-        """Reject absence while polygons are unchecked or a pending result contradicts it."""
-        if self._geometry_pending:
+        """Reject absence while inputs are unchecked or a pending result contradicts it."""
+        if self._location_inputs_pending:
             return True
         pending = self._unpublished_location
         return pending is not None and (
@@ -1887,11 +1887,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         async def fetch(
             state: str,
         ) -> tuple[str, EmergencySearchResponse | None, Exception | None]:
+            error: Exception | None = None
             try:
                 response = await _async_fetch_state(self.hass, self._client, state)
-                return state, response, None
             except (ABCEmergencyConnectionError, ABCEmergencyAPIError, TimeoutError) as err:
-                return state, None, err
+                response = None
+                error = err
+            # Once the first result arrives, a slow neighbour must not let
+            # the old miss stand over a new warning or a known feed failure.
+            self._publication_token = None
+            self._location_inputs_pending = True
+            return state, response, error
 
         tasks = [asyncio.create_task(fetch(state)) for state in states]
         try:
@@ -1909,6 +1915,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
+        finally:
+            self._location_inputs_pending = False
         for state, response, err in results:
             if err is not None:
                 failures.append((state, err))
@@ -2304,7 +2312,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             # The new reports are here but their boundaries are not checked.
             # Do not let a previous miss or private Zone grant survive the wait.
             self._publication_token = None
-            self._geometry_pending = True
+            self._location_inputs_pending = True
             try:
                 for offset in range(0, len(work), 8):
                     batch = work[offset : offset + 8]
@@ -2313,7 +2321,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     if not self._is_current_entry():
                         break
             finally:
-                self._geometry_pending = False
+                self._location_inputs_pending = False
         if not self._is_current_entry():
             self._prepared_geometry_by_id.clear()
             return CoordinatorData(

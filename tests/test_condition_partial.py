@@ -19,6 +19,7 @@ from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency import condition as condition_module
+from custom_components.abcemergency import coordinator as coordinator_module
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
@@ -276,6 +277,58 @@ async def test_person_history_retry_cannot_confirm_superseded_miss(
     hass.bus.async_fire(RUN)
     await hass.async_block_till_done()
     assert ran == (["covered"] if hazard != "Flood" else expected)
+
+
+@pytest.mark.parametrize("person", [False, True])
+@pytest.mark.parametrize("prior", [False, True])
+async def test_unchecked_polygons_cannot_confirm_a_miss(
+    hass: HomeAssistant, feed: Feed, person: bool, prior: bool
+) -> None:
+    """Check native conditions while each batch awaits delivery to the loop."""
+    if prior:
+        feed.warnings = [_warning(BORDER)]
+    entry = await _add_person(hass) if person else await _add_zone(hass, BORDER)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    previous = coordinator.data
+    ran = await _listen(hass, {"trigger": "event", "event_type": RUN})
+    executor = hass.async_add_executor_job
+    checks: list[tuple[list[str], str | None, bool]] = []
+    feed.warnings = [
+        {**_warning(BORDER), "id": f"new-{i}", "to": f"/emergency/warning/new-{i}"}
+        for i in range(9)
+    ]
+
+    async def intercept(target: object, *args: object) -> object:
+        assert callable(target)
+        result = await executor(target, *args)
+        if target is coordinator_module._prepare_geometry_batch:
+            assert coordinator.data is previous
+            hass.bus.async_fire(RUN)
+            await hass.async_block_till_done()
+            checks.append(
+                (
+                    ran.copy(),
+                    coordinator.diagnostics_publication_gap,
+                    coordinator.fixed_publication is None,
+                )
+            )
+            ran.clear()
+        return result
+
+    with patch.object(hass, "async_add_executor_job", side_effect=intercept):
+        await _poll(hass, entry)
+    assert coordinator.last_update_success and len(coordinator.data.containing_incidents) == 9
+    assert checks == [(["covered"] if prior else [], "publication_pending", True)] * 2
+    assert coordinator.diagnostics_publication_gap is None
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ["covered"]
+    ran.clear()
+    feed.warnings = []
+    await _poll(hass, entry)
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ["negated"]
 
 
 async def test_interrupted_zone_save_does_not_restore_obsolete_negative(

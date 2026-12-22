@@ -695,6 +695,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._checked_at = monotonic()
         self._pending_zone_containment: tuple[CoordinatorData, frozenset[str]] | None = None
         self._unpublished_location: CoordinatorData | None = None
+        self._geometry_pending: bool = False
         self._state_publication_pending: bool = False
         self._publication_cancelled: bool = False
         self._diagnostics_recovery: CoordinatorData | None = None
@@ -1132,12 +1133,18 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     @property
     def diagnostics_publication_gap(self) -> str | None:
         """Explain a pending publication or a cancelled check in any mode."""
-        if self._unpublished_location is not None or self._state_publication_pending:
+        if (
+            self._geometry_pending
+            or self._unpublished_location is not None
+            or self._state_publication_pending
+        ):
             return "publication_pending"
         return "publication_cancelled" if self._publication_cancelled else None
 
     def location_miss_uncertain(self, event_type: str | None) -> bool:
-        """Reject absence contradicted by a processed but unpublished location poll."""
+        """Reject absence while polygons are unchecked or a pending result contradicts it."""
+        if self._geometry_pending:
+            return True
         pending = self._unpublished_location
         return pending is not None and (
             pending.feed_incomplete
@@ -2293,12 +2300,20 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 incident._prepared_polygon_source = cached[0]
             else:
                 work.append(incident)
-        for offset in range(0, len(work), 8):
-            batch = work[offset : offset + 8]
-            await self.hass.async_add_executor_job(_prepare_geometry_batch, batch)
-            await asyncio.sleep(0)
-            if not self._is_current_entry():
-                break
+        if work:
+            # The new reports are here but their boundaries are not checked.
+            # Do not let a previous miss or private Zone grant survive the wait.
+            self._publication_token = None
+            self._geometry_pending = True
+            try:
+                for offset in range(0, len(work), 8):
+                    batch = work[offset : offset + 8]
+                    await self.hass.async_add_executor_job(_prepare_geometry_batch, batch)
+                    await asyncio.sleep(0)
+                    if not self._is_current_entry():
+                        break
+            finally:
+                self._geometry_pending = False
         if not self._is_current_entry():
             self._prepared_geometry_by_id.clear()
             return CoordinatorData(

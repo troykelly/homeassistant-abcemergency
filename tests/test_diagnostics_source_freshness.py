@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
@@ -23,8 +24,10 @@ from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
 
+from custom_components.abcemergency import coordinator as module
 from custom_components.abcemergency.const import CONF_STATE, DOMAIN
 from custom_components.abcemergency.diagnostics import async_get_config_entry_diagnostics
+from custom_components.abcemergency.models import EmergencyIncident
 
 from .test_diagnostics_coverage import (
     MALFORMED,
@@ -427,6 +430,58 @@ async def test_person_waiting_for_history_reports_earlier_check(
     assert published["total_count"] == 1
     assert published["counts_basis"] == "latest_check"
     assert published["source_freshness"] is None
+
+
+@pytest.mark.parametrize("person", [False, True])
+async def test_cancelled_geometry_withholds_previous_check(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    signed_in: None,
+    person: bool,
+) -> None:
+    """Unfinished polygon work must not qualify previous counts or Zone grants."""
+    _place_person(hass, -33.8688, 151.2093)
+    entry = _person_entry() if person else _zone_entry()
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    token = coordinator.fixed_publication
+    assert (token is None) == person
+    card = _emergency()
+    card["geometry"] = {
+        "type": "Polygon",
+        "coordinates": [[[150, -35], [153, -35], [153, -32], [150, -32], [150, -35]]],
+    }
+    fetch.return_value = _response(card)
+    started = asyncio.Event()
+    release = threading.Event()
+    prepare = module._prepare_geometry_batch
+
+    def worker(batch: list[EmergencyIncident]) -> None:
+        hass.loop.call_soon_threadsafe(started.set)
+        assert release.wait(10)
+        prepare(batch)
+
+    with patch.object(module, "_prepare_geometry_batch", worker):
+        refresh = asyncio.create_task(coordinator.async_refresh())
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            grant = coordinator.fixed_publication
+            coordinator.async_update_listeners()
+            pending = await _served(hass, hass_client, entry)
+            refresh.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await refresh
+        finally:
+            release.set()
+    assert pending["counts_basis"] == "earlier_check"
+    assert pending["coverage_reason"] == "publication_pending"
+    assert grant is None and coordinator.fixed_publication is None
+    assert coordinator.diagnostics_publication_gap == "publication_cancelled"
+    await _refresh(hass, entry)
+    assert coordinator.diagnostics_publication_gap is None
+    assert (coordinator.fixed_publication is None) == person
+    assert (await _served(hass, hass_client, entry))["counts_basis"] == "latest_check"
 
 
 async def test_cancelled_refresh_reports_by_its_own_basis(

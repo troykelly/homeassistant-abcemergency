@@ -317,6 +317,48 @@ async def test_clock_rollback_is_unknown(
     assert report["source_freshness"] == {"unknown": 1}
 
 
+@pytest.mark.parametrize("failed", [False, True])
+async def test_completed_state_task_withholds_previous_freshness(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    signed_in: None,
+    failed: bool,
+) -> None:
+    """Read diagnostics after task completion but before the State waiter wakes."""
+    fetch.return_value = _response(_dated("A-1", _at(-timedelta(minutes=5))))
+    entry = _state_entry()
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert (await _served(hass, hass_client, entry))["source_freshness"] == {"current": 1}
+    reports: list[asyncio.Task[dict[str, object]]] = []
+
+    async def response(state: str) -> object:
+        assert coordinator.diagnostics_publication_gap is None
+        # Queue the download without eager execution in the client task.
+        reports.append(asyncio.create_task(async_get_config_entry_diagnostics(hass, entry)))
+        if failed:
+            raise TimeoutError
+        return _response(_dated("B-1", None), _dated("B-2", None))
+
+    with patch.object(coordinator._client, "async_get_emergencies_by_state", response):
+        await _refresh(hass, entry)
+    (download,) = reports
+    pending = await download
+    assert pending["counts_basis"] == "earlier_check"
+    assert pending["coverage_reason"] == "publication_pending"
+    assert pending["total_count"] == 1
+    assert pending["source_freshness"] is None
+    assert coordinator.diagnostics_publication_gap is None
+    assert coordinator.last_update_success is not failed
+    if failed:
+        fetch.return_value = _response(_dated("B-1", None), _dated("B-2", None))
+        await _refresh(hass, entry)
+    published = await _served(hass, hass_client, entry)
+    assert published["counts_basis"] == "latest_check"
+    assert published["source_freshness"] == {"unknown": 2}
+
+
 @pytest.mark.parametrize("cancel", [False, True])
 @pytest.mark.parametrize("partial", [False, True])
 async def test_state_waiting_for_history_withholds_freshness(

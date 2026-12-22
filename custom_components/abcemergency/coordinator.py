@@ -703,7 +703,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._pending_zone_containment: tuple[CoordinatorData, frozenset[str]] | None = None
         self._unpublished_location: CoordinatorData | None = None
         self._location_inputs_pending: bool = False
-        self._location_reads: set[asyncio.Task[EmergencySearchResponse]] = set()
+        self._active_state_reads: set[asyncio.Task[EmergencySearchResponse]] = set()
         self._state_publication_pending: bool = False
         self._publication_cancelled: bool = False
         self._diagnostics_recovery: CoordinatorData | None = None
@@ -1139,15 +1139,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         return monotonic() - self._checked_at
 
     @property
-    def _location_result_pending(self) -> bool:
+    def _feed_result_pending(self) -> bool:
         """Include shared task completion before asyncio.wait resumes this entry."""
-        return self._location_inputs_pending or any(task.done() for task in self._location_reads)
+        return self._location_inputs_pending or any(
+            task.done() for task in self._active_state_reads
+        )
 
     @property
     def diagnostics_publication_gap(self) -> str | None:
         """Explain a pending publication or a cancelled check in any mode."""
         if (
-            self._location_result_pending
+            self._feed_result_pending
             or self._unpublished_location is not None
             or self._state_publication_pending
         ):
@@ -1156,7 +1158,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     def location_miss_uncertain(self, event_type: str | None) -> bool:
         """Reject absence while inputs are unchecked or a pending result contradicts it."""
-        if self._location_result_pending:
+        if self._feed_result_pending:
             return True
         pending = self._unpublished_location
         return pending is not None and (
@@ -1847,7 +1849,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         try:
             _LOGGER.debug("Fetching emergency data for configured state")
-            response = await _async_fetch_state(self.hass, self._client, self._state)
+            response = await _async_fetch_state(
+                self.hass, self._client, self._state, self._active_state_reads
+            )
         except (ABCEmergencyConnectionError, TimeoutError) as err:
             category = (
                 "timeout"
@@ -1907,7 +1911,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             error: Exception | None = None
             try:
                 response = await _async_fetch_state(
-                    self.hass, self._client, state, self._location_reads
+                    self.hass, self._client, state, self._active_state_reads
                 )
             except (ABCEmergencyConnectionError, ABCEmergencyAPIError, TimeoutError) as err:
                 response = None

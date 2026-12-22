@@ -533,12 +533,42 @@ async def test_age_rechecked_after_reservation(
     await journal.async_close()
 
 
+async def test_cancelled_first_read_retires_private_publication(
+    hass: HomeAssistant, zone: MockConfigEntry
+) -> None:
+    """Even Core versions retaining last_update_success must not revive the token."""
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    previous = coordinator.fixed_publication
+    assert previous is not None
+    started = asyncio.Event()
+
+    async def wait_for_feed(state: str) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    with patch.object(coordinator._client, "async_get_emergencies_by_state", wait_for_feed):
+        task = asyncio.create_task(coordinator.async_refresh())
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            during = coordinator.fixed_publication
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    assert coordinator.fixed_publication is None
+    assert during is None
+    await coordinator.async_refresh()
+    assert coordinator.fixed_publication is not None
+    assert coordinator.fixed_publication is not previous
+
+
 @pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize("phase", ["fetch", "history"])
 @pytest.mark.parametrize("operation", ["attempt", "reserved", "seen", "list"])
 async def test_changed_instructions_wait_for_zone_publication(
-    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, operation: str
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken, operation: str, phase: str
 ) -> None:
-    """A processed revision supersedes old claims even while history is saving."""
+    """Do not act on old claims while fetching or saving changed instructions."""
     user = session.user
     coordinator = hass.data[DOMAIN][zone.entry_id]
     previous = coordinator.data
@@ -550,7 +580,7 @@ async def test_changed_instructions_wait_for_zone_publication(
     updated = replace(NORTH, source_time=11, instructions="Changed directions")
     feed = coordinator._client.async_get_emergencies_by_state.return_value
     feed["emergencies"][0]["cardBody"]["instructions"] = updated.instructions
-    saving = asyncio.Event()
+    paused = asyncio.Event()
     release = asyncio.Event()
     saved = coordinator._save_seen_incidents
     reserve = journal._save
@@ -560,15 +590,20 @@ async def test_changed_instructions_wait_for_zone_publication(
         calls.append("old")
         return attempts.Outcome.HANDED_OFF
 
+    async def delay_response(state: str) -> object:
+        paused.set()
+        await release.wait()
+        return feed
+
     async def delay_history() -> None:
-        saving.set()
+        paused.set()
         await release.wait()
         await saved()
 
     async def after_reservation(state: attempts._State) -> bool:
         result = await reserve(state)
         start.set()
-        await asyncio.wait_for(saving.wait(), timeout=5)
+        await asyncio.wait_for(paused.wait(), timeout=5)
         return result
 
     start = asyncio.Event()
@@ -583,7 +618,12 @@ async def test_changed_instructions_wait_for_zone_publication(
                 NORTH, user.id, CHANNEL, lambda: attempts.Outcome.UNKNOWN
             )
             (row,) = await journal.async_list(user.id)
-        with patch.object(coordinator, "_save_seen_incidents", delay_history):
+        delay = (
+            patch.object(coordinator._client, "async_get_emergencies_by_state", delay_response)
+            if phase == "fetch"
+            else patch.object(coordinator, "_save_seen_incidents", delay_history)
+        )
+        with delay:
             task = asyncio.create_task(poll())
             try:
                 if operation == "reserved":
@@ -591,7 +631,7 @@ async def test_changed_instructions_wait_for_zone_publication(
                         await journal.async_attempt(NORTH, user.id, CHANNEL, handoff)
                 else:
                     start.set()
-                    await asyncio.wait_for(saving.wait(), timeout=5)
+                    await asyncio.wait_for(paused.wait(), timeout=5)
                     if operation == "seen":
                         assert not await journal.async_seen(user.id, row.handle)
                     elif operation == "list":
@@ -599,7 +639,7 @@ async def test_changed_instructions_wait_for_zone_publication(
                     else:
                         await journal.async_attempt(NORTH, user.id, CHANNEL, handoff)
                 assert not calls
-                assert coordinator.data is previous and saving.is_set()
+                assert coordinator.data is previous and paused.is_set()
                 assert coordinator.fixed_publication is None
             finally:
                 start.set()

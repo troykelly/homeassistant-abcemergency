@@ -368,6 +368,40 @@ async def test_bearer_and_post_only(
     assert (await client.post(SEEN, json={"handle": first["handle"]})).status == 401
 
 
+@pytest.mark.parametrize(("disable", "status"), [(True, 401), (False, 404)])
+async def test_seen_withholds_confirmation_after_authority_changes(
+    bound_journal: BoundJournal,
+    hass_client: Callable[[str], Awaitable[HAClient]],
+    hass_read_only_user: User,
+    hass_read_only_access_token: str,
+    monkeypatch: pytest.MonkeyPatch,
+    disable: bool,
+    status: int,
+) -> None:
+    client = await hass_client(hass_read_only_access_token)
+    first, second = await _rows(client)
+    journal = bound_journal.journal
+    assert journal is not None
+    original = journal.async_seen
+
+    async def revoke_after_commit(principal: str, handle: str) -> bool:
+        assert await original(principal, handle)
+        if disable:
+            hass_read_only_user.is_active = False
+        else:
+            bound_journal.enabled = False
+        return True
+
+    monkeypatch.setattr(journal, "async_seen", revoke_after_commit)
+    response = await client.post(SEEN, json={"handle": first["handle"]})
+    _private(response, status)
+    assert await response.json() == {"error": "unauthorized" if disable else "not_found"}
+    # The write did commit. Do not roll it back or acknowledge its sibling.
+    hass_read_only_user.is_active = True
+    bound_journal.enabled = True
+    assert [row["warning_ref"] for row in await _rows(client)] == [second["warning_ref"]]
+
+
 async def test_list_discards_rows_if_binding_changes_during_lookup(
     bound_journal: BoundJournal,
     hass_client: Callable[[str], Awaitable[HAClient]],

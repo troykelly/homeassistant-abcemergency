@@ -331,6 +331,77 @@ async def test_unchecked_polygons_cannot_confirm_a_miss(
     assert ran == ["negated"]
 
 
+@pytest.mark.parametrize("person", [False, True])
+@pytest.mark.parametrize("case", ["warning", "failed", "prior", "cancel"])
+async def test_waiting_for_second_state_cannot_confirm_old_miss(
+    hass: HomeAssistant, feed: Feed, person: bool, case: str
+) -> None:
+    """A delivered warning or error must count before the slow state returns."""
+    if case == "prior":
+        feed.warnings = [_warning(BORDER)]
+    entry = await _add_person(hass) if person else await _add_zone(hass, BORDER)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    ran = await _listen(hass, {"trigger": "event", "event_type": RUN})
+    feed.warnings = [_warning(BORDER)]
+    if case == "failed":
+        feed.failed.add("nsw")
+    waiting = asyncio.Event()
+    first = asyncio.Event()
+    delivered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def staggered(_hass: HomeAssistant, _client: object, state: str) -> FeedResponse:
+        if state == "nsw":
+            await first.wait()
+            delivered.set()
+        else:
+            waiting.set()
+            await release.wait()
+        return await feed.fetch(state)
+
+    with patch.object(coordinator_module, "_async_fetch_state", staggered):
+        refresh = asyncio.create_task(coordinator.async_refresh())
+        try:
+            await asyncio.wait_for(waiting.wait(), 5)
+            hass.bus.async_fire(RUN)
+            await hass.async_block_till_done()
+            assert ran == (["covered"] if case == "prior" else ["negated"])
+            ran.clear()
+            first.set()
+            await asyncio.wait_for(delivered.wait(), 5)
+            hass.bus.async_fire(RUN)
+            await hass.async_block_till_done()
+            observed = (
+                ran.copy(),
+                coordinator.diagnostics_publication_gap,
+                coordinator.fixed_publication,
+            )
+        finally:
+            if case == "cancel":
+                refresh.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await refresh
+            else:
+                first.set()
+                release.set()
+                await refresh
+    assert observed == (["covered"] if case == "prior" else [], "publication_pending", None)
+    assert coordinator.diagnostics_publication_gap == (
+        "publication_cancelled" if case == "cancel" else None
+    )
+    ran.clear()
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ([] if case in {"failed", "cancel"} else ["covered"])
+    feed.warnings = []
+    feed.failed.clear()
+    await _poll(hass, entry)
+    ran.clear()
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ["negated"]
+
+
 async def test_interrupted_zone_save_does_not_restore_obsolete_negative(
     hass: HomeAssistant, feed: Feed
 ) -> None:

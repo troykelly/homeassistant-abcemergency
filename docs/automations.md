@@ -1310,9 +1310,13 @@ fails rather than reporting entry, escalation or exit for the old location.
 This does not cancel a dispatch already underway. A new-incident event may
 already have fired before the integration finishes saving its history.
 
-During that save, a Zone's last published result can still say no warning
-covers it. If the incoming poll already shows a matching area or is incomplete,
-neither **Currently covered** nor its negation passes on that earlier miss.
+For a Zone or Person, the last published result can still say no warning
+covers the location. Once the first state response or error arrives, neither
+**Currently covered** nor its negation passes on that earlier miss while
+other states are outstanding or new polygons are being prepared. This applies
+even with a hazard filter. Before any response or error, the previous check
+still applies. During a history save, the earlier miss is withheld if the
+incoming poll shows a matching area or is incomplete.
 An existing published match still counts. Actions skipped here do not replay.
 Use the covering-area trigger rather than filtering a new-incident event to
 detect entry into a warning area.

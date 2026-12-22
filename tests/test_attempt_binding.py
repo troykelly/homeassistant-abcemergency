@@ -1139,3 +1139,50 @@ async def test_no_direct_or_interrupted_open(
     journal = await new.async_open(snapshot)
     assert journal is not None
     await journal.async_close()
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+@pytest.mark.parametrize(
+    ("published", "claimed", "allowed"),
+    [
+        (None, None, True),
+        (NORTH.instructions, None, False),
+        (None, NORTH.instructions, False),
+    ],
+)
+async def test_absent_instructions_must_match_the_zone_poll(
+    hass: HomeAssistant,
+    zone: MockConfigEntry,
+    session: RefreshToken,
+    published: str | None,
+    claimed: str | None,
+    allowed: bool,
+) -> None:
+    """The live ABC search feed omits instructions. Neither side may guess (#304)."""
+    user = session.user
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    feed = coordinator._client.async_get_emergencies_by_state.return_value
+    body = feed["emergencies"][0]["cardBody"]
+    if published is None:
+        del body["instructions"]
+    else:
+        body["instructions"] = published
+    await coordinator.async_refresh()
+    warning = replace(NORTH, instructions=claimed)
+    grant = FixedBinding.create(hass, zone, user, session.id, CHANNEL, consent=True)
+    assert grant is not None
+    current = replace(qualified(hass, zone), warnings=(warning,))
+    journal = await grant.async_open(lambda: current, initialize=True)
+    assert journal is not None
+    calls: list[bool] = []
+
+    def handoff() -> attempts.Outcome:
+        calls.append(True)
+        return attempts.Outcome.HANDED_OFF
+
+    try:
+        assert await journal.async_refresh() is allowed
+        await journal.async_attempt(warning, user.id, CHANNEL, handoff)
+        assert calls == ([True] if allowed else [])
+    finally:
+        await journal.async_close()

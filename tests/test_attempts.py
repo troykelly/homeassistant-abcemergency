@@ -248,7 +248,6 @@ async def test_bad_evidence_holds_without_reset(
         ("instructions", " \t"),
         ("instructions", "\u200b"),
         ("instructions", "synthetic instructions "),
-        ("instructions", None),
         ("instructions", ["bad"]),
         ("affected_area", ""),
         ("affected_area", "area\x00"),
@@ -1265,3 +1264,43 @@ async def test_ha_removal_cancellation_does_not_strand_history(
     assert (history_key in hass_storage) is history_fails
     assert ("Could not finish ABC Emergency storage removal" in caplog.text) is history_fails
     assert "private history failure" not in caplog.text
+
+
+async def test_absent_instructions_are_material_and_never_match_text(
+    backend: tuple[Context, attempts.Attempts],
+) -> None:
+    """None records that the source published none; it is not a wildcard (#304)."""
+    context, journal = backend
+    absent = replace(NORTH, instructions=None)
+    context.set(absent)
+    assert await journal.async_refresh()
+    assert (
+        await journal.async_attempt(absent, ALICE, CHANNEL, send()) is attempts.Outcome.HANDED_OFF
+    )
+    assert await journal.async_attempt(absent, ALICE, CHANNEL, send()) is None
+    (row,) = await journal.async_list(ALICE)
+    assert await journal.async_seen(ALICE, row.handle)
+
+    # The current evidence says none, so a claim carrying text is refused.
+    assert await journal.async_attempt(NORTH, ALICE, CHANNEL, send()) is None
+
+    published = replace(absent, source_time=11, instructions="None")
+    context.set(published)
+    assert await journal.async_refresh()
+    assert (
+        await journal.async_attempt(published, ALICE, CHANNEL, send())
+        is attempts.Outcome.HANDED_OFF
+    )
+    (row,) = await journal.async_list(ALICE)
+    assert row.revision == 2
+
+
+async def test_instructions_appearing_at_the_same_source_time_hold(
+    backend: tuple[Context, attempts.Attempts],
+) -> None:
+    context, journal = backend
+    context.set(replace(NORTH, instructions=None))
+    assert await journal.async_refresh()
+    context.set(NORTH)
+    assert not await journal.async_refresh()
+    assert await journal.async_attempt(NORTH, ALICE, CHANNEL, send()) is None

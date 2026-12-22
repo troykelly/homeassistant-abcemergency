@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
+
+from .const import EventLabelLiteral
 
 if TYPE_CHECKING:
     from .const import StoredPolygon
@@ -234,3 +236,32 @@ class CoordinatorData:
     def feed_complete(self) -> bool:
         """Whether this snapshot can prove that no warning is active."""
         return not self.feed_incomplete
+
+
+_EVENT_TYPES: frozenset[str] = frozenset(get_args(EventLabelLiteral))
+
+
+@dataclass(frozen=True, slots=True)
+class DiagnosticCounts:
+    """Earlier counts need neither the monitored fix nor individual warnings."""
+
+    total_count: int
+    nearby_count: int | None
+    containing_count: int
+    inside_polygon: bool
+    incidents_by_type: tuple[tuple[str, int], ...]
+
+    @classmethod
+    def from_data(cls, data: CoordinatorData) -> DiagnosticCounts:
+        """Discard upstream labels before retaining or reporting counts."""
+        known: dict[str, int] = {}
+        for label, count in data.incidents_by_type.items():
+            key = label if label in _EVENT_TYPES else "unrecognised"
+            known[key] = known.get(key, 0) + count
+        return cls(
+            data.total_count,
+            data.nearby_count,
+            len(data.containing_incidents),
+            data.inside_polygon,
+            tuple(known.items()),
+        )

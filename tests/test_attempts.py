@@ -1295,12 +1295,17 @@ async def test_absent_instructions_are_material_and_never_match_text(
     assert row.revision == 2
 
 
-async def test_instructions_appearing_at_the_same_source_time_hold(
-    backend: tuple[Context, attempts.Attempts],
+@pytest.mark.parametrize(
+    ("before", "after"), [(None, NORTH.instructions), (NORTH.instructions, None)]
+)
+async def test_instruction_presence_change_at_the_same_source_time_holds(
+    backend: tuple[Context, attempts.Attempts], before: str | None, after: str | None
 ) -> None:
+    """Text appearing or disappearing without a newer source time is a conflict (#304)."""
     context, journal = backend
-    context.set(replace(NORTH, instructions=None))
+    context.set(replace(NORTH, instructions=before))
     assert await journal.async_refresh()
-    context.set(NORTH)
+    changed = replace(NORTH, instructions=after)
+    context.set(changed)
     assert not await journal.async_refresh()
-    assert await journal.async_attempt(NORTH, ALICE, CHANNEL, send()) is None
+    assert await journal.async_attempt(changed, ALICE, CHANNEL, send()) is None

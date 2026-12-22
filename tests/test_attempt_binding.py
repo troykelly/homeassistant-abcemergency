@@ -1186,3 +1186,20 @@ async def test_absent_instructions_must_match_the_zone_poll(
         assert calls == ([True] if allowed else [])
     finally:
         await journal.async_close()
+
+
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+async def test_malformed_instructions_cannot_pass_as_absent(
+    hass: HomeAssistant, zone: MockConfigEntry
+) -> None:
+    """Validation drops a bad value, so the whole poll must not qualify (#304)."""
+    coordinator = hass.data[DOMAIN][zone.entry_id]
+    assert coordinator.fixed_publication is not None
+    feed = coordinator._client.async_get_emergencies_by_state.return_value
+    feed["emergencies"][0]["cardBody"]["instructions"] = ["bad"]
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    assert coordinator.fixed_publication is None
+    del feed["emergencies"][0]["cardBody"]["instructions"]
+    await coordinator.async_refresh()
+    assert coordinator.fixed_publication is not None

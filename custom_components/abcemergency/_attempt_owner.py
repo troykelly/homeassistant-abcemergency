@@ -10,7 +10,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from ._attempt_binding import FixedBinding
-from ._attempts import Attempts, Snapshot
+from ._attempts import Attempts, AttemptsUnavailable, Snapshot
 from .const import DOMAIN
 
 
@@ -64,10 +64,22 @@ class AttemptOwner:
                 await asyncio.wait([task])
         task.result()
 
+    async def _wait_for_cleanup(self, task: asyncio.Task[None]) -> None:
+        """Delay cancellation until cleanup completes, without consuming it."""
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await self._finish(task)
+            raise
+
     async def async_replace(
         self, grant: FixedBinding, current: Callable[[], Snapshot | None]
     ) -> bool:
-        """Accept only a fresh grant for the original loaded Zone coordinator."""
+        """Accept only a fresh grant for the original loaded Zone coordinator.
+
+        Invalid offers remain the caller's responsibility. Once accepted, a
+        replacement retires its predecessor even if opening raises AttemptsUnavailable.
+        """
         if (
             self._closed
             or grant is self._grant
@@ -87,7 +99,9 @@ class AttemptOwner:
                     await asyncio.shield(task)
                 except asyncio.CancelledError:
                     grant.revoke()
-                    await self._finish(task)
+                    # A concurrent storage refusal cannot supersede cancellation.
+                    with suppress(AttemptsUnavailable):
+                        await self._finish(task)
                     await self._finish(self._hass.async_create_task(self._drain()))
                     raise
                 if (
@@ -97,7 +111,7 @@ class AttemptOwner:
                 ):
                     self._published = True
                     return True
-                await self._finish(self._hass.async_create_task(self._drain()))
+                await self._wait_for_cleanup(self._hass.async_create_task(self._drain()))
                 return False
         finally:
             if self._grant is grant and not self._published:
@@ -111,9 +125,4 @@ class AttemptOwner:
         """Permanently retire this owner before waiting for any pending open."""
         self._closed = True
         self.revoke()
-        task = self._hass.async_create_task(self._close())
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            await self._finish(task)
-            raise
+        await self._wait_for_cleanup(self._hass.async_create_task(self._close()))

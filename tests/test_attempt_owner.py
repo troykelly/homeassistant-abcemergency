@@ -122,6 +122,64 @@ async def test_cancelled_close_still_drains(
     assert not journal.available
 
 
+async def test_cancel_wins_over_failed_open(
+    owner: AttemptOwner, session: RefreshToken, grant: Callable[[], FixedBinding]
+) -> None:
+    pending = grant()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def fail(current: Callable[[], Snapshot | None]) -> Attempts | None:
+        started.set()
+        await release.wait()
+        raise AttemptsUnavailable
+
+    with patch.object(pending, "async_open", fail):
+        task = asyncio.create_task(owner.async_replace(pending, lambda: None))
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not pending.channels(session.user.id)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert await owner.async_replace(grant(), lambda: None)
+    await owner.async_close()
+
+
+async def test_cancellation_during_stale_drain_surfaces_after_cleanup(
+    owner: AttemptOwner, session: RefreshToken, grant: Callable[[], FixedBinding]
+) -> None:
+    pending = grant()
+    original = pending.async_open
+    draining, release = asyncio.Event(), asyncio.Event()
+
+    async def stale(current: Callable[[], Snapshot | None]) -> Attempts | None:
+        journal = await original(current)
+        assert journal is not None
+        owner.revoke()
+        return journal
+
+    original_close = Attempts.async_close
+
+    async def close(journal: Attempts) -> None:
+        draining.set()
+        await release.wait()
+        await original_close(journal)
+
+    with patch.object(pending, "async_open", stale), patch.object(Attempts, "async_close", close):
+        task = asyncio.create_task(owner.async_replace(pending, lambda: None))
+        await asyncio.wait_for(draining.wait(), 5)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done() and owner.resolve(session.user.id, session.id) is None
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert await owner.async_replace(grant(), lambda: None)
+    await owner.async_close()
+
+
 @pytest.mark.parametrize("action", ["cancel", "replace", "close", "revoke", "unload"])
 async def test_pending_open_cannot_publish_late(
     hass: HomeAssistant,

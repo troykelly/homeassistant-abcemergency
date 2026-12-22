@@ -236,6 +236,48 @@ async def test_new_incident_cannot_confirm_superseded_zone_miss(
     assert ran == expected
 
 
+@pytest.mark.parametrize(
+    ("hazard", "partial", "expected"),
+    [
+        (None, False, []),
+        ("Bushfire", False, []),
+        ("Flood", True, []),
+        ("Flood", False, ["negated"]),
+    ],
+)
+async def test_person_history_retry_cannot_confirm_superseded_miss(
+    hass: HomeAssistant, feed: Feed, hazard: str | None, partial: bool, expected: list[str]
+) -> None:
+    """The retry of an earlier history write can delay a processed Person warning."""
+    entry = await _add_person(hass)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    previous = coordinator.data
+    ran = await _listen(hass, {"trigger": "event", "event_type": RUN}, hazard)
+    coordinator._has_persisted_seen_incidents = False
+    save = coordinator._store.async_save
+    observations: list[tuple[list[str], str | None]] = []
+
+    async def persist(data: object) -> None:
+        if coordinator.data is previous:
+            hass.bus.async_fire(RUN)
+            await hass.async_block_till_done()
+            observations.append((ran.copy(), coordinator.diagnostics_publication_gap))
+            ran.clear()
+        await save(data)
+
+    feed.warnings = [_warning(BORDER)]
+    if partial:
+        feed.failed.add("vic")
+    with patch.object(coordinator._store, "async_save", persist):
+        await _poll(hass, entry)
+    assert coordinator.last_update_success and coordinator.data.containing_incidents
+    assert observations == [(expected, "publication_pending")]
+    assert coordinator.diagnostics_publication_gap is None
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == (["covered"] if hazard != "Flood" else expected)
+
+
 async def test_interrupted_zone_save_does_not_restore_obsolete_negative(
     hass: HomeAssistant, feed: Feed
 ) -> None:

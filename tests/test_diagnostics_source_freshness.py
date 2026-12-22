@@ -378,6 +378,57 @@ async def test_state_waiting_for_history_withholds_freshness(
     assert published["source_freshness"] == (None if partial else {"unknown": 2})
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_person_waiting_for_history_reports_earlier_check(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    signed_in: None,
+    cancel: bool,
+) -> None:
+    """A previous write can still hold the lock when the next fix has been checked."""
+    _place_person(hass, -33.8688, 151.2093)
+    entry = _person_entry()
+    fetch.return_value = _response()
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    fetch.return_value = _response(_dated("B-1", None))
+    queued = asyncio.Event()
+    save = coordinator._save_seen_incidents
+
+    async def checkpoint() -> None:
+        queued.set()
+        await save()
+
+    with patch.object(coordinator, "_save_seen_incidents", checkpoint):
+        async with coordinator._history_lock:
+            refresh = asyncio.create_task(coordinator.async_refresh())
+            async with asyncio.timeout(5):
+                await queued.wait()
+            coordinator.async_update_listeners()
+            pending = await _served(hass, hass_client, entry)
+            if cancel:
+                refresh.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await refresh
+        if not cancel:
+            await refresh
+    await hass.async_block_till_done()
+    assert pending["counts_basis"] == "earlier_check"
+    assert pending["coverage_reason"] == "publication_pending"
+    assert pending["total_count"] is None  # A zero is never exported as evidence of absence.
+    assert pending["source_freshness"] is None
+    if cancel:
+        interrupted = await _served(hass, hass_client, entry)
+        assert interrupted["counts_basis"] == "earlier_check"
+        assert interrupted["coverage_reason"] != "publication_pending"
+        await _refresh(hass, entry)
+    published = await _served(hass, hass_client, entry)
+    assert published["total_count"] == 1
+    assert published["counts_basis"] == "latest_check"
+    assert published["source_freshness"] is None
+
+
 async def test_cancelled_refresh_reports_by_its_own_basis(
     hass: HomeAssistant, hass_client: ClientSessionGenerator, fetch: AsyncMock, signed_in: None
 ) -> None:

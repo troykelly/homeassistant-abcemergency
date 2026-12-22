@@ -694,7 +694,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._publication_token: object | None = None
         self._checked_at = monotonic()
         self._pending_zone_containment: tuple[CoordinatorData, frozenset[str]] | None = None
-        self._unpublished_zone: CoordinatorData | None = None
+        self._unpublished_location: CoordinatorData | None = None
         self._state_publication_pending: bool = False
         self._publication_cancelled: bool = False
         self._diagnostics_recovery: CoordinatorData | None = None
@@ -1109,7 +1109,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._instance_type != INSTANCE_TYPE_ZONE
             # The next poll can already contain new instructions while its
             # history save leaves the previous snapshot visible to listeners.
-            or self._unpublished_zone is not None
+            or self._unpublished_location is not None
             or not self.coverage_config_current
             or not self.last_update_success
             or data is None
@@ -1131,14 +1131,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     @property
     def diagnostics_publication_gap(self) -> str | None:
-        """Explain a pending Zone or State publication or a cancelled check in any mode."""
-        if self._unpublished_zone is not None or self._state_publication_pending:
+        """Explain a pending publication or a cancelled check in any mode."""
+        if self._unpublished_location is not None or self._state_publication_pending:
             return "publication_pending"
         return "publication_cancelled" if self._publication_cancelled else None
 
-    def zone_miss_uncertain(self, event_type: str | None) -> bool:
-        """Reject absence contradicted by a processed but unpublished Zone poll."""
-        pending = self._unpublished_zone
+    def location_miss_uncertain(self, event_type: str | None) -> bool:
+        """Reject absence contradicted by a processed but unpublished location poll."""
+        pending = self._unpublished_location
         return pending is not None and (
             pending.feed_incomplete
             or any(
@@ -1178,7 +1178,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         pending = self._pending_zone_containment
         if pending is not None and pending[0] is self.data:
             self._pending_zone_containment = None
-            self._unpublished_zone = None
+            self._unpublished_location = None
             if self.last_update_success and self._is_current_entry() and not self._history_removed:
                 self._publication_token = object()
                 self._dispatch_current_containment_events(*pending)
@@ -1289,7 +1289,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 self._state_publication_pending = False
                 self._diagnostics_recovery = None
                 self._pending_zone_containment = None
-                self._unpublished_zone = None
+                self._unpublished_location = None
                 self._person_publication = None
                 if publication is not None and publication.unsubscribe is not None:
                     publication.unsubscribe()
@@ -1493,7 +1493,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 # for storage. Cancellation must not revive the old token.
                 self._publication_token = None
                 self._checked_at = monotonic()
-                self._unpublished_zone = data
+                self._unpublished_location = data
             elif self._instance_type == INSTANCE_TYPE_STATE and self._publish_lock.locked():
                 # Until Core publishes, State counts and freshness still belong
                 # to the previous check. No candidate details are needed here.
@@ -2188,7 +2188,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 )
                 check_source()
                 if self._history_needs_checkpoint() or self._history_lock.locked():
-                    await asyncio.shield(self._queue_person_history_checkpoint())
+                    # While earlier history drains, a processed warning or a
+                    # failed state fetch can invalidate an old negative. Do
+                    # not publish this candidate until the fix is rechecked.
+                    self._unpublished_location = (
+                        data if feed_complete else replace(data, feed_incomplete=True)
+                    )
+                    try:
+                        await asyncio.shield(self._queue_person_history_checkpoint())
+                    finally:
+                        self._unpublished_location = None
                     check_source()
             if publication is not None:
                 publication.check = check_source

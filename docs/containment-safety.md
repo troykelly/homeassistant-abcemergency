@@ -616,25 +616,11 @@ automation:
 
 ### Siren Activation
 
-Trigger a siren when inside a red-level zone:
-
-```yaml
-automation:
-  - id: abc_emergency_siren_containment
-    alias: "Siren for Emergency Warning Containment"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_inside_emergency_warning
-        to: "on"
-    action:
-      - service: switch.turn_on
-        target:
-          entity_id: switch.emergency_siren
-      - delay: "00:00:30"
-      - service: switch.turn_off
-        target:
-          entity_id: switch.emergency_siren
-```
+**Disable copies of Siren for Emergency Warning Containment**
+(`abc_emergency_siren_containment`). If the automation is running, check the switch
+after disabling it. Stopping it during the 30-second delay can leave the siren
+on because Home Assistant never sends the command to switch off. Follow the
+device’s instructions and check official warnings. Updates do not change copies.
 
 ### Climate Control
 
@@ -743,7 +729,6 @@ Don't rely on a single notification. Use multiple channels:
 - Mobile push notifications
 - TTS announcements
 - Visual indicators (lights)
-- External sirens for critical alerts
 
 ### 2. Use Critical Notifications Wisely
 

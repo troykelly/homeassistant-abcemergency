@@ -495,35 +495,15 @@ automation:
 
 ## Siren/Alarm Activation
 
-Activate external sirens for critical emergencies.
+**Disable copies of ABC Emergency - Activate Siren** (`abc_emergency_siren`).
+If the automation is running, check the switch after disabling it. Stopping
+the automation during its 30-second delay can leave the siren on because
+Home Assistant never sends the command to switch off. Follow the device’s
+instructions and check official warnings. Updates do not change copies.
 
-```yaml
-automation:
-  - id: abc_emergency_siren
-    alias: "ABC Emergency - Activate Siren"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        to: "on"
-    condition:
-      # Only during waking hours unless very close
-      - condition: or
-        conditions:
-          - condition: time
-            after: "07:00:00"
-            before: "22:00:00"
-          - condition: numeric_state
-            entity_id: sensor.abc_emergency_home_nearest_incident
-            below: 5
-    action:
-      - service: switch.turn_on
-        target:
-          entity_id: switch.emergency_siren
-      - delay: "00:00:30"  # Sound for 30 seconds
-      - service: switch.turn_off
-        target:
-          entity_id: switch.emergency_siren
-```
+The withdrawn example can stay silent overnight even when an Emergency
+Warning covers the location. The nearest incident centre can be far away.
+An unrelated incident within 5 km can make the same warning sound the alarm.
 
 ---
 

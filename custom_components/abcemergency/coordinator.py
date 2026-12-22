@@ -1239,6 +1239,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         checkpoint: asyncio.Task[None] | None = None
         async with self._publish_lock:
+            # A shared read may already hold changed instructions before the
+            # first result reaches this coordinator. Only publication of a new
+            # Zone poll can restore private eligibility, even after cancellation.
+            self._publication_token = None
             publication = self._person_publication = (
                 _PersonPublication(self.data, self._last_successful_feed_check)
                 if self._instance_type == INSTANCE_TYPE_PERSON

@@ -332,7 +332,43 @@ async def test_unchecked_polygons_cannot_confirm_a_miss(
 
 
 @pytest.mark.parametrize("person", [False, True])
-@pytest.mark.parametrize("case", ["warning", "failed", "prior", "cancel"])
+@pytest.mark.parametrize("case", ["warning", "failed", "prior"])
+async def test_completed_shared_read_precedes_waiter_resume(
+    hass: HomeAssistant, feed: Feed, person: bool, case: str
+) -> None:
+    """The shared task can finish before asyncio.wait wakes its consumers."""
+    if case == "prior":
+        feed.warnings = [_warning(BORDER)]
+    entry = await _add_person(hass) if person else await _add_zone(hass, BORDER)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    ran = await _listen(hass, {"trigger": "event", "event_type": RUN})
+    feed.warnings = [_warning(BORDER)]
+    if case == "failed":
+        feed.failed.add("nsw")
+    gaps: list[str | None] = []
+
+    def inspect_result() -> None:
+        gaps.append(coordinator.diagnostics_publication_gap)
+        hass.bus.async_fire(RUN)
+
+    async def immediate(state: str) -> FeedResponse:
+        if state == "nsw":
+            hass.loop.call_soon(inspect_result)
+        return await feed.fetch(state)
+
+    with patch.object(coordinator._client, "async_get_emergencies_by_state", immediate):
+        await _poll(hass, entry)
+    assert ran == (["covered"] if case == "prior" else [])
+    assert gaps == ["publication_pending"]
+    assert coordinator.diagnostics_publication_gap is None
+    ran.clear()
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ([] if case == "failed" else ["covered"])
+
+
+@pytest.mark.parametrize("person", [False, True])
+@pytest.mark.parametrize("case", ["warning", "failed", "prior", "cancel", "unexpected"])
 async def test_waiting_for_second_state_cannot_confirm_old_miss(
     hass: HomeAssistant, feed: Feed, person: bool, case: str
 ) -> None:
@@ -350,10 +386,14 @@ async def test_waiting_for_second_state_cannot_confirm_old_miss(
     delivered = asyncio.Event()
     release = asyncio.Event()
 
-    async def staggered(_hass: HomeAssistant, _client: object, state: str) -> FeedResponse:
+    async def staggered(
+        _hass: HomeAssistant, _client: object, state: str, _reads: object
+    ) -> FeedResponse:
         if state == "nsw":
             await first.wait()
             delivered.set()
+            if case == "unexpected":
+                raise ValueError("unexpected client error")
         else:
             waiting.set()
             await release.wait()
@@ -392,7 +432,7 @@ async def test_waiting_for_second_state_cannot_confirm_old_miss(
     ran.clear()
     hass.bus.async_fire(RUN)
     await hass.async_block_till_done()
-    assert ran == ([] if case in {"failed", "cancel"} else ["covered"])
+    assert ran == ([] if case in {"failed", "cancel", "unexpected"} else ["covered"])
     feed.warnings = []
     feed.failed.clear()
     await _poll(hass, entry)

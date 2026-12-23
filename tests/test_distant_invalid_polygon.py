@@ -10,14 +10,16 @@ import math
 import random
 import threading
 from itertools import pairwise
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant_custom_component.common import async_capture_events
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
 
 from custom_components.abcemergency import helpers_geo
 from custom_components.abcemergency.const import DOMAIN, StoredPolygon
+from custom_components.abcemergency.coordinator import STORAGE_KEY_PREFIX
 from custom_components.abcemergency.helpers import calculate_distance
 from custom_components.abcemergency.helpers_geo import (
     check_incident_boundary,
@@ -258,6 +260,89 @@ async def test_hull_miss_cannot_clear_a_report_that_covered_the_location(
     assert coordinator.data.feed_complete and len(exits) == 1
 
 
+def _place(hass: HomeAssistant, person: bool) -> MockConfigEntry:
+    if person:
+        _place_person(hass, LATITUDE, LONGITUDE)
+        return _person_entry()
+    return _zone_entry()
+
+
+def _key(entry: MockConfigEntry) -> str:
+    return f"{STORAGE_KEY_PREFIX}_{entry.entry_id}"
+
+
+@pytest.mark.parametrize("person", [False, True])
+async def test_restart_does_not_forget_what_covered_the_location(
+    hass: HomeAssistant, fetch: AsyncMock, hass_storage: dict[str, Any], person: bool
+) -> None:
+    entry = _place(hass, person)
+    fetch.return_value = _response(_card(AROUND))
+    await _load(hass, entry)
+    assert hass_storage[_key(entry)]["data"]["covering_ids"] == ["BROKEN"]
+    # Another distant report with the same fault never covered the location.
+    fetch.return_value = _response(_card(FAR), _card(FAR, incident_id="OTHER"))
+    for _ in range(2):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        data = hass.data[DOMAIN][entry.entry_id].data
+        assert data.polygon_rejected and not data.feed_complete
+        assert hass_storage[_key(entry)]["data"]["covering_ids"] == ["BROKEN"]
+    fetch.return_value = _response(_card(FAR, incident_id="OTHER"))
+    await _refresh(hass, entry)
+    assert hass.data[DOMAIN][entry.entry_id].data.feed_complete
+    assert hass_storage[_key(entry)]["data"]["covering_ids"] == []
+    # A complete check settled it, so a later restart does not hold either.
+    fetch.return_value = _response(_card(FAR))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.data[DOMAIN][entry.entry_id].data.feed_complete
+
+
+@pytest.mark.parametrize("person", [False, True])
+@pytest.mark.parametrize("extra", [{}, {"covering_ids": {"BROKEN": "bad"}}])
+async def test_older_history_holds_until_one_complete_check(
+    hass: HomeAssistant,
+    fetch: AsyncMock,
+    hass_storage: dict[str, Any],
+    person: bool,
+    extra: dict[str, object],
+) -> None:
+    """History from an older release cannot say what covered the location."""
+    entry = _place(hass, person)
+    hass_storage[_key(entry)] = {
+        "version": 2,
+        "minor_version": 1,
+        "key": _key(entry),
+        "data": {"seen_incidents": {}, **extra},
+    }
+    fetch.return_value = _response(_card(FAR))
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    await _refresh(hass, entry)
+    assert coordinator.data.polygon_rejected and not coordinator.data.feed_complete
+    # Still unknown, so nothing that looks settled is written.
+    assert "covering_ids" not in hass_storage[_key(entry)]["data"] or extra
+    fetch.return_value = _response()
+    await _refresh(hass, entry)
+    assert hass_storage[_key(entry)]["data"]["covering_ids"] == []
+    fetch.return_value = _response(_card(FAR))
+    await _refresh(hass, entry)
+    assert coordinator.data.feed_complete
+
+
+async def test_partial_check_only_adds_covering_reports(
+    hass: HomeAssistant, fetch: AsyncMock, hass_storage: dict[str, Any]
+) -> None:
+    entry = _zone_entry()
+    fetch.return_value = _response(_card(AROUND))
+    await _load(hass, entry)
+    fetch.return_value = _response(
+        _card(AROUND, incident_id="SECOND"), _card(OVER, incident_id="NEAR")
+    )
+    await _refresh(hass, entry)
+    assert hass_storage[_key(entry)]["data"]["covering_ids"] == ["BROKEN", "SECOND"]
+
+
 async def test_moving_person_is_checked_at_each_fix(hass: HomeAssistant, fetch: AsyncMock) -> None:
     entry = _person_entry()
     _place_person(hass, LATITUDE, LONGITUDE)
@@ -304,6 +389,13 @@ def test_any_other_reported_fault_holds(reason: str) -> None:
     with patch.object(helpers_geo, "explain_validity", return_value=reason):
         prepare_incident_geometry(incident)
     assert check_incident_boundary(LATITUDE, LONGITUDE, incident).failed
+
+
+def test_margin_uses_the_short_degree_of_latitude_in_the_north() -> None:
+    """A degree north is about 110.6 km near Darwin, not the sphere's 111.19."""
+    offset = 10.03 / 111.19
+    assert offset * 110.62 < 10
+    assert _check(bowtie(LONGITUDE, -12.0 + offset), lat=-12.0) == (False, True, 1)
 
 
 def test_margin_is_never_overstated_on_the_ground() -> None:

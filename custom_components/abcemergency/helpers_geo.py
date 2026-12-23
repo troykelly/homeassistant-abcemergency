@@ -124,7 +124,9 @@ def point_in_polygons(
 
 
 _EXCLUSION_MARGIN_KM = 10.0
-_KM_PER_DEGREE = math.radians(1) * 6371.0
+# Slightly short on purpose. A degree of latitude is 110.57 km at the equator and
+# longer elsewhere, so a boundary never measures further away than it really is.
+_KM_PER_DEGREE = 110.5
 
 
 @dataclass(frozen=True)

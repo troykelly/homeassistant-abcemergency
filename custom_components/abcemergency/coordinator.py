@@ -750,6 +750,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._seen_incidents: dict[str, str] = {}
         self._persisted_seen_incidents: dict[str, str] = {}
         self._has_persisted_seen_incidents: bool = False
+        # IDs that covered this location when that could last be proven. None
+        # means the history cannot say, for example from an older release (#253).
+        self._covering_ids: set[str] | None = set()
+        self._persisted_covering_ids: set[str] | None = set()
         self._history_removed: bool = False
         self._first_refresh: bool = True
 
@@ -965,6 +969,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         data = await self._store.async_load()
         if data is None:
             return
+        covering = data.get("covering_ids")
+        self._covering_ids = set(covering) if isinstance(covering, list) else None
+        self._persisted_covering_ids = self._covering_ids
 
         # Handle v2 format: dict with timestamps
         if "seen_incidents" in data and isinstance(data["seen_incidents"], dict):
@@ -1039,17 +1046,24 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if not self._history_needs_checkpoint():
             return
         snapshot = dict(self._seen_incidents)
+        covering = self._covering_ids
+        history: dict[str, dict[str, str] | list[str]] = {"seen_incidents": snapshot}
+        if covering is not None and self._instance_type != INSTANCE_TYPE_STATE:
+            history["covering_ids"] = sorted(covering)
         try:
-            await self._store.async_save({"seen_incidents": snapshot})
+            await self._store.async_save(history)
         except WriteError as err:
             _LOGGER.warning("Incident history not saved, will retry: %s", err)
             return
         self._persisted_seen_incidents = snapshot
+        self._persisted_covering_ids = covering
         self._has_persisted_seen_incidents = True
 
     def _history_needs_checkpoint(self) -> bool:
-        return self._seen_incidents != self._persisted_seen_incidents or (
-            not self._has_persisted_seen_incidents and not self._first_refresh
+        return (
+            self._seen_incidents != self._persisted_seen_incidents
+            or self._covering_ids != self._persisted_covering_ids
+            or (not self._has_persisted_seen_incidents and not self._first_refresh)
         )
 
     def _queue_person_history_checkpoint(self) -> asyncio.Task[None]:
@@ -1848,6 +1862,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Merge current IDs into history: refresh last-seen timestamps for
         # current incidents and keep absent ones until retention expires.
         self._seen_incidents.update(dict.fromkeys(current_ids, now))
+        covering_ids = {incident.id for incident in data.containing_incidents}
+        if not data.feed_incomplete:
+            self._covering_ids = covering_ids
+        elif self._covering_ids is not None:
+            # A check with a gap cannot prove that a report stopped covering.
+            self._covering_ids = self._covering_ids | covering_ids
         self._cleanup_old_incidents()
         self._first_refresh = False
 
@@ -2486,9 +2506,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         rejected_polygon_count = 0
         # A hull can only rule a location out. It cannot show that a report
         # which covered this location has stopped covering it (#253).
-        covered_before = set(self._previously_containing_incidents)
-        if self.data is not None:
-            covered_before.update(report.id for report in self.data.containing_incidents)
+        # The saved IDs keep that true after a restart.
+        known_covering = self._covering_ids
         for incident in all_incidents:
             if incident.has_polygon:
                 # Use cached prepared geometries for efficient containment check
@@ -2496,7 +2515,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     latitude, longitude, incident
                 )
                 rejected_polygon_count += rejected
-                if rejected and not contains and incident.id in covered_before:
+                if (
+                    rejected
+                    and not contains
+                    and (
+                        known_covering is None
+                        or incident.id in known_covering
+                        or incident.id in self._previously_containing_incidents
+                    )
+                ):
                     failed = True
                 if failed:
                     polygon_rejected = True

@@ -411,7 +411,7 @@ Review the printed JSON before sharing it. This is an optional local summary of 
 | `failed`, `setup_failed` | `location_source_missing` | The configured person entity is missing. Restore it or reconfigure the entry. |
 | `location_unavailable` | `location_unavailable` | Home Assistant has no usable location for the person. Check whether the person entity exists and has a valid GPS fix. |
 | `location_unverified` | `location_unverified` | There is a usable location now, but the integration cannot match it to its last check. Wait for a refresh. |
-| `outside_coverage` | `outside_supported_area` | The person is outside Australia. Use a local warning service. |
+| `outside_coverage` | `outside_supported_area` | The person is outside Australia. Nothing was checked: the Person count sensors show `unknown`, not `0` ([#287](https://github.com/troykelly/homeassistant-abcemergency/issues/287)). Use a local warning service. See [Counts for a Person outside Australia](entities.md#counts-for-a-person-outside-australia). |
 | `no_data` | `no_data` | The entry has no result. Reload it. |
 | `no_data` | `configuration_changed` | The loaded coordinator cannot confirm coverage for the current settings. The download omits the old check and its warning counts, even after an undo. This does not mean warnings have ended. Check official warnings and download again after the entry reloads. |
 | `not_loaded` | `not_loaded` | The entry is disabled or not loaded. |
@@ -539,6 +539,8 @@ During calm periods, there may be few or no emergency incidents. Check the ABC E
 ### Q: Does this work outside Australia?
 
 No. The ABC Emergency service only covers Australia. The integration requires Australian coordinates to be configured.
+
+A Person entry for someone travelling overseas shows `unknown` counts while they are away, because nothing is checked. See [Counts for a Person outside Australia](entities.md#counts-for-a-person-outside-australia).
 
 ### Q: Is my data sent anywhere?
 

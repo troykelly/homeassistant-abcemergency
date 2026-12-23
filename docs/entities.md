@@ -59,6 +59,50 @@ Binary sensors are ideal for automation triggers because the state change from `
 
 ---
 
+## Counts for a Person outside Australia
+
+ABC Emergency only covers Australia. When a tracked Person is outside the supported area, the integration does not ask ABC for anything, so nothing is checked. These eight Person count sensors then show `unknown`, not `0` ([#287](https://github.com/troykelly/homeassistant-abcemergency/issues/287)):
+
+- Total Incidents (`incidents_total`)
+- Nearby Incidents (`incidents_nearby`)
+- Bushfires, Floods and Storms
+- Emergency Warnings, Watch and Acts and Advices
+
+`unknown` means "not checked". It does not mean "no warnings". Use a local warning service while you are away.
+
+When the Person comes back, the first complete check shows the real numbers again, including a real `0`. An incomplete check shows a count only for warnings that it found; the other counts stay `unknown`. If a check fails, the counts are `unavailable` until a check succeeds. Earlier versions showed `0` while the Person was away. Zone and State entries do not change. A failed or partial check inside Australia, and a lost GPS fix, still behave as before.
+
+The binary sensors, Warning State and the `containing_count`, `inside_polygon` and `nearby_count` attributes do not change. While the Person is away, the binary sensors are `unavailable` and Warning State is `unknown`. The count attributes can still read `0` or `false`: do not treat them as a result.
+
+### Check copied automations
+
+An automation that waits for a count to change from exactly `"0"` to `"1"` can miss a warning when the Person comes back. The count goes from `unknown` straight to `1`, which never matches `from: "0"`. Updates do not change copied automations.
+
+Change a trigger like this:
+
+```yaml
+trigger:
+  - platform: state
+    entity_id: sensor.abc_emergency_alex_bushfires
+    from: "0"
+    to: "1"
+```
+
+to a numeric trigger. It runs when the count goes above 0 from any state, including `unknown`:
+
+```yaml
+trigger:
+  - platform: numeric_state
+    entity_id: sensor.abc_emergency_alex_bushfires
+    above: 0
+```
+
+Templates that turn the count into a number with a default, such as `states('sensor.abc_emergency_alex_bushfires') | int(0) == 0`, still treat `unknown` as `0`. That reads as "no warnings" while nothing was checked. Test for `unknown` and `unavailable` first, or use `| int(-1)` and treat a negative result as "not checked".
+
+Long-term statistics skip `unknown`. The 5-minute period in which the Person leaves keeps the last real number; later periods while away have no statistics. No `0` is stored for the time away.
+
+---
+
 ## Sensors
 
 ### All Instance Types
@@ -70,7 +114,7 @@ These sensors are created for State, Zone, and Person modes.
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_incidents_total` |
-| **State** | Integer count of total active incidents |
+| **State** | Integer count of total active incidents, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
@@ -181,7 +225,7 @@ A failed complete feed (or no initial snapshot) makes the Home Assistant entity 
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_bushfires` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
@@ -215,7 +259,7 @@ incidents:
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_floods` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
@@ -239,7 +283,7 @@ Each incident contains: `headline`, `alert_level`, `event_type`, `distance_km`, 
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_storms` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
@@ -267,7 +311,7 @@ These sensors are only created for Zone and Person mode instances (not State mod
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_nearby_incidents` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
@@ -431,7 +475,7 @@ These sensors count incidents by Australian Warning System alert level. Availabl
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_emergency_warnings` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
@@ -470,7 +514,7 @@ containing_count: 1
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_watch_and_acts` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
@@ -493,7 +537,7 @@ containing_count: 1
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_advices` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 

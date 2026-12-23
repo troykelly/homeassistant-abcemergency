@@ -228,6 +228,7 @@ async def async_get_config_entry_diagnostics(
         "nearby_count": None,
         "containing_count": None,
         "inside_polygon": None,
+        "rejected_polygon_count": None,
         "incidents_by_type": None,
         "source_freshness": None,
         "source_freshness_population": None,
@@ -302,6 +303,13 @@ async def async_get_config_entry_diagnostics(
         diagnostics["containing_count"] = summary.containing_count
         diagnostics["inside_polygon"] = summary.inside_polygon
         diagnostics["incidents_by_type"] = dict(summary.incidents_by_type)
+        if (
+            coordinator.instance_type != INSTANCE_TYPE_STATE
+            and basis in ("latest_check", "unconfirmed")
+            and data.location_available
+        ):
+            # All fetched states, wherever the boundary is. Never which or where.
+            diagnostics["rejected_polygon_count"] = data.rejected_polygon_count
         # Only the latest successful check has tracked provenance. A retained,
         # merged or earlier snapshot, or one with a gap, is withheld.
         if (

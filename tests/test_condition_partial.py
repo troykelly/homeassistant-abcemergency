@@ -1003,3 +1003,46 @@ async def test_recovered_feed_can_report_not_covered(hass: HomeAssistant, feed: 
     await _poll(hass, entry)
 
     assert await _passes(hass) == (False, True)
+
+
+@pytest.mark.parametrize("person", [False, True])
+@pytest.mark.parametrize(
+    ("offset", "covered_first", "expected"),
+    [
+        (3.0, False, ["negated"]),
+        (0.0, False, []),
+        (3.0, True, ["covered"]),
+    ],
+)
+async def test_self_intersecting_boundary_and_not_currently_covered(
+    hass: HomeAssistant,
+    feed: Feed,
+    person: bool,
+    offset: float,
+    covered_first: bool,
+    expected: list[str],
+) -> None:
+    """Only a distant broken ring that never covered the location allows NOT (#253)."""
+    if covered_first:
+        feed.warnings = [_warning(BORDER)]
+    entry = await (_add_person(hass) if person else _add_zone(hass, BORDER))
+    lat, lon = BORDER[0], BORDER[1] + offset
+    broken = _warning(BORDER, updated="01:05:00")
+    broken["geometry"] = {
+        "type": "Polygon",
+        "coordinates": [
+            [
+                [lon - 0.05, lat - 0.05],
+                [lon + 0.05, lat + 0.05],
+                [lon + 0.05, lat - 0.05],
+                [lon - 0.05, lat + 0.05],
+                [lon - 0.05, lat - 0.05],
+            ]
+        ],
+    }
+    feed.warnings = [broken]
+    await hass.data[DOMAIN][entry.entry_id].async_refresh()
+    await hass.async_block_till_done()
+    covered, negated = await _passes(hass)
+    names = {"covered": covered, "negated": negated}
+    assert [name for name, ran in names.items() if ran] == expected

@@ -299,7 +299,9 @@ async def test_restart_does_not_forget_what_covered_the_location(
 
 
 @pytest.mark.parametrize("person", [False, True])
-@pytest.mark.parametrize("extra", [{}, {"covering_ids": {"BROKEN": "bad"}}])
+@pytest.mark.parametrize(
+    "extra", [{}, {"covering_ids": {"BROKEN": "bad"}}, {"covering_ids": [["OTHER"]]}]
+)
 async def test_older_history_holds_until_one_complete_check(
     hass: HomeAssistant,
     fetch: AsyncMock,

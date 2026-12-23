@@ -970,7 +970,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if data is None:
             return
         covering = data.get("covering_ids")
-        self._covering_ids = set(covering) if isinstance(covering, list) else None
+        self._covering_ids = (
+            set(covering)
+            if isinstance(covering, list) and all(isinstance(item, str) for item in covering)
+            else None
+        )
         self._persisted_covering_ids = self._covering_ids
 
         # Handle v2 format: dict with timestamps

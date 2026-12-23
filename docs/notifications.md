@@ -424,9 +424,8 @@ Integration updates do not change your automations.
   saved time because only one of the two times includes a time zone.
 
 Removing the 30-minute check is not enough. A replacement Emergency Warning
-can arrive while Active Alert stays on, so neither trigger fires again. For a
-Person, Active Alert can even stay off inside a warning polygon. Silence does
-not mean it is safe.
+can arrive while Active Alert stays on, so neither trigger fires again. Silence
+does not mean it is safe.
 
 ---
 

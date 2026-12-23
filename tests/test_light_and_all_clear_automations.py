@@ -503,14 +503,16 @@ async def test_no_clear_notice_while_a_distant_incident_covers_person(
     assert scenario.state("sensor", "warning_state") == "inside"
     assert scenario.state("binary_sensor", "inside_polygon") == "on"
     assert scenario.coordinator.data.containing_incidents[0].official_warning_tier is None
+    # The covering hazard keeps Active Alert on, so the notice is not triggered (#278).
+    assert scenario.state("binary_sensor", "active_alert") == "on"
     if replacement:
         assert scenario.entity("binary_sensor", replacement) == original
         assert scenario.state("binary_sensor", replacement) == "off"
-        assert scenario.state("binary_sensor", "active_alert") == "off"
         assert scenario.state("sensor", "highest_alert_level") == "unknown"
         assert scenario.state("binary_sensor", "emergency_warning") == "off"
-        # Inject a contradictory level during the delay. Without this fault the
-        # real unknown level independently suppresses the notification.
+        # Force the trigger, then a contradictory level during the delay, so that
+        # only the notice's own containment check can suppress it.
+        scenario.hass.states.async_set(scenario.entity("binary_sensor", "active_alert"), "off")
         scenario.hass.states.async_set(scenario.entity("sensor", "highest_alert_level"), "none")
     await scenario.hass.async_block_till_done()
     assert not scenario.notices

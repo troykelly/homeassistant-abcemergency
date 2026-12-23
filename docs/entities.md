@@ -521,12 +521,12 @@ Binary sensors are created for all instance types and are ideal for automations.
 | **Device Class** | `safety` |
 | **On when** | An incident meets the mode-specific criteria below |
 
-**Description:** In Person mode this sensor can be OFF while the person is inside an untiered extreme hazard whose centre is outside the radius. Never use OFF as an all-clear.
+**Description:** On when a warning area covers the monitored location or an incident is nearby, including an untiered hazard with no official warning level. The sensor does not say which incident turned it on: Nearest Incident can be a different one. Check **Inside Emergency Zone** and its `incidents` list. Never use OFF as an all-clear.
 
 **Behavior by mode:**
 - **State mode:** On when `incidents_total > 0`.
 - **Zone mode:** On when the monitored point is inside any incident polygon (`inside_polygon` is ON, containing count > 0) or `incidents_nearby > 0` (an incident centroid within your radii). A large polygon whose centroid is outside your radius still turns this ON while it contains your location, even though `incidents_nearby` stays `0`.
-- **Person mode:** On only when `incidents_nearby > 0` (an incident centroid within your configured radii). Polygon containment alone does not turn this sensor ON for a person instance.
+- **Person mode:** On when the person is inside any incident polygon or `incidents_nearby > 0`, the same as Zone mode. Before v0.4.158 a polygon alone did not turn this sensor ON, so automations that use it can now run more often. **Disable old copies of Emergency Briefing first:** they can say “No active emergencies” when this sensor turns on ([#281](https://github.com/troykelly/homeassistant-abcemergency/issues/281)).
 
 `incidents_nearby` and the per-level `containing_count` attributes keep their own meanings: `incidents_nearby` counts only incidents whose centroid is within your radii, and `containing_count` counts only incidents whose polygon contains your location. For Zone/Person modes, containment can activate the corresponding warning-level binary sensors (`emergency_warning`, `watch_and_act`, `advice`) even if the incident centroid is outside your radius; it does not change the proximity count.
 
@@ -592,13 +592,13 @@ For State mode:
 
 ## Binary Sensor Hierarchy
 
-The warning-level sensors form a hierarchy: an Emergency Warning also activates Watch and Act and Advice; Watch and Act also activates Advice. `active_alert` is based on incident presence/proximity, so it is not a strict lower rung for every mode (for example, in Person mode a containing warning outside the configured radius activates warning-level sensors while `active_alert` remains OFF).
+The warning-level sensors form a hierarchy: an Emergency Warning also activates Watch and Act and Advice; Watch and Act also activates Advice. `active_alert` is separate: it turns on for any incident that covers the monitored location or is nearby, with or without an official tier. In State mode it follows any incident in the state.
 
 ```
 emergency_warning: ON → watch_and_act: ON → advice: ON
 ```
 
-The table assumes a complete check and a nearby incident for Zone and Person. With only a distant-centre untiered extreme hazard covering a person, **all four sensors below can be OFF** while Inside Emergency Zone is ON.
+The table assumes a complete check and a nearby incident for Zone and Person. An incident that covers the location counts even when its centre is far away.
 
 | Scenario | emergency_warning | watch_and_act | advice | active_alert |
 |----------|-------------------|---------------|--------|--------------|

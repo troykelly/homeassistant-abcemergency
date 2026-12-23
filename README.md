@@ -226,9 +226,9 @@ outage. Keep other warnings enabled. See [Tiered Notifications limits](docs/auto
 ### Family Member Safety Alert
 
 **Do not use Family Member Near Emergency or copies.** Check official warnings
-for the person's location. The example can stay silent inside an Emergency
-Warning polygon when its centre is outside the radius. If another incident
-is closer, the message can give that unrelated incident's type and distance.
+for the person's location. If the person is inside a warning polygon but
+another incident centre is closer, the message can give that unrelated
+incident's type and distance.
 
 Check your automations for `Family Member Near Emergency` or `Emergency Near Dad`.
 Disable copies that use Person Active Alert to send Nearest Incident details.

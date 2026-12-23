@@ -235,9 +235,10 @@ automation:
 ## Family Member Safety Alerts
 
 **Do not use Dad Near Emergency or copies.** Check official warnings for the
-person's location. Person Active Alert can stay off inside an Emergency Warning
-polygon when its centre is outside the radius. The message can also name an
-unrelated incident because Nearest Incident selects by distance, not coverage.
+person's location. The message can name an unrelated incident because Nearest
+Incident selects by distance, not coverage. From v0.4.158 Person Active Alert
+also turns on inside a warning polygon with a distant centre, so old copies can
+send more of these wrong messages.
 
 Search your automations for `abc_emergency_dad_alert`, `Dad Near Emergency`
 or `Family Member Near Emergency`. Disable copies that use Person Active Alert

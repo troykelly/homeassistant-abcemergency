@@ -810,7 +810,7 @@ class TestBinarySensorIsOnFunctions:
             description.key: description.is_on_fn(data)
             for description in BINARY_SENSOR_DESCRIPTIONS
         }
-        assert values["active_alert"] is False
+        assert values["active_alert"] is True
         assert values["emergency_warning"]
         assert values["watch_and_act"]
         assert values["advice"]
@@ -1855,13 +1855,13 @@ class TestActiveAlertContainmentIssue177:
         assert _issue177_states(on)["active_alert"] is True
         assert _issue177_states(off)["active_alert"] is False
 
-    def test_person_mode_unchanged(self) -> None:
-        """Person mode still follows nearby_count only (pinned existing values)."""
+    def test_person_mode_follows_containment_or_radius(self) -> None:
+        """Person mode matches Zone mode: a covering polygon counts at any distance (#278)."""
         cases = {
             (False, False): False,
             (False, True): True,
             (True, True): True,
-            (True, False): False,
+            (True, False): True,
         }
         for (containing, nearby), expected in cases.items():
             data = _issue177_data(INSTANCE_TYPE_PERSON, containing=containing, nearby=nearby)

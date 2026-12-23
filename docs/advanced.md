@@ -32,8 +32,8 @@ automations that depend on the sensor before removing it.
 
 **Do not use Family Emergency Status or copies.** This example was withdrawn
 because it can say “All Clear” while a person is inside a warning polygon.
-Person Active Alert checks the distance to the incident centre. The centre
-can be outside the configured radius even when the polygon covers the person.
+Before v0.4.158, Person Active Alert checked only the distance to the incident
+centre, so it could stay off while the polygon covered the person.
 The individual `mum_status`, `dad_status` and `child_status` attributes can
 also say “Clear” when the corresponding sensor is unknown or unavailable.
 

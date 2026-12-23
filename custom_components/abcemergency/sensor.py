@@ -58,6 +58,9 @@ class ABCEmergencySensorEntityDescription(SensorEntityDescription):
     # unavailable (which would hide that explicit unknown behind a blank
     # dashboard tile). See issue #148, review finding 1.
     reports_own_unknown: bool = False
+    # A warning count. It is unknown, not 0, when no feed was checked for the
+    # monitored location: a Person outside the supported area (#287).
+    unchecked_unknown: bool = False
 
 
 def _notification_incident_attr(data: CoordinatorData) -> dict[str, Any] | None:
@@ -364,6 +367,7 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
     ABCEmergencySensorEntityDescription(
         key="incidents_total",
         translation_key="incidents_total",
+        unchecked_unknown=True,
         native_unit_of_measurement=None,
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: data.total_count,
@@ -396,6 +400,7 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
     ABCEmergencySensorEntityDescription(
         key="bushfires",
         translation_key="bushfires",
+        unchecked_unknown=True,
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: data.incidents_by_type.get("Bushfire", 0),
         attr_fn=lambda data: _get_incidents_list_by_type_attrs(data, "Bushfire"),
@@ -403,6 +408,7 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
     ABCEmergencySensorEntityDescription(
         key="floods",
         translation_key="floods",
+        unchecked_unknown=True,
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: data.incidents_by_type.get("Flood", 0),
         attr_fn=lambda data: _get_incidents_list_by_type_attrs(data, "Flood"),
@@ -410,6 +416,7 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
     ABCEmergencySensorEntityDescription(
         key="storms",
         translation_key="storms",
+        unchecked_unknown=True,
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: data.incidents_by_type.get("Storm", 0),
         attr_fn=lambda data: _get_incidents_list_by_type_attrs(data, "Storm"),
@@ -418,6 +425,7 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
     ABCEmergencySensorEntityDescription(
         key="emergency_warnings",
         translation_key="emergency_warnings",
+        unchecked_unknown=True,
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: len(
             _projection_incidents(data).by_level.get(AlertLevel.EMERGENCY, ())
@@ -427,6 +435,7 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
     ABCEmergencySensorEntityDescription(
         key="watch_and_acts",
         translation_key="watch_and_acts",
+        unchecked_unknown=True,
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: len(
             _projection_incidents(data).by_level.get(AlertLevel.WATCH_AND_ACT, ())
@@ -444,6 +453,7 @@ COMMON_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = (
     ABCEmergencySensorEntityDescription(
         key="advices",
         translation_key="advices",
+        unchecked_unknown=True,
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: len(_projection_incidents(data).by_level.get(AlertLevel.ADVICE, ())),
         attr_fn=lambda data: _get_incidents_list_by_alert_level_attrs(data, AlertLevel.ADVICE),
@@ -455,6 +465,7 @@ LOCATION_SENSOR_DESCRIPTIONS: tuple[ABCEmergencySensorEntityDescription, ...] = 
     ABCEmergencySensorEntityDescription(
         key="incidents_nearby",
         translation_key="incidents_nearby",
+        unchecked_unknown=True,
         native_unit_of_measurement=None,
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: data.nearby_count if data.nearby_count is not None else 0,
@@ -546,7 +557,11 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         other ``UpdateFailed``), the value function receives a reset dataset
         rather than the coordinator's own stale success-time snapshot.
         """
-        return self.entity_description.value_fn(self._effective_data())
+        data = self._effective_data()
+        if self.entity_description.unchecked_unknown and data.counts_unchecked:
+            # Nothing was checked: 0 would be a false all-clear (#287).
+            return None
+        return self.entity_description.value_fn(data)
 
     def _effective_data(self) -> CoordinatorData:
         """Return the data value_fn/attr_fn should read for this sensor.

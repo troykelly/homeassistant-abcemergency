@@ -2241,6 +2241,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     location_available=True,
                     feed_incomplete=True,
                     alert_unclassified=True,
+                    # Nothing was requested, so the zeros are not a check (#287).
+                    counts_unchecked=True,
                     current_latitude=latitude,
                     current_longitude=longitude,
                 )

@@ -3286,7 +3286,11 @@ class TestContainmentDetection:
 
         assert incident_id not in coordinator._seen_incidents
         assert coordinator._store.async_save.await_count == 1
-        assert coordinator._store.async_save.await_args.args[0] == {"seen_incidents": {}}
+        # GPS loss does not prove that the warning stopped covering the person.
+        assert coordinator._store.async_save.await_args.args[0] == {
+            "seen_incidents": {},
+            "covering_ids": [incident_id],
+        }
 
     @pytest.mark.parametrize(
         ("person_state", "latitude", "longitude"),
@@ -3684,7 +3688,7 @@ class TestContainmentDetection:
                 await retirement
         await hass.async_block_till_done()
 
-        assert written == [{"seen_incidents": history}]
+        assert written == [{"seen_incidents": history, "covering_ids": list(history)}]
         assert not events
         assert coordinator._seen_incidents == history
         assert coordinator.data.incidents == previous.incidents

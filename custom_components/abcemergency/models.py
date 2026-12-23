@@ -14,6 +14,7 @@ from .const import EventLabelLiteral
 
 if TYPE_CHECKING:
     from .const import StoredPolygon
+    from .helpers_geo import ExclusionHull
 
 
 @dataclass
@@ -109,6 +110,8 @@ class EmergencyIncident:
     _prepared_polygon_source: list[StoredPolygon] | None = field(
         default=None, repr=False, compare=False
     )
+    # Set only by the worker step, for parts that are not prepared (#253).
+    _exclusion_hulls: list[ExclusionHull] = field(default_factory=list, repr=False, compare=False)
     _tier_consistent: bool = field(default=False, repr=False, compare=False)
     _tier_absent: bool = field(default=False, repr=False, compare=False)
     _geometry_corroborated: bool = field(default=False, repr=False, compare=False)
@@ -225,6 +228,8 @@ class CoordinatorData:
     geometry_generation: int | None = None
     # Current check only, not a property of retained warnings or the location.
     polygon_rejected: bool = False
+    # Unusable boundary parts in this check, including distant ones ruled out.
+    rejected_polygon_count: int = 0
     source_conflict: bool = False
     # Partial polls can hide overlapping hazards behind one displayed ID or
     # carry retained Person polygons from a different fix.

@@ -52,6 +52,7 @@ from .const import (
 )
 from .coordinator import ABCEmergencyCoordinator
 from .coverage_status import failure_reason
+from .marker_retirement import async_stop_marker_retirement
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -187,6 +188,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         True if unload was successful.
     """
     coordinator: ABCEmergencyCoordinator | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    # No marker may be deleted while its platform unloads (#124).
+    await async_stop_marker_retirement(hass, entry.entry_id)
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         if coordinator is not None:
             coordinator.async_invalidate_geometry_cache()

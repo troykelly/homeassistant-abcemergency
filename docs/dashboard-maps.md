@@ -4,7 +4,8 @@ Display ABC Emergency incidents on Home Assistant dashboard maps.
 
 If an incident drops out of the monitored results, its marker can become
 `unavailable`. This does not mean the emergency ended. The integration keeps
-the marker so it can return with the same ID and your custom settings.
+the marker for at least 30 days so it can return with the same ID and your
+custom settings; see [Old markers are deleted after 30 days](#old-markers-are-deleted-after-30-days).
 It no longer reports the same unavailable state on every poll while the
 incident is absent. Do not use a marker's `last_reported` time or
 `state_reported` events to check polling. Use the entry's **Last successful
@@ -13,6 +14,47 @@ feed check** sensor instead. A successful check does not guarantee full coverage
 > Looking for a single-tile warning status view instead of a map? See the
 > [Dashboard Walkthrough](dashboard-walkthrough.md) for a no-custom-card
 > inside/nearby/none/unknown status card.
+
+## Old markers are deleted after 30 days
+
+Markers for incidents that leave the results used to stay in Home Assistant
+forever, as `unavailable` entities. The integration now deletes an unchanged
+marker once no complete check has listed its incident for 30 days (#124).
+
+**What is deleted.** A `geo_location` marker of this entry that you have not
+changed, whose incident no complete check listed for 30 days in a row.
+
+**When.** A complete check is one where ABC answered for everything the entry
+monitors, every record could be read, and the location was known. Failed,
+partial or unreadable checks, and checks while a person's location is unknown
+or outside Australia, do not count towards the 30 days. If there is no
+complete check for more than a day, for example while Home Assistant is off or
+ABC is unreachable, the 30 days start again. They also start again if the
+system clock moves backwards or jumps. A marker that already existed before
+this change starts its 30 days at the first complete check after you update.
+A marker is only deleted during a complete check.
+
+**What is never deleted.**
+
+- A marker you changed in any way: its name, icon, entity ID, area, labels,
+  aliases, categories, device class, voice assistant exposure, options, or
+  disabling or hiding it. A `customize:` entry for it also counts.
+- A marker whose incident is currently listed, or whose warning area covers
+  your location or did when last checked.
+- A marker of another ABC Emergency entry or of another integration, or one
+  whose owner the integration cannot confirm.
+
+**How to keep a marker.** Rename it, or change any other setting listed
+above, in **Settings → Devices & services → Entities**. It is then never
+deleted automatically.
+
+**What it means.** Deleting a marker does not mean the incident has ended.
+ABC can leave out a warning that is still active, and a zone or person radius
+can exclude one. Check official sources. If the incident comes back, its
+marker comes back too, usually with the same entity ID. Dashboards and
+automations that name a deleted marker lose it until then: a map card shows
+it as missing and an automation that uses it stops matching. Recorded history
+that is already stored is not deleted; the Recorder purges it as usual.
 
 ---
 

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 import yaml
 from homeassistant.util import slugify
 from jinja2 import Environment
@@ -888,6 +889,40 @@ def test_alert_status_card_untiered_extreme_outranks_separate_advice() -> None:
     assert "## ADVICE" not in rendered
     advice_only = _render_alert_status_card(states, _ADVICE_EXTREME)
     assert "## ADVICE" in advice_only
+
+
+@pytest.mark.parametrize("dashboard", [False, True])
+@pytest.mark.parametrize("tier", ["Advice", "Watch and Act", None])
+def test_status_reads_the_tier_of_a_distant_covering_hazard(
+    dashboard: bool, tier: str | None
+) -> None:
+    """Severity counts covering hazards, so the card must read their tier too (#278)."""
+    inside = f"binary_sensor.{_TH}_inside_emergency_zone"
+    covering = [{"hazard_severity": "extreme", "official_warning_tier": tier}]
+    keys = {"Advice": ("advice",), "Watch and Act": ("watch_and_act", "advice"), None: ()}[tier]
+    states = {**_TH_UNTIERED, **{f"binary_sensor.{_TH}_{key}": "on" for key in keys}}
+    template = (
+        _dashboard_status_template()
+        if dashboard
+        else yaml.safe_load(_CARD.read_text())["cards"][0]["content"]
+    )
+    # The nearby list holds a separate incident with a tier, or nothing at all.
+    for nearby in ([], _ADVICE_EXTREME):
+        lists = {_TH_INCIDENTS: nearby, inside: covering}
+        rendered = (
+            Environment(autoescape=False)
+            .from_string(template)
+            .render(
+                is_state=lambda entity, value: states.get(entity) == value,
+                states=lambda entity: states.get(entity, "unknown"),
+                state_attr=lambda entity, name, lists=lists: (
+                    lists.get(entity) if name == "incidents" else None
+                ),
+            )
+        )
+        heading = f"## {tier.upper()}" if tier else "## URGENT: EXTREME HAZARD"
+        assert heading in rendered
+        assert ("no official warning level" in rendered) is (tier is None)
 
 
 def test_alert_status_card_quiet_state_does_not_say_all_clear() -> None:

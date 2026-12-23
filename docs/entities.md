@@ -210,11 +210,13 @@ A failed complete feed (or no initial snapshot) makes the Home Assistant entity 
 | **Entity ID** | `sensor.abc_emergency_*_highest_hazard_severity` |
 | **State** | Highest raw hazard severity (`extreme`, `severe`, `moderate`, `minor`), `unclassified` (no recognised severity among the incidents counted), or `unknown` (no reading) |
 
-**Description:** State mode uses incidents in the state. Zone and Person modes use nearby incidents, based on the distance to each incident centre. Raw severity is independent of the Australian Warning System tier.
+**Description:** State mode uses incidents in the state. Zone and Person modes use incidents near the location and incidents whose warning area covers the location, even when the centre is far away. Raw severity is independent of the Australian Warning System tier.
 
-**A warning area can cover you even when this sensor says `unknown` or `minor`.** If the centre of an extreme hazard is outside your radius, this sensor can miss it or show the severity of a different, nearby incident. Check **Inside Emergency Zone** and its `incidents` list for covering hazards. Follow official warnings. An empty list is not proof of safety.
+**This sensor does not say which incident is the most severe, or whether it covers you.** Check **Inside Emergency Zone** and its `incidents` list for hazards that cover the location. Follow official warnings. An empty list is not proof of safety.
 
-**Untiered extreme:** With just one nearby extreme hazard and no official tier on a complete check, `active_alert` stays ON and `emergency_warning`, `watch_and_act` and `advice` stay OFF. Treat it as an urgent hazard: check the source instructions and follow the issuing authority. It is never an all-clear.
+**Before you update:** older releases counted only nearby incidents here, so automations that use this sensor can now run more often. Disable old copies of Emergency Briefing first: they can say “No active emergencies” when they run ([#281](https://github.com/troykelly/homeassistant-abcemergency/issues/281)).
+
+**Untiered extreme:** With just one extreme hazard, nearby or covering the location, and no official tier on a complete check, `active_alert` stays ON and `emergency_warning`, `watch_and_act` and `advice` stay OFF. Treat it as an urgent hazard: check the source instructions and follow the issuing authority. It is never an all-clear.
 
 ---
 

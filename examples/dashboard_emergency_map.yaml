@@ -58,6 +58,8 @@ views:
             content: |
               {% set sensor = 'sensor.abc_emergency_your_zone_nearest_incident' %}
               {% set incidents = state_attr('sensor.abc_emergency_your_zone_total_incidents', 'incidents') or [] %}
+              {# A warning area can cover the location while its centre is outside the radius. #}
+              {% set incidents = incidents + (state_attr('binary_sensor.abc_emergency_your_zone_inside_emergency_zone', 'incidents') or []) %}
               {% set extreme = incidents | selectattr('hazard_severity', 'eq', 'extreme') | list %}
               {% set untiered_extreme = extreme | rejectattr('official_warning_tier') | list | count > 0
                  or extreme | selectattr('official_warning_tier') | list | count == 0 %}

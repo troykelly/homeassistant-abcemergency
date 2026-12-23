@@ -1,4 +1,4 @@
-"""Native #278 acceptance: run with --runxfail to expose the outstanding gaps."""
+"""Native #278 acceptance for hazards that cover a location from a distant centre."""
 
 from pathlib import Path
 
@@ -22,8 +22,8 @@ def test_entity_guide_explains_the_distant_centre_exception() -> None:
     """Do not describe proximity readings as complete coverage of a location."""
     guide = (Path(__file__).parents[1] / "docs/entities.md").read_text(encoding="utf-8")
     hazard = guide.split("#### highest_hazard_severity", 1)[1].split("\n#### ", 1)[0]
-    assert "Zone and Person" in hazard and "nearby incidents" in hazard
-    assert "`unknown` or `minor`" in hazard and "Inside Emergency Zone" in hazard
+    assert "Zone and Person" in hazard and "cover the location" in hazard
+    assert "Inside Emergency Zone" in hazard and "not proof of safety" in hazard
     active = guide.split("### active_alert", 1)[1].split("### emergency_warning", 1)[0]
     person_mode = active.split("- **Person mode:**", 1)[1].split("\n", 1)[0]
     assert "inside any incident polygon" in person_mode
@@ -48,25 +48,7 @@ def _distant_cover() -> dict[str, object]:
     return cover
 
 
-class PersonAggregationGap(AssertionError):
-    """Only the known hazard severity gap, after Active Alert and all controls pass."""
-
-
-@pytest.mark.parametrize(
-    "scenario",
-    [
-        pytest.param(
-            "person",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=PersonAggregationGap,
-                reason="#278: radius-only Person hazard severity",
-            ),
-        ),
-        "zone",
-    ],
-    indirect=True,
-)
+@pytest.mark.parametrize("scenario", ["person", "zone"], indirect=True)
 @pytest.mark.parametrize("nearby", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
 async def test_distant_untiered_extreme(scenario: _Scenario, nearby: bool, reverse: bool) -> None:
@@ -74,8 +56,6 @@ async def test_distant_untiered_extreme(scenario: _Scenario, nearby: bool, rever
     hass = scenario.hass
     person = hass.states.get(_PERSON)
     assert person is not None
-    mode = scenario.coordinator.instance_type
-    assert mode in {"zone", "person"}
     entered = async_capture_events(hass, "abc_emergency_entered_polygon")
     exited = async_capture_events(hass, "abc_emergency_exited_polygon")
     cover = _distant_cover()
@@ -114,38 +94,52 @@ async def test_distant_untiered_extreme(scenario: _Scenario, nearby: bool, rever
     assert state("sensor", "highest_hazard_severity") == ("minor" if nearby else "unknown")
     assert len(entered) == len(exited) == 1
     assert hass.states.get(_PERSON) is person
-    proximity = "minor" if nearby else "unknown"
-    assert [active for active, _ in observed] == ["on", "on"]
-    severities = [severity for _, severity in observed]
-    if mode == "zone":
-        # Preserve the existing Zone contract. Its hazard sensor is proximity-only.
-        assert severities == [proximity] * 2
-        return
-    if severities == [proximity] * 2:
-        raise PersonAggregationGap(f"Expected extreme while inside, got {severities}")
-    assert severities == ["extreme"] * 2
+    assert observed == [("on", "extreme")] * 2
 
 
-async def test_person_active_alert_stays_on_until_a_complete_miss(scenario: _Scenario) -> None:
-    """A gap in the feed or the fix is never reported as Active Alert off."""
+@pytest.mark.parametrize("scenario", ["person", "zone"], indirect=True)
+async def test_covering_hazard_is_kept_until_a_complete_miss(scenario: _Scenario) -> None:
+    """A gap in the feed or the fix never lowers the alert or the hazard severity."""
     hass = scenario.hass
     state = scenario.state
-    assert state("binary_sensor", "active_alert") == "off"
+    person = scenario.coordinator.instance_type == "person"
+
+    def readings() -> tuple[str, str]:
+        return state("binary_sensor", "active_alert"), state("sensor", "highest_hazard_severity")
+
+    assert readings() == ("off", "unknown")
     await scenario.poll(_response(_distant_cover()))
-    assert state("binary_sensor", "active_alert") == "on"
+    assert readings() == ("on", "extreme")
 
     await scenario.poll(_response(MALFORMED))
     assert scenario.coordinator.data.feed_incomplete
-    assert state("binary_sensor", "active_alert") == "on"
+    assert readings() == ("on", "extreme")
 
-    hass.states.async_set(_PERSON, "unavailable")
-    await scenario.poll(_response())
-    assert state("binary_sensor", "active_alert") == "unavailable"
-
-    hass.states.async_set(_PERSON, "home", _FIX)
-    await scenario.poll(_response(_distant_cover()))
-    assert state("binary_sensor", "active_alert") == "on"
+    if person:
+        hass.states.async_set(_PERSON, "unavailable")
+        await scenario.poll(_response())
+        assert readings() == ("unavailable", "unavailable")
+        hass.states.async_set(_PERSON, "home", _FIX)
+        await scenario.poll(_response(_distant_cover()))
+        assert readings() == ("on", "extreme")
 
     await scenario.poll(_response())
     assert not scenario.coordinator.data.feed_incomplete
-    assert state("binary_sensor", "active_alert") == "off"
+    assert readings() == ("off", "unknown")
+
+
+@pytest.mark.parametrize("scenario", ["person", "zone"], indirect=True)
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_covering_extreme_is_not_hidden_by_a_report_with_the_same_id(
+    scenario: _Scenario, reverse: bool
+) -> None:
+    """Read severity before one report per ID is chosen for display (#278)."""
+    advice = _distant_cover()
+    advice["alertLevelInfoPrepared"] = {"text": "Advice", "level": "moderate", "style": "moderate"}
+    records = [_distant_cover(), advice]
+    await scenario.poll(_response(*(records[::-1] if reverse else records)))
+    data = scenario.coordinator.data
+    assert data.conflicting_source_ids == {"cover"}
+    (shown,) = data.containing_incidents
+    assert shown.hazard_severity == "moderate" and shown.official_warning_tier == "Advice"
+    assert scenario.state("sensor", "highest_hazard_severity") == "extreme"

@@ -189,6 +189,9 @@ class CoordinatorData:
             or None before the first success. Separate from incident update times.
         feed_complete: Whether all source records could be parsed.
         feed_incomplete: Whether source data may omit warnings or records.
+        counts_unchecked: True from when a Person is outside the supported area,
+            where nothing is checked, until the next complete check. A zero count
+            here is not a result, so count sensors report unknown (#287).
     """
 
     incidents: list[EmergencyIncident] = field(default_factory=list)
@@ -215,6 +218,7 @@ class CoordinatorData:
     last_successful_feed_check: datetime | None = None
     alert_unclassified: bool = False
     feed_incomplete: bool = False
+    counts_unchecked: bool = False
     # A malformed refresh makes borrowed containment evidence unsafe until a
     # subsequent complete refresh validates it again (#298).
     malformed_feed: bool = False

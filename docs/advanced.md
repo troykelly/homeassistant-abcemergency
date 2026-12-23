@@ -284,10 +284,15 @@ class EmergencyMonitor(hass.Hass):
         extreme with no official tier (an untiered extreme hazard), so check
         it before relaxing anything (issue #174).
         """
-        incidents = (
-            self.get_state("sensor.abc_emergency_home_nearby_incidents", attribute="incidents")
-            or []
-        )
+        # A warning area can cover you while its centre is outside your radius.
+        incidents = [
+            incident
+            for entity in (
+                "sensor.abc_emergency_home_nearby_incidents",
+                "binary_sensor.abc_emergency_home_inside_emergency_zone",
+            )
+            for incident in self.get_state(entity, attribute="incidents") or []
+        ]
         untiered_extreme = any(
             incident.get("hazard_severity") == "extreme"
             and not incident.get("official_warning_tier")

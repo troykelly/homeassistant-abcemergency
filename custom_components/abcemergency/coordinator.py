@@ -1540,6 +1540,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             data = replace(
                 data,
                 ambiguous_ids=data.ambiguous_ids or self.data.ambiguous_ids,
+                # A check with a gap cannot turn "not checked" into 0 (#287).
+                counts_unchecked=data.counts_unchecked or self.data.counts_unchecked,
                 conflicting_source_ids=(
                     data.conflicting_source_ids | self.data.conflicting_source_ids
                 ),
@@ -2282,6 +2284,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     location_available=True,
                     feed_incomplete=True,
                     alert_unclassified=True,
+                    # Nothing was requested, so the zeros are not a check (#287).
+                    counts_unchecked=True,
                     current_latitude=latitude,
                     current_longitude=longitude,
                 )
@@ -2638,7 +2642,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Determine compatibility alert level and explicit official AWS tier.
         highest_alert_level = self._get_highest_alert_level(nearby_observations)
         highest_official_warning_tier = self._get_highest_official_warning_tier(nearby_observations)
-        highest_severity = highest_hazard_severity([i.hazard_severity for i in nearby_observations])
+        # Read every observation, not one winner per ID. A hazard that covers the
+        # location counts even when its centre is outside the radius (#278).
+        highest_severity = highest_hazard_severity(
+            [i.hazard_severity for i in (*nearby_observations, *covering)]
+        )
 
         # Count incidents by type (for nearby incidents)
         incidents_by_type: dict[str, int] = {}

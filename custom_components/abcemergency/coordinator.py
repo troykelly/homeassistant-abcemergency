@@ -111,7 +111,7 @@ from .helpers import (
     sanitize_web_url,
 )
 from .helpers_geo import check_incident_containment, prepare_incident_geometry
-from .models import Coordinate, CoordinatorData, EmergencyIncident
+from .models import Coordinate, CoordinatorData, DiagnosticCounts, EmergencyIncident
 from .notification import AnnouncedWarnings, select_notification_incident
 from .warning_levels import (
     abc_local_radio_url,
@@ -748,8 +748,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Last time an ABC response was fetched and processed successfully (UTC).
         # Not advanced by failed requests, parse failures, or skipped GPS polls.
         self._last_successful_feed_check: datetime | None = None
-        # Last snapshot that listed warnings, for diagnostics only (#253)
-        self.seen_snapshot: CoordinatorData | None = None
+        # Keep only redacted counts across gaps, never an earlier fix (#276).
+        self.seen_snapshot: DiagnosticCounts | None = None
 
         # Containment tracking for enter/exit events
         # Maps incident ID to its previous containment state (was_containing, alert_level)
@@ -1380,7 +1380,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if not self.last_update_success or data is None or not data.location_available:
             return
         if data.total_count or data.containing_incidents:
-            self.seen_snapshot = data
+            self.seen_snapshot = DiagnosticCounts.from_data(data)
         elif not data.feed_incomplete:
             self.seen_snapshot = None
 

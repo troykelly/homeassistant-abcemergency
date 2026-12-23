@@ -7,7 +7,9 @@ A data gap must never read as "no warnings".
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
+import weakref
 from collections.abc import Generator
 from pathlib import Path
 from unittest.mock import DEFAULT, AsyncMock, patch
@@ -1222,6 +1224,31 @@ async def test_first_failure_reason_is_recorded_at_refresh_time(
     hass.states.async_remove(PERSON)
 
     assert (await _report(hass, entry))["coverage_reason"] == "connection_failed"
+
+
+async def test_earlier_counts_release_person_snapshot(
+    hass: HomeAssistant, fetch: AsyncMock
+) -> None:
+    """Diagnostics must not pin a previous fix or raw warning after departure."""
+    warning = _emergency()
+    warning["eventLabelPrepared"] = {"icon": "fire", "labelText": "Wallaby -33.8 Quokka"}
+    fetch.return_value = _response(warning)
+    _place_person(hass, LATITUDE, LONGITUDE)
+    entry = _person_entry()
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    snapshot = weakref.ref(coordinator.data)
+    incident = weakref.ref(coordinator.data.incidents[0])
+    assert "Wallaby" in coordinator.data.incidents[0].event_type
+    _place_person(hass, 51.5, -0.12)
+    await _refresh(hass, entry)
+    report = await _report(hass, entry)
+    assert report["counts_basis"] == "earlier_check"
+    assert report["incidents_by_type"] == {"unrecognised": 1}
+    await hass.async_add_executor_job(gc.collect)
+    assert snapshot() is None
+    assert incident() is None
+    assert "Wallaby" not in repr(coordinator.seen_snapshot)
 
 
 @pytest.mark.parametrize("then_fail", [False, True])

@@ -126,3 +126,20 @@ async def test_covering_hazard_is_kept_until_a_complete_miss(scenario: _Scenario
     await scenario.poll(_response())
     assert not scenario.coordinator.data.feed_incomplete
     assert readings() == ("off", "unknown")
+
+
+@pytest.mark.parametrize("scenario", ["person", "zone"], indirect=True)
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_covering_extreme_is_not_hidden_by_a_report_with_the_same_id(
+    scenario: _Scenario, reverse: bool
+) -> None:
+    """Read severity before one report per ID is chosen for display (#278)."""
+    advice = _distant_cover()
+    advice["alertLevelInfoPrepared"] = {"text": "Advice", "level": "moderate", "style": "moderate"}
+    records = [_distant_cover(), advice]
+    await scenario.poll(_response(*(records[::-1] if reverse else records)))
+    data = scenario.coordinator.data
+    assert data.conflicting_source_ids == {"cover"}
+    (shown,) = data.containing_incidents
+    assert shown.hazard_severity == "moderate" and shown.official_warning_tier == "Advice"
+    assert scenario.state("sensor", "highest_hazard_severity") == "extreme"

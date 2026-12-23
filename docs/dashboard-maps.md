@@ -43,6 +43,9 @@ A marker is only deleted during a complete check.
   your location or did when last checked.
 - A marker of another ABC Emergency entry or of another integration, or one
   whose owner the integration cannot confirm.
+- A marker created by a release before v0.4.4. Its entity ID came from the
+  headline, so the integration cannot tell it from one that you renamed. Delete
+  it yourself in **Settings → Devices & services → Entities**.
 
 **How to keep a marker.** Rename it, or change any other setting listed
 above, in **Settings → Devices & services → Entities**. It is then never

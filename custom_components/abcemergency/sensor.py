@@ -58,8 +58,8 @@ class ABCEmergencySensorEntityDescription(SensorEntityDescription):
     # unavailable (which would hide that explicit unknown behind a blank
     # dashboard tile). See issue #148, review finding 1.
     reports_own_unknown: bool = False
-    # A warning count. It is unknown, not 0, when no feed was checked for the
-    # monitored location: a Person outside the supported area (#287).
+    # A warning count. It is unknown, not 0, from when a Person is outside the
+    # supported area until the next complete check (#287).
     unchecked_unknown: bool = False
 
 
@@ -558,10 +558,11 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         rather than the coordinator's own stale success-time snapshot.
         """
         data = self._effective_data()
-        if self.entity_description.unchecked_unknown and data.counts_unchecked:
-            # Nothing was checked: 0 would be a false all-clear (#287).
+        value = self.entity_description.value_fn(data)
+        if self.entity_description.unchecked_unknown and data.counts_unchecked and value == 0:
+            # Nothing was fully checked: 0 would be a false all-clear (#287).
             return None
-        return self.entity_description.value_fn(data)
+        return value
 
     def _effective_data(self) -> CoordinatorData:
         """Return the data value_fn/attr_fn should read for this sensor.

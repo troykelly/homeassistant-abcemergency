@@ -1499,6 +1499,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             data = replace(
                 data,
                 ambiguous_ids=data.ambiguous_ids or self.data.ambiguous_ids,
+                # A check with a gap cannot turn "not checked" into 0 (#287).
+                counts_unchecked=data.counts_unchecked or self.data.counts_unchecked,
                 conflicting_source_ids=(
                     data.conflicting_source_ids | self.data.conflicting_source_ids
                 ),

@@ -70,7 +70,7 @@ ABC Emergency only covers Australia. When a tracked Person is outside the suppor
 
 `unknown` means "not checked". It does not mean "no warnings". Use a local warning service while you are away.
 
-When the Person comes back, the first complete check shows the real numbers again, including a real `0`. If that check fails, the counts are `unavailable` until a check succeeds. Earlier versions showed `0` while the Person was away. Zone and State entries do not change. A failed or partial check inside Australia, and a lost GPS fix, still behave as before.
+When the Person comes back, the first complete check shows the real numbers again, including a real `0`. An incomplete check shows a count only for warnings that it found; the other counts stay `unknown`. If a check fails, the counts are `unavailable` until a check succeeds. Earlier versions showed `0` while the Person was away. Zone and State entries do not change. A failed or partial check inside Australia, and a lost GPS fix, still behave as before.
 
 The binary sensors, Warning State and the `containing_count`, `inside_polygon` and `nearby_count` attributes do not change. While the Person is away, the binary sensors are `unavailable` and Warning State is `unknown`. The count attributes can still read `0` or `false`: do not treat them as a result.
 

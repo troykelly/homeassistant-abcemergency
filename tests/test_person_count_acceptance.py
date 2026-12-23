@@ -215,6 +215,42 @@ async def test_failed_check_on_return_is_not_zero(hass: HomeAssistant) -> None:
         assert _counts(hass, entry) == ADVICE
 
 
+@pytest.mark.parametrize("prior_warning", [False, True])
+@pytest.mark.parametrize("gps_gap", [False, True])
+async def test_incomplete_check_on_return_is_not_zero(
+    hass: HomeAssistant, prior_warning: bool, gps_gap: bool
+) -> None:
+    """An incomplete check can show what it found, but cannot turn unknown into 0."""
+    entry = _person_entry()
+    fetch = AsyncMock(return_value=_response(_emergency()) if prior_warning else _response())
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client:
+        client.return_value.async_get_emergencies_by_state = fetch
+        _place_person(hass, LATITUDE, LONGITUDE)
+        await _load(hass, entry)
+        _place_person(hass, 51.5, -0.12)
+        await _refresh(hass, entry)
+        assert _counts(hass, entry) == UNKNOWN
+        if gps_gap:
+            _place_person(hass, None, None)
+            await _refresh(hass, entry)
+            assert _counts(hass, entry) == UNAVAILABLE
+        _place_person(hass, LATITUDE, LONGITUDE)
+        fetch.return_value = _response(MALFORMED)
+        for _ in range(2):
+            await _refresh(hass, entry)
+            assert _counts(hass, entry) == UNKNOWN
+        fetch.return_value = _response(MALFORMED, _emergency())
+        await _refresh(hass, entry)
+        assert _counts(hass, entry) == tuple("1" if n == "1" else "unknown" for n in ADVICE)
+        fetch.return_value = _response()
+        await _refresh(hass, entry)
+        assert _counts(hass, entry) == EMPTY
+        # Once a complete check has published a real 0, the usual rules apply.
+        fetch.return_value = _response(MALFORMED)
+        await _refresh(hass, entry)
+        assert _counts(hass, entry) == EMPTY
+
+
 async def test_gps_loss_abroad_then_jitter_stays_unknown(hass: HomeAssistant) -> None:
     """GPS loss is unavailable; a later fix abroad, even 50 m away, is unknown again."""
     entry = _person_entry()

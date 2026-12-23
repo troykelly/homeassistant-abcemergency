@@ -439,7 +439,7 @@ Diagnostics compare the person and location source as well as the coordinates an
 
 ### Marker registry counts
 
-`marker_registry` counts the `geo_location` registry rows that belong to this entry. It is read-only and removes nothing.
+`marker_registry` counts the `geo_location` registry rows that belong to this entry. The report itself is read-only. Unchanged markers whose incident no complete check listed for 30 days are deleted automatically; see [Old markers are deleted after 30 days](dashboard-maps.md#old-markers-are-deleted-after-30-days).
 
 | Key | Meaning |
 |-----|---------|

@@ -117,6 +117,7 @@ from .helpers_geo import (
     check_incident_containment,
     prepare_incident_geometry,
 )
+from .marker_absence import MarkerAbsenceLedger
 from .models import Coordinate, CoordinatorData, DiagnosticCounts, EmergencyIncident
 from .notification import AnnouncedWarnings, select_notification_incident
 from .warning_levels import (
@@ -756,6 +757,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._persisted_covering_ids: set[str] | None = set()
         self._history_removed: bool = False
         self._first_refresh: bool = True
+        # Absence of unchanged markers from complete checks (#124). Saved with
+        # the history above, never in a store of its own.
+        self.marker_absence = MarkerAbsenceLedger()
+        self._persisted_marker_absence: tuple[dict[str, str], list[str]] = ({}, [])
 
         # Last time an ABC response was fetched and processed successfully (UTC).
         # Not advanced by failed requests, parse failures, or skipped GPS polls.
@@ -976,6 +981,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             else None
         )
         self._persisted_covering_ids = self._covering_ids
+        self.marker_absence.load(data.get("marker_absent_since"), data.get("marker_checked"))
+        self._persisted_marker_absence = self.marker_absence.export()
 
         # Handle v2 format: dict with timestamps
         if "seen_incidents" in data and isinstance(data["seen_incidents"], dict):
@@ -1047,13 +1054,21 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     async def _checkpoint_seen_incidents(self) -> None:
         """Write accepted history while holding the history lock."""
-        if not self._history_needs_checkpoint():
+        marker_absence = self.marker_absence.export()
+        if (
+            not self._history_needs_checkpoint()
+            and marker_absence == self._persisted_marker_absence
+        ):
             return
         snapshot = dict(self._seen_incidents)
         covering = self._covering_ids
         history: dict[str, dict[str, str] | list[str]] = {"seen_incidents": snapshot}
         if covering is not None and self._instance_type != INSTANCE_TYPE_STATE:
             history["covering_ids"] = sorted(covering)
+        absent_since, marker_checked = marker_absence
+        if marker_checked:
+            history["marker_absent_since"] = absent_since
+            history["marker_checked"] = marker_checked
         try:
             await self._store.async_save(history)
         except WriteError as err:
@@ -1061,7 +1076,33 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             return
         self._persisted_seen_incidents = snapshot
         self._persisted_covering_ids = covering
+        self._persisted_marker_absence = marker_absence
         self._has_persisted_seen_incidents = True
+
+    async def async_save_marker_absence(self) -> None:
+        """Persist the marker absence ledger with the incident history (#124).
+
+        Incident history keeps its own retry schedule; only a changed ledger
+        writes from here.
+        """
+        if self.marker_absence.export() != self._persisted_marker_absence:
+            await self._save_seen_incidents()
+
+    @property
+    def history_retired(self) -> bool:
+        """Whether this coordinator's entry is unloading or has unloaded."""
+        return self._history_removed
+
+    @property
+    def covering_ids(self) -> frozenset[str] | None:
+        """IDs that covered the location when last proven; None if unknown (#253)."""
+        covering = self._covering_ids
+        return None if covering is None else frozenset(covering)
+
+    @property
+    def previously_containing_ids(self) -> frozenset[str]:
+        """IDs whose last containment state was inside the location."""
+        return frozenset(self._previously_containing_incidents)
 
     def _history_needs_checkpoint(self) -> bool:
         return (

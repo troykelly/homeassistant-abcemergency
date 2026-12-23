@@ -324,7 +324,12 @@ async def test_failed_feed_renders_unavailable_not_a_stale_no_alert(
     from homeassistant.helpers.update_coordinator import UpdateFailed
 
     mock_client.async_get_emergencies_by_state = AsyncMock(
-        return_value={**_state_response("minor", "AUREMER-empty"), "emergencies": []}
+        # Clear both lists: map data without its card is an incomplete check (#476).
+        return_value={
+            **_state_response("minor", "AUREMER-empty"),
+            "emergencies": [],
+            "features": [],
+        }
     )
     coordinator = ABCEmergencyCoordinator(
         hass,

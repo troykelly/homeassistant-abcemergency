@@ -17,7 +17,7 @@ feed check** sensor instead. A successful check does not guarantee full coverage
 
 ## Old markers are deleted after 30 days
 
-Markers for incidents that leave the results used to stay in Home Assistant
+Markers for incidents that left the results used to stay in Home Assistant
 forever, as `unavailable` entities. The integration now deletes an unchanged
 marker once no complete check has listed its incident for 30 days (#124).
 
@@ -30,15 +30,25 @@ partial or unreadable checks, and checks while a person's location is unknown
 or outside Australia, do not count towards the 30 days. If there is no
 complete check for more than a day, for example while Home Assistant is off or
 ABC is unreachable, the 30 days start again. They also start again if the
-system clock moves backwards or jumps. A marker that already existed before
-this change starts its 30 days at the first complete check after you update.
-A marker is only deleted during a complete check.
+system clock moves backwards by more than five minutes, or jumps forward by
+more than five minutes while Home Assistant is running. Daylight saving and
+time zone changes do not affect the count. A marker that already existed
+before this change starts its 30 days at the first complete check after you
+update. The first complete check after Home Assistant starts or the entry
+reloads never deletes anything; a deletion needs a second one.
 
 **What is never deleted.**
 
-- A marker you changed in any way: its name, icon, entity ID, area, labels,
-  aliases, categories, device class, voice assistant exposure, options, or
-  disabling or hiding it. A `customize:` entry for it also counts.
+- A marker you changed. That is: its name, icon, area, labels, aliases,
+  categories or device class is set, its options hold any setting other than
+  Home Assistant's default "not exposed" to a voice assistant, or a
+  `customize:` entry names it.
+- A marker that is disabled or hidden, for as long as it stays disabled or
+  hidden. Enable and show it again and it can be deleted.
+- A marker whose entity ID is not exactly the one the integration created.
+  That includes one with an added number such as `_2`: Home Assistant adds
+  numbers itself when an ID is already taken, so the integration cannot tell
+  them from your renames and keeps them all.
 - A marker whose incident is currently listed, or whose warning area covers
   your location or did when last checked.
 - A marker of another ABC Emergency entry or of another integration, or one
@@ -47,9 +57,11 @@ A marker is only deleted during a complete check.
   headline, so the integration cannot tell it from one that you renamed. Delete
   it yourself in **Settings → Devices & services → Entities**.
 
-**How to keep a marker.** Rename it, or change any other setting listed
-above, in **Settings → Devices & services → Entities**. It is then never
-deleted automatically.
+**How to keep a marker.** Rename it, or set its icon, area or a label, in
+**Settings → Devices & services → Entities**. It is then never deleted
+automatically. Disabling or hiding it keeps it only while it stays that way.
+Exposing it to a voice assistant also keeps it; turning exposure off again
+does not, because that is the default.
 
 **What it means.** Deleting a marker does not mean the incident has ended.
 ABC can leave out a warning that is still active, and a zone or person radius

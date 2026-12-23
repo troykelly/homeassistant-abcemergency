@@ -217,3 +217,121 @@ def test_load_then_observe_keeps_the_stored_start() -> None:
     ledger.load({UID: T0.isoformat()}, [(T0 + timedelta(hours=20)).isoformat()])
     ledger.observe(T0 + timedelta(hours=30), 1.0, {UID})
     assert ledger.since(UID) == T0
+
+
+def test_backwards_wall_clock_after_restart_restarts_the_clock() -> None:
+    """After a restart only the wall clock is known: a step back must restart.
+
+    With no monotonic reading from this process, nothing else catches it.
+    """
+    ledger = MarkerAbsenceLedger()
+    _run(ledger, 29.5)
+    restarted = MarkerAbsenceLedger()
+    restarted.load(*ledger.export())
+    last = T0 + timedelta(days=29, hours=12)
+    earlier = last - CLOCK_JUMP_TOLERANCE - timedelta(minutes=1)
+    assert restarted.observe(earlier, 5.0, {UID}) == set()
+    assert restarted.since(UID) == earlier
+
+
+def test_backwards_step_within_tolerance_after_restart_keeps_the_clock() -> None:
+    """A step back smaller than the tolerance is a correction, not a jump."""
+    ledger = MarkerAbsenceLedger()
+    _run(ledger, 29.5)
+    restarted = MarkerAbsenceLedger()
+    restarted.load(*ledger.export())
+    last = T0 + timedelta(days=29, hours=12)
+    assert restarted.observe(last - CLOCK_JUMP_TOLERANCE / 2, 5.0, {UID}) == set()
+    assert restarted.since(UID) == T0
+
+
+def test_is_due_rejects_a_clock_far_behind_the_last_check() -> None:
+    """Even 30 days after the start, a time well before the last check is not trusted."""
+    ledger = MarkerAbsenceLedger()
+    _run(ledger, 40)
+    last = T0 + timedelta(days=40)
+    behind = last - timedelta(days=5)
+    assert behind - T0 >= RETIRE_AFTER
+    assert not ledger.is_due(UID, behind)
+    assert ledger.is_due(UID, last - CLOCK_JUMP_TOLERANCE)
+
+
+def test_load_needs_exactly_one_check_time() -> None:
+    """Two check times are a hand edit or corruption, even if the first is valid."""
+    ledger = MarkerAbsenceLedger()
+    valid = (T0 + timedelta(days=1)).isoformat()
+    ledger.load({UID: T0.isoformat()}, [valid, valid])
+    assert len(ledger) == 0
+    ledger.load({UID: T0.isoformat()}, [valid])
+    assert len(ledger) == 1
+
+
+def test_local_times_across_dst_count_elapsed_time() -> None:
+    """Sydney wall time gains an hour on 4 October 2026; 30 wall days are not 30 days.
+
+    Python subtracts datetimes with the same tzinfo as wall times, so local
+    times must be converted before they are compared.
+    """
+    from zoneinfo import ZoneInfo
+
+    sydney = ZoneInfo("Australia/Sydney")
+    start = datetime(2026, 9, 20, 12, tzinfo=sydney)
+    ledger = MarkerAbsenceLedger()
+    ledger.observe(start, 0.0, {UID})
+    # 59 twelve-hour steps, then 11.5 hours: 30 minutes short of 30 days.
+    steps = [timedelta(hours=12)] * 59 + [timedelta(hours=11, minutes=30)]
+    elapsed = timedelta(0)
+    due: set[str] = set()
+    for step in steps:
+        elapsed += step
+        now = (start.astimezone(UTC) + elapsed).astimezone(sydney)
+        due = ledger.observe(now, elapsed.total_seconds(), {UID})
+    assert elapsed == RETIRE_AFTER - timedelta(minutes=30)
+    # The same local times subtract to more than 30 days of wall clock.
+    assert now - start > RETIRE_AFTER
+    assert due == set()
+    assert not ledger.is_due(UID, now)
+    assert ledger.since(UID) == start
+    assert ledger.export()[1][0].endswith("+00:00")
+
+
+def test_load_drops_implausibly_old_starts() -> None:
+    """A start older than any running clock could be is corruption or a hand edit.
+
+    A candidate is deleted 30 days after its start, and a gap of more than a
+    day restarts it, so no stored start can be older than that before the
+    last check.
+    """
+    last = T0 + timedelta(days=400)
+    ledger = MarkerAbsenceLedger()
+    oldest = last - RETIRE_AFTER - MAX_CHECK_GAP
+    ledger.load(
+        {
+            UID: (oldest - timedelta(seconds=1)).isoformat(),
+            OTHER: oldest.isoformat(),
+        },
+        [last.isoformat()],
+    )
+    assert ledger.since(UID) is None
+    assert ledger.since(OTHER) == oldest
+
+
+def test_stored_offsets_are_read_as_instants() -> None:
+    """A stored time with any offset is the same instant in UTC."""
+    ledger = MarkerAbsenceLedger()
+    local = (T0 + timedelta(hours=11)).isoformat().replace("+00:00", "+11:00")
+    ledger.load({UID: T0.isoformat()}, [local])
+    assert ledger.observe(T0 + timedelta(hours=12), 0.0, {UID}) == set()
+    assert ledger.since(UID) == T0
+
+
+def test_is_due_accepts_local_time() -> None:
+    """is_due compares instants: a local time equal to a UTC one gives the same answer."""
+    from zoneinfo import ZoneInfo
+
+    ledger = MarkerAbsenceLedger()
+    _run(ledger, 30)
+    now = T0 + timedelta(days=30)
+    local = now.astimezone(ZoneInfo("Australia/Sydney"))
+    assert ledger.is_due(UID, local)
+    assert not ledger.is_due(UID, local - timedelta(minutes=1))

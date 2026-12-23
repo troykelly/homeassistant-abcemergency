@@ -889,20 +889,26 @@ async def test_refresh_during_a_sweep_waits_for_it(
     assert saves == 1
 
 
-async def test_marker_with_live_state_is_not_a_candidate(
+async def test_marker_with_live_state_is_kept(
     hass: HomeAssistant, client: MagicMock, clock: Clock
 ) -> None:
-    """A row whose entity shows a live state is in use and is not a candidate."""
+    """A row whose entity shows a live state at deletion time is in use and is kept."""
     harness = await _state_harness(hass, client, clock)
     entity_id = str(harness.entity_id(GONE))
-    registry = er.async_get(hass)
-    row = registry.async_get(entity_id)
-    assert row is not None
-    retirement = hass.data[marker_retirement._RETIREMENTS][harness.entry.entry_id]
-    assert retirement._candidate(registry, row, set()) == GONE
-    hass.states.async_set(entity_id, "12.0")
-    assert retirement._candidate(registry, row, set()) is None
-    assert retirement._candidate(registry, row, {GONE}) is None
+    await harness.polls(clock, 29.75)
+    coordinator = hass.data[DOMAIN][harness.entry.entry_id]
+    original = coordinator.marker_absence.observe
+
+    def observe_then_show(*args: Any) -> set[str]:
+        due = original(*args)
+        assert due == {harness.uid(GONE)}
+        hass.states.async_set(entity_id, "12.0")
+        return due
+
+    with patch.object(coordinator.marker_absence, "observe", observe_then_show):
+        clock.advance(timedelta(hours=6))
+        await harness.poll()
+    assert harness.entity_id(GONE) == entity_id
 
 
 async def test_stop_without_a_running_sweep(hass: HomeAssistant) -> None:
@@ -986,3 +992,28 @@ async def test_row_changed_between_check_and_deletion_is_kept(
         await harness.poll()
     assert removed == []
     assert (registry.async_get(entity_id) is not None) == (change == "rename")
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["legacy", "scoped"])
+@pytest.mark.parametrize("suffix", ["_2", "_7"])
+async def test_entity_id_with_an_added_number_is_kept(
+    hass: HomeAssistant, client: MagicMock, clock: Clock, scoped: bool, suffix: str
+) -> None:
+    """A rename to <generated>_N looks like a Core collision suffix; keep it either way."""
+    if scoped:
+        owner = MockConfigEntry(domain=DOMAIN, entry_id="issue124_owner", unique_id="owner")
+        owner.add_to_hass(hass)
+        er.async_get(hass).async_get_or_create(
+            "geo_location", DOMAIN, f"Mock Title_{GONE}", config_entry=owner
+        )
+    harness = await _state_harness(hass, client, clock)
+    registry = er.async_get(hass)
+    uid = (scoped_marker_prefix(ENTRY_ID) + GONE.encode().hex()) if scoped else harness.uid(GONE)
+    entity_id = str(registry.async_get_entity_id("geo_location", DOMAIN, uid))
+    row = registry.async_get(entity_id)
+    assert row is not None
+    assert row.config_entry_id == ENTRY_ID
+    registry.async_update_entity(entity_id, new_entity_id=entity_id + suffix)
+    await hass.async_block_till_done()
+    await harness.polls(clock, 31)
+    assert registry.async_get(entity_id + suffix) is not None

@@ -39,6 +39,18 @@ def test_dashboard_guide_explains_deletion() -> None:
         "#124",
     ):
         assert phrase.lower() in section.lower(), phrase
+    # Review of #124: suffixed IDs are kept, and disabling or hiding only
+    # protects while it lasts.
+    for phrase in (
+        "an added number such as `_2`",
+        "keeps them all",
+        "for as long as it stays disabled or hidden",
+        "Disabling or hiding it keeps it only while it stays that way",
+        "Daylight saving and time zone changes do not affect the count",
+        "never deletes anything; a deletion needs a second one",
+    ):
+        assert phrase.lower() in section.lower(), phrase
+    assert "any way" not in section
     assert not re.search(r"\b\d+\.\d+\.\d+\b", section)
 
 
@@ -57,6 +69,15 @@ def test_changelog_entry_names_the_effect() -> None:
     entry = next(
         line for line in unreleased.splitlines() if "**Unchanged map markers are deleted" in line
     )
-    for phrase in ("30 days", "#124", "dashboards", "automations", "not deleted", "ended"):
+    for phrase in (
+        "30 days",
+        "#124",
+        "dashboards",
+        "automations",
+        "not deleted",
+        "ended",
+        "added number",
+        "while they stay disabled or hidden",
+    ):
         assert phrase in entry.lower(), phrase
     assert not re.search(r"\bv?\d+\.\d+\.\d+\b", entry)

@@ -14,7 +14,7 @@ stored, and the ledger never holds a row that is not a current candidate.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 # Owner decision, 23 December 2026: unchanged markers go after 30 days.
 RETIRE_AFTER = timedelta(days=30)
@@ -27,14 +27,14 @@ CLOCK_JUMP_TOLERANCE = timedelta(minutes=5)
 
 
 def _parse(value: object) -> datetime | None:
-    """Return an aware time, or None for anything else."""
+    """Return an aware time in UTC, or None for anything else."""
     if not isinstance(value, str):
         return None
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError:
         return None
-    return parsed if parsed.tzinfo is not None else None
+    return parsed.astimezone(UTC) if parsed.tzinfo is not None else None
 
 
 class MarkerAbsenceLedger:
@@ -66,9 +66,12 @@ class MarkerAbsenceLedger:
         last = _parse(checked[0])
         if last is None or not isinstance(since, Mapping):
             return
+        # A running clock is never older than this: its row is deleted after
+        # 30 days, or restarts after a gap. Anything older is not evidence.
+        oldest = last - RETIRE_AFTER - MAX_CHECK_GAP
         for key, value in since.items():
             start = _parse(value)
-            if isinstance(key, str) and start is not None and start <= last:
+            if isinstance(key, str) and start is not None and oldest <= start <= last:
                 self._since[key] = start
         self._checked = self._recorded = last
 
@@ -95,6 +98,8 @@ class MarkerAbsenceLedger:
         Returns:
             Rows whose absence has run for ``RETIRE_AFTER`` without a break.
         """
+        # Subtracting two local times with one tzinfo ignores DST changes.
+        now = now.astimezone(UTC)
         absent_ids = set(absent)
         continuous = self._checked is not None and self._continuous(now, mono)
         previous = self._since if continuous else {}
@@ -127,6 +132,7 @@ class MarkerAbsenceLedger:
     def is_due(self, unique_id: str, now: datetime) -> bool:
         """Whether the row is still due at deletion time on this clock."""
         start = self._since.get(unique_id)
+        # Stored times are UTC, so mixed-zone arithmetic below is exact.
         return (
             start is not None
             and self._checked is not None

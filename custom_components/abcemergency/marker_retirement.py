@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from time import monotonic
@@ -160,14 +159,17 @@ class MarkerIdentity:
             self.scoped + incident_id.encode().hex()
         }
 
-    def default_object_ids(self, row: er.RegistryEntry, incident_id: str) -> set[str]:
-        """Return the object IDs Home Assistant generates for this row."""
+    def default_entity_id(self, row: er.RegistryEntry, incident_id: str) -> str:
+        """Return the entity ID this integration requests for the row.
+
+        Core stores a collision suffix (``_2``) exactly like a user rename, so
+        a suffixed row is kept, as is one named by an old release from its
+        headline: neither can be told apart from a rename.
+        """
+        requested = f"geo_location.{slugify(self.source_prefix + incident_id)}"
         if row.unique_id.startswith(self.scoped):
-            requested = f"geo_location.{slugify(self.source_prefix + incident_id)}"
-            return {scoped_marker_entity_id(requested, row.unique_id).partition(".")[2]}
-        # A row named any other way (for example from a headline by an old
-        # release) cannot be told apart from a rename, so it is kept.
-        return {slugify(row.unique_id)}
+            return scoped_marker_entity_id(requested, row.unique_id)
+        return f"geo_location.{slugify(row.unique_id)}"
 
 
 def _default_aliases() -> list[object]:
@@ -180,9 +182,7 @@ def is_untouched(
     hass: HomeAssistant, row: er.RegistryEntry, identity: MarkerIdentity, incident_id: str
 ) -> bool:
     """Whether a marker row is exactly what Home Assistant and this entry created."""
-    object_id = row.entity_id.partition(".")[2]
-    defaults = identity.default_object_ids(row, incident_id)
-    if object_id not in defaults and re.sub(r"_\d+$", "", object_id) not in defaults:
+    if row.entity_id != identity.default_entity_id(row, incident_id):
         return False
     if (
         row.name is not None
@@ -296,16 +296,17 @@ class MarkerRetirement:
         protected.update(coordinator.previously_containing_ids)
         return protected
 
-    def _candidate(
-        self, registry: er.EntityRegistry, row: er.RegistryEntry, protected: set[str]
-    ) -> str | None:
-        """Return the incident ID if a row may be measured and later deleted."""
+    def _candidate(self, row: er.RegistryEntry, protected: set[str]) -> str | None:
+        """Return the incident ID if a row may be measured and later deleted.
+
+        Callers read ``row`` from the registry in the same step. Its domain is
+        always ``geo_location`` here because ``is_untouched`` requires the
+        generated ``geo_location.`` entity ID, from which Core derives it.
+        """
         if (
             row.config_entry_id != self._entry.entry_id
             or row.platform != DOMAIN
-            or row.domain != "geo_location"
             or getattr(row, "config_subentry_id", None) is not None
-            or registry.async_get(row.entity_id) is not row
         ):
             return None
         incident_id = self._identity.incident_id(row.unique_id)
@@ -324,7 +325,7 @@ class MarkerRetirement:
         return {
             row.unique_id: row.entity_id
             for row in er.async_entries_for_config_entry(registry, self._entry.entry_id)
-            if self._candidate(registry, row, protected) is not None
+            if self._candidate(row, protected) is not None
         }
 
     async def _async_run(self, data: CoordinatorData) -> None:
@@ -385,7 +386,7 @@ class MarkerRetirement:
                 row = registry.async_get(entity_id) if entity_id is not None else None
                 if row is None or not ledger.is_due(unique_id, now):
                     continue
-                if (incident_id := self._candidate(registry, row, protected)) is not None:
+                if (incident_id := self._candidate(row, protected)) is not None:
                     batch[unique_id] = (row.entity_id, incident_id)
             _remove_batch(registry, [entity_id for entity_id, _ in batch.values()])
             ledger.forget(batch)

@@ -149,7 +149,7 @@ def test_the_date_line_does_not_hide_a_near_boundary() -> None:
     incident = _incident([[-60, 0], [40, 10], [40, 0], [-60, 10], [-60, 0]])
     prepare_incident_geometry(incident)
     assert incident._exclusion_hulls
-    assert check_incident_boundary(0, 179, incident).failed
+    assert check_incident_boundary(-20, 179, incident).failed
     assert not check_incident_boundary(0, 60, incident).failed
 
 

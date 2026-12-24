@@ -172,7 +172,9 @@ class CoordinatorData:
         highest_alert_level: Compatibility level bucket for explicit AWS tiers.
         highest_official_warning_tier: Highest explicit AWS tier or empty when none is issued.
         highest_hazard_severity: Highest source severity, separate from an official tier.
-        incidents_by_type: Count of incidents grouped by event type.
+        incidents_by_type: Count of incidents grouped by event type. Zone and
+            Person entries count incidents that are nearby or cover the location,
+            one per ID (#477). Used by diagnostics; count sensors read the lists.
         instance_type: Type of instance (state, zone, person).
         location_available: Whether location is available (for person mode).
         current_latitude: Current latitude used for calculations.
@@ -189,9 +191,6 @@ class CoordinatorData:
             or None before the first success. Separate from incident update times.
         feed_complete: Whether all source records could be parsed.
         feed_incomplete: Whether source data may omit warnings or records.
-        counts_unchecked: True from when a Person is outside the supported area,
-            where nothing is checked, until the next complete check. A zero count
-            here is not a result, so count sensors report unknown (#287).
     """
 
     incidents: list[EmergencyIncident] = field(default_factory=list)
@@ -218,7 +217,6 @@ class CoordinatorData:
     last_successful_feed_check: datetime | None = None
     alert_unclassified: bool = False
     feed_incomplete: bool = False
-    counts_unchecked: bool = False
     # A malformed refresh makes borrowed containment evidence unsafe until a
     # subsequent complete refresh validates it again (#298).
     malformed_feed: bool = False

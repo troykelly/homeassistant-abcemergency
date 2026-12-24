@@ -59,6 +59,38 @@ Binary sensors are ideal for automation triggers because the state change from `
 
 ---
 
+## When a count reads unknown
+
+These eight count sensors read `0` only after a complete check ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)):
+
+- Total Incidents (`incidents_total`)
+- Nearby Incidents (`incidents_nearby`, Zone and Person only)
+- Bushfires, Floods and Storms
+- Emergency Warnings, Watch and Acts and Advices
+
+A check is incomplete when a state request fails or times out, a record cannot be read, two records share an ID but differ, or a warning boundary cannot be used. After an incomplete check, a count that would be `0` reads `unknown`: the check could have missed a warning. A count above `0` is still shown, because those warnings were found. It can be lower than the real number. The next complete check shows the real number again, including a real `0`. This applies to State, Zone and Person entries.
+
+The entity stays available while a count reads `unknown`. Its `incidents` and `entity_ids` attributes are still lists: empty, or the warnings that are known. A count is `unavailable` only when the check failed completely or a Person's location is lost.
+
+`unknown` means "not confirmed". It does not mean "no warnings". Check your local emergency service.
+
+Automations that wait for a count to change from exactly `"0"` to `"1"` can miss a warning that arrives after an incomplete check: the count goes from `unknown` straight to `1`. Use a numeric trigger with `above: 0` instead, as shown in [Check copied automations](#check-copied-automations). Templates that use `| int(0)` still read `unknown` as `0`, which means "no warnings" while nothing was confirmed.
+
+### What each count includes
+
+| Count | State entry | Zone and Person entries |
+|---|---|---|
+| Total Incidents | Every incident listed for the state | Every incident in the states that were checked, whatever the distance |
+| Nearby Incidents | Not created | Incidents whose centre is inside your radius for its type. A warning that covers the location but has its centre outside the radius is **not** counted or listed |
+| Bushfires, Floods, Storms | Incidents of that type in the state | Incidents of that type that are nearby **or** whose warning area covers the location |
+| Emergency Warnings, Watch and Acts, Advices | Incidents with that official tier in the state | Incidents with that official tier that are nearby **or** whose warning area covers the location |
+
+Each incident is counted once, also when it is nearby and covers the location, and when several reports share its ID. When reports with one ID differ, the count uses the report with the highest official tier, so a lower report never hides a covering Emergency Warning. A level count only uses the official tier that ABC published. An incident with an `extreme` hazard but no official tier is not an Emergency Warning; see `highest_hazard_severity`.
+
+The `incidents` list of each count holds exactly the incidents it counts. So for a Zone or Person, a covering warning with a distant centre appears in the Emergency Warnings and Floods lists, but not in the Nearby Incidents list. Automations that read the Nearby Incidents list do not see it. Read the Inside Emergency Zone sensor, or a level count, for warnings that cover the location.
+
+---
+
 ## Counts for a Person outside Australia
 
 ABC Emergency only covers Australia. When a tracked Person is outside the supported area, the integration does not ask ABC for anything, so nothing is checked. These eight Person count sensors then show `unknown`, not `0` ([#287](https://github.com/troykelly/homeassistant-abcemergency/issues/287)):
@@ -70,13 +102,13 @@ ABC Emergency only covers Australia. When a tracked Person is outside the suppor
 
 `unknown` means "not checked". It does not mean "no warnings". Use a local warning service while you are away.
 
-When the Person comes back, the first complete check shows the real numbers again, including a real `0`. An incomplete check shows a count only for warnings that it found; the other counts stay `unknown`. If a check fails, the counts are `unavailable` until a check succeeds. Earlier versions showed `0` while the Person was away. Zone and State entries do not change. A failed or partial check inside Australia, and a lost GPS fix, still behave as before.
+When the Person comes back, the first complete check shows the real numbers again, including a real `0`. An incomplete check shows a count only for warnings that it found; the other counts stay `unknown`. If a check fails, the counts are `unavailable` until a check succeeds. Earlier versions showed `0` while the Person was away. A lost GPS fix still makes the counts `unavailable`. Inside Australia, the same rule now applies to every entry: see [When a count reads unknown](#when-a-count-reads-unknown).
 
 The binary sensors, Warning State and the `containing_count`, `inside_polygon` and `nearby_count` attributes do not change. While the Person is away, the binary sensors are `unavailable` and Warning State is `unknown`. The count attributes can still read `0` or `false`: do not treat them as a result.
 
 ### Check copied automations
 
-An automation that waits for a count to change from exactly `"0"` to `"1"` can miss a warning when the Person comes back. The count goes from `unknown` straight to `1`, which never matches `from: "0"`. Updates do not change copied automations.
+An automation that waits for a count to change from exactly `"0"` to `"1"` can miss a warning when the Person comes back, or after any incomplete check. The count goes from `unknown` straight to `1`, which never matches `from: "0"`. Updates do not change copied automations.
 
 Change a trigger like this:
 
@@ -99,7 +131,7 @@ trigger:
 
 Templates that turn the count into a number with a default, such as `states('sensor.abc_emergency_alex_bushfires') | int(0) == 0`, still treat `unknown` as `0`. That reads as "no warnings" while nothing was checked. Test for `unknown` and `unavailable` first, or use `| int(-1)` and treat a negative result as "not checked".
 
-Long-term statistics skip `unknown`. The 5-minute period in which the Person leaves keeps the last real number; later periods while away have no statistics. No `0` is stored for the time away.
+Long-term statistics skip `unknown`. The 5-minute period in which the Person leaves, or in which a check is incomplete, keeps the last real number; later periods while the count is `unknown` have no statistics. No `0` is stored for that time.
 
 ---
 
@@ -114,11 +146,11 @@ These sensors are created for State, Zone, and Person modes.
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_incidents_total` |
-| **State** | Integer count of total active incidents, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
+| **State** | Integer count of total active incidents, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Total count of all active emergency incidents in the monitored area. For State mode, this is the entire state. For Zone/Person modes, this is all incidents in the state (not filtered by radius).
+**Description:** Total count of all active emergency incidents in the monitored area. For State mode, this is the entire state. For Zone/Person modes, this is all incidents in the states that were checked (not filtered by radius). The `incidents` list holds only the nearby incidents of a Zone or Person, as before. Reads `0` only after a complete check, and `unknown` when an incomplete check found none.
 
 **Example state:** `42`
 
@@ -225,11 +257,11 @@ A failed complete feed (or no initial snapshot) makes the Home Assistant entity 
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_bushfires` |
-| **State** | Integer count, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
+| **State** | Integer count, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of active bushfire/grass fire incidents.
+**Description:** Count of active bushfire/grass fire incidents. State mode counts them in the state. Zone and Person modes count each one that is nearby or whose warning area covers the location, even when its centre is outside your radius ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)). Each incident counts once. Reads `0` only after a complete check, and `unknown` when an incomplete check found none. The `incidents` list holds exactly the counted incidents.
 
 **Example state:** `7`
 
@@ -259,11 +291,11 @@ incidents:
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_floods` |
-| **State** | Integer count, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
+| **State** | Integer count, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of active flood incidents.
+**Description:** Count of active flood incidents. State mode counts them in the state. Zone and Person modes count each one that is nearby or whose warning area covers the location, even when its centre is outside your radius ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)). Each incident counts once. Reads `0` only after a complete check, and `unknown` when an incomplete check found none. The `incidents` list holds exactly the counted incidents.
 
 **Example state:** `3`
 
@@ -283,11 +315,11 @@ Each incident contains: `headline`, `alert_level`, `event_type`, `distance_km`, 
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_storms` |
-| **State** | Integer count, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
+| **State** | Integer count, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of active storm/severe weather incidents.
+**Description:** Count of active storm/severe weather incidents. State mode counts them in the state. Zone and Person modes count each one that is nearby or whose warning area covers the location, even when its centre is outside your radius ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)). Each incident counts once. Reads `0` only after a complete check, and `unknown` when an incomplete check found none. The `incidents` list holds exactly the counted incidents.
 
 **Example state:** `12`
 
@@ -311,11 +343,11 @@ These sensors are only created for Zone and Person mode instances (not State mod
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_nearby_incidents` |
-| **State** | Integer count, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
+| **State** | Integer count, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of incidents within your configured alert radii. Different incident types have different radii (e.g., bushfires 50km, structure fires 10km).
+**Description:** Count of incidents within your configured alert radii. Different incident types have different radii (e.g., bushfires 50km, structure fires 10km). Only the centre counts: a warning that covers the location while its centre is outside the radius is not counted and not listed in `incidents`. Use Inside Emergency Zone, or the level and type counts, for those. Reads `0` only after a complete check, and `unknown` when an incomplete check found none. The `incidents` list holds exactly the counted incidents.
 
 **Example state:** `2`
 
@@ -475,11 +507,11 @@ These sensors count incidents by Australian Warning System alert level. Availabl
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_emergency_warnings` |
-| **State** | Integer count, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
+| **State** | Integer count, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of incidents with an official Emergency Warning (red) tier - the highest confirmed alert level indicating immediate danger. Incidents with raw `extreme` hazard severity but no official tier are not counted here; see `highest_hazard_severity`.
+**Description:** Count of incidents with an official Emergency Warning (red) tier - the highest confirmed alert level indicating immediate danger. Incidents with raw `extreme` hazard severity but no official tier are not counted here; see `highest_hazard_severity`. State mode counts them in the state. Zone and Person modes count each one that is nearby or whose warning area covers the location, even when its centre is outside your radius ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)). Each incident counts once. Reads `0` only after a complete check, and `unknown` when an incomplete check found none.
 
 **Example state:** `2`
 
@@ -514,11 +546,11 @@ containing_count: 1
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_watch_and_acts` |
-| **State** | Integer count, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
+| **State** | Integer count, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of incidents at Watch and Act (orange/severe) level - conditions are changing and you should prepare to act.
+**Description:** Count of incidents with an official Watch and Act (orange/severe) tier - conditions are changing and you should prepare to act. State mode counts them in the state. Zone and Person modes count each one that is nearby or whose warning area covers the location, even when its centre is outside your radius ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)). Each incident counts once. Reads `0` only after a complete check, and `unknown` when an incomplete check found none.
 
 **Example state:** `3`
 
@@ -537,11 +569,11 @@ containing_count: 1
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_advices` |
-| **State** | Integer count, or `unknown` for a Person outside the supported area ([below](#counts-for-a-person-outside-australia)) |
+| **State** | Integer count, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of incidents at Advice (yellow/moderate) level - an incident has started and you should stay informed.
+**Description:** Count of incidents with an official Advice (yellow/moderate) tier - an incident has started and you should stay informed. State mode counts them in the state. Zone and Person modes count each one that is nearby or whose warning area covers the location, even when its centre is outside your radius ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)). Each incident counts once. Reads `0` only after a complete check, and `unknown` when an incomplete check found none.
 
 **Example state:** `5`
 
@@ -574,7 +606,7 @@ Binary sensors are created for all instance types and are ideal for automations.
 - **Zone mode:** On when the monitored point is inside any incident polygon (`inside_polygon` is ON, containing count > 0) or `incidents_nearby > 0` (an incident centroid within your radii). A large polygon whose centroid is outside your radius still turns this ON while it contains your location, even though `incidents_nearby` stays `0`.
 - **Person mode:** On when the person is inside any incident polygon or `incidents_nearby > 0`, the same as Zone mode. Before v0.4.158 a polygon alone did not turn this sensor ON, so automations that use it can now run more often. **Disable old copies of Emergency Briefing first:** they can say “No active emergencies” when this sensor turns on ([#281](https://github.com/troykelly/homeassistant-abcemergency/issues/281)).
 
-`incidents_nearby` and the per-level `containing_count` attributes keep their own meanings: `incidents_nearby` counts only incidents whose centroid is within your radii, and `containing_count` counts only incidents whose polygon contains your location. For Zone/Person modes, containment can activate the corresponding warning-level binary sensors (`emergency_warning`, `watch_and_act`, `advice`) even if the incident centroid is outside your radius; it does not change the proximity count.
+`incidents_nearby` and the per-level `containing_count` attributes keep their own meanings: `incidents_nearby` counts only incidents whose centroid is within your radii, and `containing_count` counts only incidents whose polygon contains your location. For Zone/Person modes, containment can activate the corresponding warning-level binary sensors (`emergency_warning`, `watch_and_act`, `advice`) even if the incident centroid is outside your radius; it does not change the proximity count. The level and type counts (`emergency_warnings`, `bushfires` and the others) include those covering incidents ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)).
 
 ---
 

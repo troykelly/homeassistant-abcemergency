@@ -237,6 +237,19 @@ A failed complete feed (or no initial snapshot) makes the Home Assistant entity 
 
 ---
 
+#### highest_official_warning_tier
+
+| Property | Value |
+|----------|-------|
+| **Entity ID** | `sensor.abc_emergency_*_highest_official_warning_tier` |
+| **State** | `Emergency Warning`, `Watch and Act`, `Advice`, or `unknown` |
+
+**Description:** The highest official Australian Warning System level that ABC published. State mode uses incidents in the state. Zone and Person modes use warnings that are near the location and warnings that cover the location, even when the centre is far away ([#482](https://github.com/troykelly/homeassistant-abcemergency/issues/482)). It never uses hazard severity.
+
+`unknown` means that no official level is known. An extreme hazard can still be present: see `highest_hazard_severity`. `unknown` is never an all-clear. After an incomplete check the last known level is kept, unless a tracked person has moved since that level was found. After a failed check the sensor is `unavailable`. The sensor does not say which incident has the level, or whether it covers you: check **Inside Emergency Zone**.
+
+---
+
 #### highest_hazard_severity
 
 | Property | Value |
@@ -439,7 +452,7 @@ The legacy attributes above always describe the **nearest** incident of any seve
 - A restart or reload forgets the memory, so present warnings are numbered again.
 - Records that share one ID but disagree between state feeds are not reconciled: the number follows whichever record the integration kept ([#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282)).
 - It describes the data, not delivery. It does not show that any notification was sent or received, and it starts no retry.
-- The shipped [Tiered Notifications blueprint](automations.md#tiered-notifications-by-warning-level) watches the tier of the selected record, not `notice_id`. It can stay silent when a different warning replaces it at the same tier or when the warning starts covering the monitored location at the same tier. After a total outage it can notify again for the same warning without a new `notice_id` ([#286](https://github.com/troykelly/homeassistant-abcemergency/issues/286)). Keep other warnings enabled and follow official emergency warnings.
+- The shipped [Tiered Notifications blueprint](automations.md#tiered-notifications-by-warning-level) sends once per new `notice_id` ([#286](https://github.com/troykelly/homeassistant-abcemergency/issues/286)). Copies imported before that fix watch only the tier: they can stay silent when a different warning replaces it at the same tier or when the warning starts covering the monitored location at the same tier, and after a total outage they can notify again for the same warning without a new `notice_id`. Re-import the blueprint: updating the integration does not update it. Keep other warnings enabled and follow official emergency warnings.
 
 **Example attributes:**
 ```yaml

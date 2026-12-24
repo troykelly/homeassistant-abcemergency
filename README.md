@@ -219,9 +219,11 @@ and `ABC Emergency - Emergency Warning`. Disable copies that take the headline
 directly from Nearest Incident. Check the message template, not just the name:
 other examples use similar names. Updates do not change copies.
 
-The separate **ABC Emergency - Tiered Notifications** blueprint can also miss
-same-tier replacements or newly covering warnings and repeat alerts after an
-outage. Keep other warnings enabled. See [Tiered Notifications limits](docs/automations.md#tiered-notifications-by-warning-level).
+The separate **ABC Emergency - Tiered Notifications** blueprint now sends
+same-tier replacements and newly covering warnings, but only after you
+re-import it: copies imported earlier still miss them and can repeat alerts
+after an outage. It describes one selected warning at a time. Keep other
+warnings enabled. See [Tiered Notifications limits](docs/automations.md#tiered-notifications-by-warning-level).
 
 ### Family Member Safety Alert
 

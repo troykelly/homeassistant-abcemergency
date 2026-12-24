@@ -17,7 +17,7 @@ Import these ready-to-use blueprints with one click:
 
 ### Proximity Blueprints
 
-> **Before importing Tiered Notifications:** It can stay silent when a different warning at the same tier is selected or a warning starts covering your monitored location. Partial reports can also cause misleading changes in tier or repeated alerts. Do not rely on it as your only alert. See the [Tiered Notifications limits](#tiered-notifications-by-warning-level).
+> **Tiered Notifications: re-import it.** Copies imported before the #286 fix can stay silent when a different warning at the same tier is selected or a warning starts covering your monitored location. Updating the integration does not update an imported blueprint. The current version still describes only one selected warning. Do not rely on it as your only alert. See the [Tiered Notifications limits](#tiered-notifications-by-warning-level).
 
 | Blueprint | Description | Import |
 |-----------|-------------|--------|
@@ -64,15 +64,24 @@ copied YAML, not the similarly named blueprint.
 
 Send different notification priorities based on the warning level.
 
-> **Tier changes are not per-warning alerts.** The shipped Tiered Notifications blueprint watches the tier, not `notice_id`. It can stay silent when another warning at the same tier replaces the selected warning or when a warning starts covering the monitored location without a tier change. After a total outage, it can notify again for the same warning without a new `notice_id`. The YAML example below also uses tier state changes, not per-warning changes.
+> **Re-import this blueprint.** Updating the integration does not update an imported blueprint. Copies imported before the [#286](https://github.com/troykelly/homeassistant-abcemergency/issues/286) fix watch only the tier: they can stay silent when another warning at the same tier replaces the selected warning, or when a warning starts covering the monitored location without a tier change. After a total outage they can notify again for the same warning without a new `notice_id`, and after a partial report they can send Watch and Act and then repeat the Emergency Warning. To re-import, open the blueprint under **Settings → Automations & scenes → Blueprints**, choose **Re-import blueprint**, then reload automations. Your automation settings stay as they are.
 
-**A lower notification is not confirmation that danger has eased.** If one state feed fails, the blueprint can send Watch and Act for the same incident after an Emergency Warning, then repeat the Emergency Warning when the feed recovers. It can also repeat a warning that disappeared from a partial report. Check the issuing authority’s current instructions before changing your response.
+The current blueprint sends one notification each time the selected record gets a new `notice_id`: a warning selected for the first time, at a new level, or whose area starts covering the location. A repeat check, a failed or partial check and recovery after an outage send nothing new, and no all-clear is ever sent. With an integration older than `notice_id` (before v0.4.56) it sends on a tier change, as before. Each message describes the warning from the update that triggered it, so a queued message does not describe a later warning.
+
+Limits of the current blueprint:
+
+- **One warning at a time.** It describes only the selected record (highest tier, then covering, then nearest). A second warning that starts while another stays selected is not sent until it becomes the selected record, for example when the first ends. Use the Inside Emergency Warning blueprint or other official alerts as well.
+- **Restart and reload.** After Home Assistant starts, it sends the selected warning once even if it was sent before. Reloading the integration also numbers present warnings again, so they are sent again. It does not miss them.
+- **Lower levels.** A lower notification is not confirmation that danger has eased. Check the issuing authority’s current instructions.
+- **Queue.** It runs in `queued` mode with at most 10 runs: one that is running and up to 9 that wait. Home Assistant drops and logs any more.
+- **Turned off.** If you turn the automation off, a warning that is selected meanwhile is not sent when you turn it on again. It is sent when Home Assistant next starts, if it is still selected. Check for current warnings when you turn the automation on.
+- **Delivery.** A sent notification is not a delivered one. Identity relies on the source ID; a warning reissued under the same ID at the same level and coverage is not sent again ([#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282)).
 
 Already imported it? In Home Assistant, open **Settings → Automations & scenes → Blueprints** and look for **ABC Emergency - Tiered Notifications**. An automation made from it may have a different name; in its YAML, look for a `use_blueprint.path` ending in `abc_emergency_tiered_notifications.yaml`.
 
 Keep your other warnings enabled and follow official emergency warnings. This blueprint is supplemental: it describes only the selected record and does not guarantee delivery. Silence does not mean there are no warnings.
 
-The messages render `notification_incident`, the single incident the integration selected for this location (official tier first). They do not use the nearest incident's headline, which may belong to an unrelated, lower-severity incident. The shipped Tiered Notifications blueprint triggers directly on that record's tier.
+The messages render `notification_incident`, the single incident the integration selected for this location (official tier first). They do not use the nearest incident's headline, which may belong to an unrelated, lower-severity incident. The shipped Tiered Notifications blueprint triggers on changes of that record and sends when its `notice_id` is new.
 
 `notification_incident` also carries `warning_url` from the selected record. The integration checks the ABC host and `/emergency/warning/<id>` path format. It does not verify that the page matches the incident or that the warning is current. Check the area, headline and issuing authority before acting. Tiered Notifications omits `Open ABC warning` when `warning_url` is missing or rejected. This differs from the Inside Emergency Warning blueprint ([#140](https://github.com/troykelly/homeassistant-abcemergency/issues/140)):
 

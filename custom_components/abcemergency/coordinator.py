@@ -54,6 +54,7 @@ from homeassistant.util.json import json_loads, load_json
 from .activity_anchor import activity_anchor_entity_id
 from .api import ABCEmergencyClient
 from .const import (
+    CHECK_OVERDUE_SECONDS,
     CONF_PERSON_ENTITY_ID,
     CONF_PERSON_NAME,
     CONF_RADIUS_BUSHFIRE,
@@ -743,6 +744,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self.marker_ids = MarkerEntityIds(hass)
         self._publication_token: object | None = None
         self._checked_at = monotonic()
+        # Start of the check that runs, and of the last one that finished, on
+        # both clocks. A sleeping host stops one and a time change moves the other.
+        self._check_started: tuple[datetime, float] = (datetime.now(UTC), monotonic())
+        self._last_check: tuple[datetime, float] = self._check_started
         self._pending_zone_containment: tuple[CoordinatorData, frozenset[str]] | None = None
         self._unpublished_location: CoordinatorData | None = None
         self._location_inputs_pending: bool = False
@@ -1243,6 +1248,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         return monotonic() - self._checked_at
 
     @property
+    def check_overdue(self) -> bool:
+        """Whether no check, good or failed, has finished for too long (#253)."""
+        started, ticks = self._last_check
+        elapsed = max((datetime.now(UTC) - started).total_seconds(), monotonic() - ticks)
+        return elapsed > CHECK_OVERDUE_SECONDS
+
+    @callback
+    def _async_refresh_finished(self) -> None:
+        """Date the result before listeners read it. A cancelled check has none."""
+        super()._async_refresh_finished()
+        self._last_check = self._check_started
+
+    @property
     def _feed_result_pending(self) -> bool:
         """Include shared task completion before asyncio.wait resumes this entry."""
         return self._location_inputs_pending or any(
@@ -1491,6 +1509,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     async def _async_update_data(self) -> CoordinatorData:
         """Serialize each fetch and processing transaction for HA refreshes."""
         async with self._refresh_lock:
+            self._check_started = (datetime.now(UTC), monotonic())
             if not self._is_current_entry():
                 return CoordinatorData(
                     incidents=[],

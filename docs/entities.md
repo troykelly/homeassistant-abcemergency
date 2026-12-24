@@ -349,6 +349,68 @@ Each incident contains: `headline`, `alert_level`, `event_type`, `distance_km`, 
 
 ---
 
+#### data_check
+
+| Property | Value |
+|----------|-------|
+| **Entity ID** | `sensor.abc_emergency_*_data_check` |
+| **Name** | Data Check |
+| **State** | `starting`, `complete`, `incomplete`, `failed`, `stale`, and for a Person also `location_not_checked` |
+| **Category** | Diagnostic |
+
+**Description:** Says if the last check read all the data, and if not, why. It is about the data, not about danger. No state means that there are no warnings.
+
+`complete` is shown by the same rule that lets a count read `0` and an alert read `off`. It looks the same with no warnings and with an Emergency Warning. So for a State entry, it shows that a check was complete even when all four alerts are `on` ([#485](https://github.com/troykelly/homeassistant-abcemergency/issues/485)).
+
+| State | Text you see | What it means | What to do |
+|-------|--------------|---------------|------------|
+| `starting` | First check running | Home Assistant started or the entry was reloaded. There is no result yet. | Wait a minute. |
+| `complete` | All data read | The last check read all the data that ABC Emergency sent for this entry. There can still be warnings. | Read the warnings as usual. |
+| `incomplete` | Some data missing | Part of the data was missing or could not be used. Warnings that were found are shown. There can be more. | Check your local emergency service. |
+| `failed` | Check failed | The last check got no usable answer. The other entities are `unavailable`, or do not exist yet. | Check your local emergency service. Then check the internet connection. |
+| `stale` | No recent check | No check has finished for more than 10 minutes. The other entities can still show old values. | Check your local emergency service. Then reload the entry, and see if polling is switched off for it. |
+| `location_not_checked` | Location not checked | Person only. Warnings were not checked for where the person is now. The `reason` attribute says why. | See the reasons below. |
+
+| `reason` | Text you see | What to do |
+|----------|--------------|------------|
+| `no_location` | No position | Check that the person has a device that shares its position. |
+| `location_changed` | Position changed, waiting for the next check | Wait for the next check, usually within 5 minutes. |
+| `outside_area` | Outside the area that ABC Emergency reports on | Use a local warning service. |
+
+If more than one applies, the first in this order is shown: `starting`, `stale`, `failed`, `location_not_checked`, `incomplete`, `complete`. A failed check because the person entity is missing shows `location_not_checked`.
+
+A State entry reports only the data of its own state. A Zone or Person near a border needs the data of each state in range, so one missing state gives `incomplete`. The entity never names a state, a place or a warning. [Diagnostics](troubleshooting.md#coverage-codes) give a more exact code.
+
+**It stays available** when the other entities are `unavailable`. It is `unavailable` only while the entry is unloaded.
+
+**It is not the same as Last Successful Feed Check.** That sensor gives the time of the last complete check. This one gives the result of the last check. An `incomplete` check does not move that time.
+
+**History:** a new row is added only when the state changes. The `reason` and, for a Person, the name are not recorded. History can still show when a person's location was not checked. See [Recorder history](recorder-history.md#data-check-history-of-a-person).
+
+**Example:** send a message when the data has not been complete for 30 minutes. It does not run for a person who is away.
+
+```yaml
+automation:
+  - alias: "ABC Emergency data is not complete"
+    trigger:
+      - platform: state
+        entity_id: sensor.abc_emergency_home_data_check
+        to:
+          - incomplete
+          - failed
+          - stale
+        for: "00:30:00"
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: "ABC Emergency data is not complete"
+          message: "Warnings can be missing. Check your local emergency service."
+```
+
+The 30 minutes start again when the state changes, for example from `incomplete` to `failed`.
+
+---
+
 ### Zone/Person Mode Only
 
 These sensors are only created for Zone and Person mode instances (not State mode).

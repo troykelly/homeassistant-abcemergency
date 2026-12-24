@@ -1150,7 +1150,7 @@ Access the list of incidents from count sensors:
 # a template error sends no notification.
 action:
   - variables:
-      e: abc_emergency_home_  # edit this line only: the start of your ABC Emergency entity IDs
+      e: abc_emergency_home_  # the start of your ABC Emergency entity IDs; also change notify.mobile_app_phone below to your notify service
       ws: "{{ 'sensor.' ~ e ~ 'warning_state' }}"
       lc: "{{ 'sensor.' ~ e ~ 'last_successful_feed_check' }}"
       z: "{{ 'binary_sensor.' ~ e ~ 'inside_emergency_zone' }}"
@@ -1226,7 +1226,7 @@ action:
 # Create a summary of all nearby incidents
 action:
   - variables:
-      e: abc_emergency_home_  # edit this line only: the start of your ABC Emergency entity IDs
+      e: abc_emergency_home_  # the start of your ABC Emergency entity IDs; also change notify.mobile_app_phone below to your notify service
       ws: "{{ 'sensor.' ~ e ~ 'warning_state' }}"
       lc: "{{ 'sensor.' ~ e ~ 'last_successful_feed_check' }}"
       z: "{{ 'binary_sensor.' ~ e ~ 'inside_emergency_zone' }}"

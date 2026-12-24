@@ -273,7 +273,7 @@ The ABC Emergency API doesn't appear to have strict rate limits, but:
 # a template error sends no notification.
 action:
   - variables:
-      e: abc_emergency_home_  # edit this line only: the start of your ABC Emergency entity IDs
+      e: abc_emergency_home_  # the start of your ABC Emergency entity IDs; also change notify.mobile_app_phone below to your notify service
       ws: "{{ 'sensor.' ~ e ~ 'warning_state' }}"
       lc: "{{ 'sensor.' ~ e ~ 'last_successful_feed_check' }}"
       z: "{{ 'binary_sensor.' ~ e ~ 'inside_emergency_zone' }}"
@@ -316,7 +316,7 @@ action:
       covers: "{{ state_attr(s, 'contains_point') == true }}"
       closest: >-
         {%- set dist = "Inside this incident's area" if covers else (states(s) | float(0) | round(1) ~ ' km ' ~ (state_attr(s, 'direction') or '')) | trim -%}
-        {{ 'Closest incident: ' ~ (state_attr(s, 'headline') or 'Unnamed incident') ~ ' (' ~ dist ~ ').' }}
+        {{ ('Closest incident: ' if complete else 'Closest incident in this list: ') ~ (state_attr(s, 'headline') or 'Unnamed incident') ~ ' (' ~ dist ~ ').' }}
       lost: "{{ [lc, ws, z, s] | reject('in', expand([lc, ws, z, s]) | map(attribute='entity_id') | list) | list }}"
       unknown: >-
         {{ 'Status not known. This automation cannot find ' ~ lost | join(', ') ~ '. Check the e: line at the top of its variables, and that those entities are enabled.'

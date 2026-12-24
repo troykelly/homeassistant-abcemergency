@@ -383,9 +383,68 @@ async def test_untiered_and_zero_distance(hass: HomeAssistant) -> None:
     """An untiered covering hazard keeps its severity; 0.0 km is inside, never nothing."""
     covering = [_incident("UNT", True, None, km=0.0)]
     rendered = _render_all(hass, _scene(covering=covering))
-    assert "No official level confirmed (extreme hazard)" in rendered["Nearest Incident"]
     assert "Inside this incident's area" in rendered["Active Bushfires"]
     _assert_never_reassuring(rendered)
+
+
+async def test_hazard_severity_never_reads_as_a_level(hass: HomeAssistant) -> None:
+    """Severity is labelled as hazard severity, never shown as if it were a level."""
+    covering = [_incident("UNT", True, None, km=0.0, headline="Hazmat")]
+    near = _incident("NT", False, "", km=4.0, headline="Nearby untiered")
+    rendered = _render_all(hass, _scene(covering=covering, nearby=[near], nearest=covering[0]))
+    text = " ".join(rendered[t] for t in CARD_TITLES)
+    assert "extreme hazard" not in text
+    assert "- **No official level confirmed (hazard severity: extreme):** Hazmat" in text
+    assert (
+        "The closest listed incident covers the checked location: **Hazmat** "
+        "(no official level confirmed; hazard severity: extreme)." in rendered["Nearest Incident"]
+    )
+    assert (
+        "| Nearby untiered | No official level confirmed (hazard severity: extreme) |"
+        in (rendered["Active Bushfires"])
+    )
+    assert (
+        "**Level:** No official level confirmed (hazard severity: extreme)"
+        in (rendered["Nearby Incidents"])
+    )
+    for level in ("Emergency Warning", "Watch and Act", "Advice"):
+        assert level not in text, level
+    _load(hass, _scene(nearby=[near], nearest=near))
+    nearest = _render_cards(hass)["Nearest Incident"]
+    assert "| Level | No official level confirmed (hazard severity: extreme) |" in nearest
+    blank = {**near, "hazard_severity": None}
+    _load(hass, _scene(nearby=[blank], nearest=blank))
+    assert "| Level | No official level confirmed |" in _render_cards(hass)["Nearest Incident"]
+
+
+@pytest.mark.parametrize("complete", [True, False])
+async def test_closest_never_contradicts_may_not_be_nearest(
+    hass: HomeAssistant, complete: bool
+) -> None:
+    """With 'may not be the nearest' on screen, no sentence calls it the closest incident."""
+    near = _incident("NEAR", False, "Advice", 12.6)
+    for name, text in _render_all(hass, _scene(nearby=[near], complete=complete)).items():
+        if "may not be the nearest" in text:
+            assert "This is the closest incident." not in text, (name, text)
+            assert "Closest incident:" not in text, (name, text)
+            assert "closest incident in this list" in text.lower(), (name, text)
+        sentences = re.split(r"(?<=[.:])\s+", text)
+        assert not (
+            "may not be the nearest" in text
+            and any(
+                re.match(r"(?:\*\*)?(?:This is the closest incident\.|Closest incident:)", s)
+                for s in sentences
+            )
+        ), (name, text)
+    nearest = _render_all(hass, _scene(nearby=[near], complete=complete))["Nearest Incident"]
+    if complete:
+        assert "This is the closest incident. A more serious one may be further away." in nearest
+    else:
+        assert "**This may not be the nearest incident.**" in nearest
+        assert (
+            "This is the closest incident in this list. A more serious one may be further away."
+            in nearest
+        )
 
 
 async def test_none_attributes_render_as_not_known(hass: HomeAssistant) -> None:
@@ -596,10 +655,14 @@ def test_summary_rows_show_until_a_check_is_known_complete() -> None:
         isinstance(r, dict) and r.get("row", {}).get("label") == "These counts may be incomplete."
         for r in rows
     )
-    assert any(
-        isinstance(r, dict) and r.get("entity") == f"sensor.{E}last_successful_feed_check"
+    row = next(
+        r
         for r in rows
+        if isinstance(r, dict) and r.get("entity") == f"sensor.{E}last_successful_feed_check"
     )
+    assert row["name"] == "Complete check"
+    assert "look at this row" in SUMMARY.read_text()
+    assert "Last complete check" not in SUMMARY.read_text()
 
 
 def test_changelog_asks_users_to_copy_the_cards_again() -> None:
@@ -608,6 +671,34 @@ def test_changelog_asks_users_to_copy_the_cards_again() -> None:
     advisory = changelog.split("### Safety advisory", 1)[1].split("\n### ", 1)[0]
     item = next(i for i in advisory.split("\n- ") if "#292" in i)
     assert "No nearby incidents detected" in item
+    assert '"0 incidents nearby" or an empty list' in item
+    assert re.search(
+        r'the \[?troubleshooting example(?:\]\([^)]*\))? can say "No active incidents"', item
+    )
+    assert "Last complete check" not in item and '"Complete check" row' in item
     assert "0.0 km" in item and "not known" in item
     assert "do not change" in item
     assert not re.search(r"\bv?\d+\.\d+\.\d+\b", item)
+
+
+def test_docs_examples_name_every_line_to_edit() -> None:
+    """The docs examples name both lines to change: e: and the notify service."""
+    for name, block in _docs().items():
+        assert "edit this line only" not in block, name
+        assert "notify.mobile_app_phone" in block, name
+        comment = next(line for line in block.splitlines() if line.strip().startswith("e:"))
+        assert "also change notify.mobile_app_phone" in comment, (name, comment)
+    trouble = TROUBLE_DOC.read_text()
+    assert "Check the e: line at the top of its variables" in trouble
+
+
+async def test_state_distance_reads_not_shown(hass: HomeAssistant) -> None:
+    """State tables say 'Not shown', never 'Not known', for distance."""
+    fire = {**_incident("S1", False, "Advice", None), "contains_point": None}
+    for complete in (True, False):
+        _load(hass, _scene(state_entry=True, nearby=[fire], complete=complete))
+        bushfires = _render_cards(hass)["Active Bushfires"]
+        assert "| Synthetic S1 | Advice | Not shown |" in bushfires, bushfires
+        assert "Not known" not in bushfires
+    _load(hass, _scene(nearby=[fire], nearest=_incident("N", False, "Advice", 3.0)))
+    assert "| Synthetic S1 | Advice | Not known |" in _render_cards(hass)["Active Bushfires"]

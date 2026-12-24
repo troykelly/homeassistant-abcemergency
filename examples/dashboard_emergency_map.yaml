@@ -189,9 +189,9 @@ views:
           {#- Shared by the three cards, no edits: levels, distances, order, and the areas that cover the location. #}
           {%- set tiers = ['Emergency Warning', 'Watch and Act', 'Advice'] %}
           {%- set sev = ['extreme', 'severe', 'moderate', 'minor'] %}
-          {%- macro level(i) %}{{ i.official_warning_tier if i.official_warning_tier in tiers else 'No official level confirmed' ~ (' (' ~ i.hazard_severity ~ ' hazard)' if i.hazard_severity in sev else '') }}{% endmacro %}
+          {%- macro level(i) %}{{ i.official_warning_tier if i.official_warning_tier in tiers else 'No official level confirmed' ~ (' (hazard severity: ' ~ i.hazard_severity ~ ')' if i.hazard_severity in sev else '') }}{% endmacro %}
           {%- macro rank(i) %}{{ i.official_warning_tier if i.official_warning_tier in tiers else i.hazard_severity if i.hazard_severity in sev else '' }}{% endmacro %}
-          {%- macro where(i, km) %}{{ "Inside this incident's area" if i.contains_point == true else (km | round(1) ~ ' km ' ~ (i.direction or '')) | trim if km is number else 'Not known' }}{% endmacro %}
+          {%- macro where(i, km) %}{{ "Inside this incident's area" if i.contains_point == true else (km | round(1) ~ ' km ' ~ (i.direction or '')) | trim if km is number else 'Not shown' if whole_state else 'Not known' }}{% endmacro %}
           {%- macro none_listed(what) %}{{ ('**' ~ what ~ ' listed for this state in the check at ' ~ when ~ '.** This does not confirm that you are safe. ' if whole_state
                else '**' ~ what ~ ' listed for the location checked at ' ~ when ~ '.** This does not confirm that you are safe. If that location has changed, the new one has not been checked. ') ~ official }}{% endmacro %}
           {%- set clear = complete and (whole_state or (is_state(inside, 'off') and states(ws) in ['none', 'nearby'])) %}
@@ -222,7 +222,7 @@ views:
           **This may not be the nearest incident.** {{ why }} {{ '' if cover | trim else official }}
           {% endif %}
           {% if reported and n.contains_point == true %}
-          The closest listed incident {{ 'covers the checked location' if complete else 'is reported to cover the checked location' }}: **{{ name }}** ({{ level(n) }}).
+          The closest listed incident {{ 'covers the checked location' if complete else 'is reported to cover the checked location' }}: **{{ name }}** ({{ level(n) if n.official_warning_tier in tiers else 'no official level confirmed' ~ ('; hazard severity: ' ~ n.hazard_severity if n.hazard_severity in sev else '') }}).
           {% else %}
           {% if reported and n.contains_point != true %}
           The incident below does not cover the checked location.
@@ -235,7 +235,7 @@ views:
           | Type | {{ state_attr(sensor, 'event_type') or 'Not known' }} |
           | Level | {{ level(n) }} |
 
-          {% if not reported and n.contains_point != true %}This is the closest incident. A more serious one may be further away.{% endif %}
+          {% if not reported and n.contains_point != true %}This is the closest incident{{ '' if complete else ' in this list' }}. A more serious one may be further away.{% endif %}
           {% endif %}
           {% elif reported %}
           {{ '' if complete else '**Other incidents may not be listed.** ' ~ why }}
@@ -292,9 +292,9 @@ views:
           {#- Shared by the three cards, no edits: levels, distances, order, and the areas that cover the location. #}
           {%- set tiers = ['Emergency Warning', 'Watch and Act', 'Advice'] %}
           {%- set sev = ['extreme', 'severe', 'moderate', 'minor'] %}
-          {%- macro level(i) %}{{ i.official_warning_tier if i.official_warning_tier in tiers else 'No official level confirmed' ~ (' (' ~ i.hazard_severity ~ ' hazard)' if i.hazard_severity in sev else '') }}{% endmacro %}
+          {%- macro level(i) %}{{ i.official_warning_tier if i.official_warning_tier in tiers else 'No official level confirmed' ~ (' (hazard severity: ' ~ i.hazard_severity ~ ')' if i.hazard_severity in sev else '') }}{% endmacro %}
           {%- macro rank(i) %}{{ i.official_warning_tier if i.official_warning_tier in tiers else i.hazard_severity if i.hazard_severity in sev else '' }}{% endmacro %}
-          {%- macro where(i, km) %}{{ "Inside this incident's area" if i.contains_point == true else (km | round(1) ~ ' km ' ~ (i.direction or '')) | trim if km is number else 'Not known' }}{% endmacro %}
+          {%- macro where(i, km) %}{{ "Inside this incident's area" if i.contains_point == true else (km | round(1) ~ ' km ' ~ (i.direction or '')) | trim if km is number else 'Not shown' if whole_state else 'Not known' }}{% endmacro %}
           {%- macro none_listed(what) %}{{ ('**' ~ what ~ ' listed for this state in the check at ' ~ when ~ '.** This does not confirm that you are safe. ' if whole_state
                else '**' ~ what ~ ' listed for the location checked at ' ~ when ~ '.** This does not confirm that you are safe. If that location has changed, the new one has not been checked. ') ~ official }}{% endmacro %}
           {%- set clear = complete and (whole_state or (is_state(inside, 'off') and states(ws) in ['none', 'nearby'])) %}
@@ -372,9 +372,9 @@ views:
           {#- Shared by the three cards, no edits: levels, distances, order, and the areas that cover the location. #}
           {%- set tiers = ['Emergency Warning', 'Watch and Act', 'Advice'] %}
           {%- set sev = ['extreme', 'severe', 'moderate', 'minor'] %}
-          {%- macro level(i) %}{{ i.official_warning_tier if i.official_warning_tier in tiers else 'No official level confirmed' ~ (' (' ~ i.hazard_severity ~ ' hazard)' if i.hazard_severity in sev else '') }}{% endmacro %}
+          {%- macro level(i) %}{{ i.official_warning_tier if i.official_warning_tier in tiers else 'No official level confirmed' ~ (' (hazard severity: ' ~ i.hazard_severity ~ ')' if i.hazard_severity in sev else '') }}{% endmacro %}
           {%- macro rank(i) %}{{ i.official_warning_tier if i.official_warning_tier in tiers else i.hazard_severity if i.hazard_severity in sev else '' }}{% endmacro %}
-          {%- macro where(i, km) %}{{ "Inside this incident's area" if i.contains_point == true else (km | round(1) ~ ' km ' ~ (i.direction or '')) | trim if km is number else 'Not known' }}{% endmacro %}
+          {%- macro where(i, km) %}{{ "Inside this incident's area" if i.contains_point == true else (km | round(1) ~ ' km ' ~ (i.direction or '')) | trim if km is number else 'Not shown' if whole_state else 'Not known' }}{% endmacro %}
           {%- macro none_listed(what) %}{{ ('**' ~ what ~ ' listed for this state in the check at ' ~ when ~ '.** This does not confirm that you are safe. ' if whole_state
                else '**' ~ what ~ ' listed for the location checked at ' ~ when ~ '.** This does not confirm that you are safe. If that location has changed, the new one has not been checked. ') ~ official }}{% endmacro %}
           {%- set clear = complete and (whole_state or (is_state(inside, 'off') and states(ws) in ['none', 'nearby'])) %}

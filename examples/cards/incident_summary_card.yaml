@@ -54,8 +54,9 @@ entities:
       url: https://www.abc.net.au/emergency
       icon: mdi:open-in-new
   # The integration shows 0 only after a complete check; this row shows how long ago that was.
+  # The counts carry no warning when the last complete check is old, so look at this row.
   - entity: sensor.abc_emergency_your_zone_last_successful_feed_check
-    name: Last complete check
+    name: Complete check
     icon: mdi:clock-check-outline
   - entity: sensor.abc_emergency_your_zone_total_incidents
     name: Total Incidents

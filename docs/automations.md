@@ -73,7 +73,8 @@ Limits of the current blueprint:
 - **One warning at a time.** It describes only the selected record (highest tier, then covering, then nearest). A second warning that starts while another stays selected is not sent until it becomes the selected record, for example when the first ends. Use the Inside Emergency Warning blueprint or other official alerts as well.
 - **Restart and reload.** After Home Assistant starts, it sends the selected warning once even if it was sent before. Reloading the integration also numbers present warnings again, so they are sent again. It does not miss them.
 - **Lower levels.** A lower notification is not confirmation that danger has eased. Check the issuing authority’s current instructions.
-- **Queue.** It runs in `queued` mode with up to 10 waiting runs. Further changes while 10 are waiting are dropped and logged by Home Assistant.
+- **Queue.** It runs in `queued` mode with at most 10 runs: one that is running and up to 9 that wait. Home Assistant drops and logs any more.
+- **Turned off.** If you turn the automation off, a warning that is selected meanwhile is not sent when you turn it on again. It is sent when Home Assistant next starts, if it is still selected. Check for current warnings when you turn the automation on.
 - **Delivery.** A sent notification is not a delivered one. Identity relies on the source ID; a warning reissued under the same ID at the same level and coverage is not sent again ([#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282)).
 
 Already imported it? In Home Assistant, open **Settings → Automations & scenes → Blueprints** and look for **ABC Emergency - Tiered Notifications**. An automation made from it may have a different name; in its YAML, look for a `use_blueprint.path` ending in `abc_emergency_tiered_notifications.yaml`.

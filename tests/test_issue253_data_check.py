@@ -48,6 +48,8 @@ from custom_components.abcemergency.const import (
     INSTANCE_TYPE_STATE,
     INSTANCE_TYPE_ZONE,
 )
+from custom_components.abcemergency.coverage_status import Coverage
+from custom_components.abcemergency.data_check import current_data_check
 from custom_components.abcemergency.exceptions import (
     ABCEmergencyAPIError,
     ABCEmergencyConnectionError,
@@ -752,6 +754,17 @@ async def test_registry_row_deleted_during_the_first_check(
         assert hass.states.get(entity_id) is None
     else:
         assert _status(hass, entry) == ("complete", None)
+
+
+async def test_unknown_coverage_code_is_not_a_good_result(hass: HomeAssistant, feed: Feed) -> None:
+    """A code that a later change adds must not read as "all data read"."""
+    entry = _entry(INSTANCE_TYPE_ZONE)
+    await _setup(hass, entry)
+    with patch(
+        "custom_components.abcemergency.data_check.assess_coverage",
+        return_value=Coverage("new_code", "new_code", None),
+    ):
+        assert current_data_check(hass.data[DOMAIN][entry.entry_id]).state == "failed"
 
 
 async def test_words(hass: HomeAssistant) -> None:

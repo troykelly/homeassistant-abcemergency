@@ -16,8 +16,20 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
-from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, EntityCategory
-from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback
+from homeassistant.const import (
+    CONF_LATITUDE,
+    CONF_LONGITUDE,
+    EVENT_HOMEASSISTANT_START,
+    EntityCategory,
+)
+from homeassistant.core import (
+    CoreState,
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    State,
+    callback,
+)
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.translation import async_get_translations
 from pytest_homeassistant_custom_component.common import (
@@ -443,6 +455,38 @@ async def test_reload_and_restart(hass: HomeAssistant, feed: Feed, kind: str) ->
     await hass.async_block_till_done()
     state = hass.states.get(entity_id)
     assert state is not None and state.state == "unavailable"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_home_assistant_restart(hass: HomeAssistant, feed: Feed, kind: str) -> None:
+    """Core writes "unavailable" for idle registry rows at start, but not over this one."""
+    _place(hass, SYDNEY)
+    entry = _entry(kind)
+    await _setup(hass, entry)
+    status_id = _find(hass, entry, "data_check").entity_id
+    total_id = _find(hass, entry, "incidents_total").entity_id
+    # After a restart the registry is there, and no state is.
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    for entity_id in (status_id, total_id):
+        hass.states.async_remove(entity_id)
+    hass.set_state(CoreState.starting)
+    er._async_setup_entity_restore(hass, er.async_get(hass))
+    feed.gate = asyncio.Event()
+    calls = feed.calls
+    setup = asyncio.create_task(hass.config_entries.async_setup(entry.entry_id))
+    while feed.calls == calls:
+        await asyncio.sleep(0)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_START)
+    await asyncio.sleep(0)
+    total, status = hass.states.get(total_id), hass.states.get(status_id)
+    assert total is not None and total.state == "unavailable"
+    assert status is not None and status.state == "starting"
+    feed.gate.set()
+    assert await setup
+    hass.set_state(CoreState.running)
+    await hass.async_block_till_done()
+    assert _status(hass, entry) == ("complete", None)
 
 
 async def test_no_check_for_a_long_time_without_polling(

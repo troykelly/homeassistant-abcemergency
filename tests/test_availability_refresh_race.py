@@ -270,5 +270,6 @@ async def test_entities_become_unavailable_after_overlapping_refreshes(
         await asyncio.gather(reading, waiting)
         await hass.async_block_till_done()
 
-    assert not stale
+    # Data Check stays available on purpose, to say that the check failed (#253).
+    assert stale == {"sensor.abc_emergency_new_south_wales_data_check": "failed"}
     assert len(outcomes) == 5

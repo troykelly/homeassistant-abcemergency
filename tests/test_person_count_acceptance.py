@@ -245,10 +245,10 @@ async def test_incomplete_check_on_return_is_not_zero(
         fetch.return_value = _response()
         await _refresh(hass, entry)
         assert _counts(hass, entry) == EMPTY
-        # Once a complete check has published a real 0, the usual rules apply.
+        # A later incomplete check cannot confirm that 0 either (#477).
         fetch.return_value = _response(MALFORMED)
         await _refresh(hass, entry)
-        assert _counts(hass, entry) == EMPTY
+        assert _counts(hass, entry) == UNKNOWN
 
 
 async def test_gps_loss_abroad_then_jitter_stays_unknown(hass: HomeAssistant) -> None:
@@ -269,7 +269,8 @@ async def test_gps_loss_abroad_then_jitter_stays_unknown(hass: HomeAssistant) ->
 
 
 async def test_counts_inside_coverage_are_unchanged(hass: HomeAssistant) -> None:
-    """Scope guard: partial feeds, failures and GPS loss keep their existing states."""
+    """Inside coverage: partial feeds keep positives (unconfirmed 0 is unknown, #477),
+    failures and GPS loss are unavailable."""
     entry = _person_entry()
     fetch = AsyncMock(return_value=_response(_emergency()))
     with patch("custom_components.abcemergency.ABCEmergencyClient") as client:
@@ -279,7 +280,8 @@ async def test_counts_inside_coverage_are_unchanged(hass: HomeAssistant) -> None
         assert _counts(hass, entry) == ADVICE
         fetch.return_value = _response(MALFORMED)
         await _refresh(hass, entry)
-        assert _counts(hass, entry) == ADVICE
+        # The retained Advice stays counted; an unconfirmed 0 is unknown (#477).
+        assert _counts(hass, entry) == tuple("1" if n == "1" else "unknown" for n in ADVICE)
         fetch.side_effect = ABCEmergencyConnectionError("synthetic")
         await _refresh(hass, entry)
         assert _counts(hass, entry) == UNAVAILABLE
@@ -353,6 +355,7 @@ def test_docs_explain_unknown_counts_and_trigger_change() -> None:
     }
     assert "int(0)" in section
     changelog = (root / "CHANGELOG.md").read_text().split("## [Unreleased]", 1)[1]
-    advisory = changelog.split("### Safety advisory", 1)[1].split("\n- ", 2)[1]
-    assert "#287" in advisory
+    # #477 now owns the first advisory item; the #287 item must still say this.
+    items = changelog.split("### Safety advisory", 1)[1].split("\n### ", 1)[0].split("\n- ")
+    advisory = next(item for item in items if "#287" in item)
     assert "above: 0" in advisory

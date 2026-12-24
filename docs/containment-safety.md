@@ -117,6 +117,8 @@ All containment events include:
 | `monitored_longitude` | float or none | Zone longitude. Always none for a person entry |
 | `latitude` | float or none | Incident centroid latitude. None for a person entry |
 | `longitude` | float or none | Incident centroid longitude. None for a person entry |
+| `notice_effective` | string or none | When the notice takes effect according to the source; not when the hazard starts. Never a reason to wait. None for a person entry. See [Notice times](entities.md#notice-times) |
+| `notice_sent` | string or none | When the source sent the notice. None for a person entry |
 
 ### Severity Changed Event Additional Fields
 

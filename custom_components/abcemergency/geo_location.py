@@ -31,7 +31,7 @@ from .const import (
 from .coordinator import ABCEmergencyCoordinator
 from .entity import entity_source_for_entry, scoped_marker_entity_id, scoped_marker_prefix
 from .marker_retirement import MarkerIdentity, MarkerRetirement
-from .models import CoordinatorData, EmergencyIncident
+from .models import CoordinatorData, EmergencyIncident, notice_time_attributes
 from .warning_levels import format_warning_age, warning_status_label
 
 if TYPE_CHECKING:
@@ -220,6 +220,7 @@ class ABCEmergencyGeolocationEvent(
             "agency": self._incident.source,  # Renamed from 'source' to avoid conflict with geo_location source property
             "direction": self._incident.direction,
             "updated": self._incident.updated.isoformat() if self._incident.updated else None,
+            **notice_time_attributes(self._incident),
             "warning_url": self._incident.warning_url,
         }
         if self._incident.size:
@@ -352,6 +353,8 @@ class ABCEmergencyPersonGeolocationEvent(ABCEmergencyGeolocationEvent):
             "status",
             "size",
             "updated",
+            "notice_effective",
+            "notice_sent",
             "warning_url",
             "agency",
             "area_description",

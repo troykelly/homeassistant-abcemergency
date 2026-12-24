@@ -118,12 +118,19 @@ from .helpers_geo import (
     prepare_incident_geometry,
 )
 from .marker_absence import MarkerAbsenceLedger
-from .models import Coordinate, CoordinatorData, DiagnosticCounts, EmergencyIncident
+from .models import (
+    Coordinate,
+    CoordinatorData,
+    DiagnosticCounts,
+    EmergencyIncident,
+    notice_time_attributes,
+)
 from .notification import AnnouncedWarnings, select_notification_incident
 from .warning_levels import (
     abc_local_radio_url,
     highest_hazard_severity,
     official_warning_url,
+    parse_source_time,
     parse_source_updated,
     resolve_warning_levels,
     warning_freshness,
@@ -278,6 +285,31 @@ def _project_incidents(incidents: list[EmergencyIncident]) -> list[EmergencyInci
         if prior is None or rank(incident) < rank(prior):
             selected[incident.id] = incident
     return list(selected.values())
+
+
+def _exact(value: datetime | None) -> str | None:
+    """Compare times as published, so a different offset is a disagreement."""
+    return value.isoformat() if value is not None else None
+
+
+def _withhold_disputed_notice_times(incidents: list[EmergencyIncident]) -> None:
+    """Publish no time that reports of one ID disagree on, never pick one (#479).
+
+    Each time is checked on its own, including its offset; a missing value
+    disagrees with a present one. The reports themselves are unchanged.
+    """
+    by_id: dict[str, list[EmergencyIncident]] = {}
+    for incident in incidents:
+        by_id.setdefault(incident.id, []).append(incident)
+    for copies in by_id.values():
+        if len(copies) < 2:
+            continue
+        if len({_exact(copy.notice_effective) for copy in copies}) > 1:
+            for copy in copies:
+                copy.notice_effective = None
+        if len({_exact(copy.notice_sent) for copy in copies}) > 1:
+            for copy in copies:
+                copy.notice_sent = None
 
 
 def _age_retained_reports(snapshot: CoordinatorData, now: datetime | None) -> CoordinatorData:
@@ -2541,9 +2573,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                         "systemArchivedTime" in properties
                         and properties["systemArchivedTime"] is None
                     )
+                    # Display only (#479). A future effective time is normal;
+                    # a sent time beyond the clock skew is untrusted, as updated.
+                    incident.notice_effective = parse_source_time(properties.get("effective"))
+                    incident.notice_sent = parse_source_updated(properties.get("sent"))
                 incidents.append(incident)
             else:
                 self._last_feed_incomplete = True
+        _withhold_disputed_notice_times(incidents)
         return incidents
 
     def _process_location_emergencies_from_incidents(
@@ -3147,6 +3184,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             return dict.fromkeys(fields)
         return fields
 
+    def _notice_time_fields(self, incident: EmergencyIncident) -> dict[str, str | None]:
+        """Return the notice times, always none for a person (#479).
+
+        An exact source time can identify a public warning, and Recorder keeps
+        events after entity purge and entry removal. ``updated`` is already
+        there, but a new field must not add another way to match the warning.
+        """
+        if self._instance_type == INSTANCE_TYPE_PERSON:
+            return {"notice_effective": None, "notice_sent": None}
+        return notice_time_attributes(incident)
+
     def _in_event_order(self, incidents: list[EmergencyIncident]) -> list[EmergencyIncident]:
         """Return incidents in the order their events fire.
 
@@ -3189,6 +3237,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 "size": incident.size,
                 "source": incident.source,
                 "updated": incident.updated.isoformat() if incident.updated else None,
+                **self._notice_time_fields(incident),
                 "warning_url": incident.warning_url,
             }
 
@@ -3629,6 +3678,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             "status": incident.status,
             "source": incident.source,
             "updated": incident.updated.isoformat() if incident.updated else None,
+            **self._notice_time_fields(incident),
             "warning_url": incident.warning_url,
         }
         # Containment events have no distance, direction or bearing to publish

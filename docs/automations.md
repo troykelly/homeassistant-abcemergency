@@ -1249,6 +1249,8 @@ the [containment event data](containment-safety.md#event-data-fields).
 | `size` | string \| null | Incident size (e.g., "500 ha") |
 | `source` | string \| null | Data source agency (e.g., "NSW Rural Fire Service") |
 | `updated` | string \| null | ISO 8601 timestamp of the source's last update, or null when the source gave no usable time (missing, malformed, without a time zone, or implausibly far in the future). Null means the age is unknown, not current; guard templates, for example `as_timestamp(trigger.event.data.updated, default=none)` |
+| `notice_effective` | string \| null | When the notice takes effect according to the source, in the `updated` format. **Not when the hazard starts.** Do not delay or silence an alert because of it. Null when unusable, and always null for a person entry. See [Notice times](entities.md#notice-times) |
+| `notice_sent` | string \| null | When the source sent the notice, in the `updated` format. Null when unusable, and always null for a person entry |
 | `warning_url` | string \| null | ABC link from the record, checked for host and path format only, or null when missing or rejected (issue #140) |
 
 #### Severity Changed Event Additional Fields

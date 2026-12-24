@@ -10,7 +10,7 @@ ABC Emergency entities publish their full attributes in the live state, for map 
 |----------|-------------------------|
 | `geo_location` markers | `geojson`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction`, `latitude`, `longitude` |
 | Person marker distance rows (additional exclusions) | `friendly_name`, `warning_url`, `agency`, `area_description`, `summary`, `source_name`, `source_url`, `abc_radio_station`, `abc_radio_url` |
-| Person marker distance rows (entry and feed details) | `source`, `event_type`, `event_icon`, `status`, `size`, `updated` |
+| Person marker distance rows (entry and feed details) | `source`, `event_type`, `event_icon`, `status`, `size`, `updated`, `notice_effective`, `notice_sent` |
 | Person marker and nearest incident distance rows | `hazard_severity` |
 | Person sensors and binary sensors, including the `warning_activity` anchor | `friendly_name` |
 | Sensors | `incidents`, `notification_incident`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction`, `distance_km`, `nearest_distance_km`, `nearest_direction`, `entity_ids` |

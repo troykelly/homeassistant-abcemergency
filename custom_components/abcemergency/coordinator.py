@@ -1540,8 +1540,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             data = replace(
                 data,
                 ambiguous_ids=data.ambiguous_ids or self.data.ambiguous_ids,
-                # A check with a gap cannot turn "not checked" into 0 (#287).
-                counts_unchecked=data.counts_unchecked or self.data.counts_unchecked,
                 conflicting_source_ids=(
                     data.conflicting_source_ids | self.data.conflicting_source_ids
                 ),
@@ -2292,9 +2290,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     instance_type=INSTANCE_TYPE_PERSON,
                     location_available=True,
                     feed_incomplete=True,
-                    alert_unclassified=True,
                     # Nothing was requested, so the zeros are not a check (#287).
-                    counts_unchecked=True,
+                    alert_unclassified=True,
                     current_latitude=latitude,
                     current_longitude=longitude,
                 )
@@ -2657,9 +2654,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             [i.hazard_severity for i in (*nearby_observations, *covering)]
         )
 
-        # Count incidents by type (for nearby incidents)
+        # Count incidents by type: nearby or covering the location, once per ID (#477).
         incidents_by_type: dict[str, int] = {}
-        for incident in nearby_incidents:
+        for incident in _project_incidents([*nearby_incidents, *containing_incidents]):
             event_type = incident.event_type
             incidents_by_type[event_type] = incidents_by_type.get(event_type, 0) + 1
 

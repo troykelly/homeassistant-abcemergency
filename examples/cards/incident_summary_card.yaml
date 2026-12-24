@@ -7,6 +7,56 @@ type: entities
 title: Emergency Summary
 show_header_toggle: false
 entities:
+  # Two rows (a warning and a link), shown only while the last check is not known to be complete.
+  # Hidden when any alert sensor reads "off" (they read "off" only after a
+  # check with no known gap), or, for Zone and Person entries, when
+  # warning_state reads nearby/none or has feed_complete and
+  # location_available both true (so a complete Emergency Warning check
+  # hides it). State entries have no warning_state, so these rows never
+  # show for them; to use them with a State entry, delete the last two
+  # conditions (the rows then show whenever no alert sensor reads "off").
+  - type: conditional
+    conditions: &incomplete
+      - condition: state
+        entity: binary_sensor.abc_emergency_your_zone_active_alert
+        state_not: "off"
+      - condition: state
+        entity: binary_sensor.abc_emergency_your_zone_emergency_warning
+        state_not: "off"
+      - condition: state
+        entity: binary_sensor.abc_emergency_your_zone_watch_and_act
+        state_not: "off"
+      - condition: state
+        entity: binary_sensor.abc_emergency_your_zone_advice
+        state_not: "off"
+      - condition: state
+        entity: sensor.abc_emergency_your_zone_warning_state
+        state_not: [nearby, none]
+      - condition: or
+        conditions:
+          - condition: state
+            entity: sensor.abc_emergency_your_zone_warning_state
+            attribute: feed_complete
+            state_not: "true"
+          - condition: state
+            entity: sensor.abc_emergency_your_zone_warning_state
+            attribute: location_available
+            state_not: "true"
+    row:
+      # A section label wraps, so the whole warning stays visible on narrow screens.
+      type: section
+      label: "These counts may be incomplete."
+  - type: conditional
+    conditions: *incomplete
+    row:
+      type: weblink
+      name: Check ABC Emergency
+      url: https://www.abc.net.au/emergency
+      icon: mdi:open-in-new
+  # The integration shows 0 only after a complete check; this row shows how long ago that was.
+  - entity: sensor.abc_emergency_your_zone_last_successful_feed_check
+    name: Last complete check
+    icon: mdi:clock-check-outline
   - entity: sensor.abc_emergency_your_zone_total_incidents
     name: Total Incidents
     icon: mdi:map-marker-multiple

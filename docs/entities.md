@@ -1131,31 +1131,152 @@ condition:
 Access the list of incidents from count sensors:
 
 ```yaml
+# For Zone and Person entries. A State entry has no Warning State sensor:
+# this example then says that its sensors cannot be found.
+# Test each template in Developer Tools > Template before you rely on it:
+# a template error sends no notification.
 action:
+  - variables:
+      e: abc_emergency_home_  # edit this line only: the start of your ABC Emergency entity IDs
+      ws: "{{ 'sensor.' ~ e ~ 'warning_state' }}"
+      lc: "{{ 'sensor.' ~ e ~ 'last_successful_feed_check' }}"
+      z: "{{ 'binary_sensor.' ~ e ~ 'inside_emergency_zone' }}"
+      at: "{{ states(lc) | as_timestamp(0) }}"
+      when: >-
+        {{ at | timestamp_custom('%-I:%M %p' if at | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}
+      complete: >-
+        {{ at > 0 and -120 <= now().timestamp() - at < 600
+           and is_state_attr(ws, 'location_available', true)
+           and is_state_attr(ws, 'feed_complete', true) }}
+      reason: >-
+        {{ 'The last check time is ahead of the Home Assistant clock.' if at > 0 and now().timestamp() - at < -120
+           else 'No complete check since ' ~ when ~ '.' if at > 0 and now().timestamp() - at >= 600
+           else 'The last check is not confirmed complete.' }}
+      reported: "{{ is_state(ws, 'inside') or state_attr(ws, 'inside_count') | int(0) > 0 or is_state(z, 'on') }}"
+      clear: "{{ complete and is_state(z, 'off') and states(ws) in ['none', 'nearby'] }}"
+      covering: >-
+        {%- set ns = namespace(lines=[], ids=[]) -%}
+        {%- set items = (state_attr(z, 'incidents') or []) | select('mapping') | list if is_state(z, 'on') else [] -%}
+        {%- for k in ['Emergency Warning', 'Watch and Act', 'Advice', 'other'] -%}
+        {%- for i in items if (i.official_warning_tier if i.official_warning_tier in ['Emergency Warning', 'Watch and Act', 'Advice'] else 'other') == k and (not i.id or i.id not in ns.ids) -%}
+        {%- set ns.ids = ns.ids + [i.id] -%}
+        {%- set lvl = i.official_warning_tier if k != 'other' else 'No official level confirmed' -%}
+        {%- set ns.lines = ns.lines + ['- ' ~ lvl ~ ': ' ~ (i.headline or 'Unnamed incident')] -%}
+        {%- endfor -%}
+        {%- endfor -%}
+        {{ ns.lines }}
+      since: >-
+        {{ (as_timestamp(states[z].last_changed) | timestamp_custom('%-d %b %-I:%M %p')) if is_state(z, 'on') else '' }}
+      cover_head: >-
+        {{ ['The location checked at ' ~ when ~ ' is inside ' ~ ('an incident area:' if covering | count == 1 else covering | count ~ ' incident areas:')]
+           if complete and covering else
+           ['Since ' ~ since ~ ', the checked location has been reported inside an incident area:'] if covering else
+           ['The checked location is reported inside an incident area, but the details could not be read.'] if reported else [] }}
+      ongoing: "{{ [] if not reported or (complete and covering) else ['Treat this as current until an official update says that it has ended.'] }}"
+      nothing: >-
+        {{ 'No bushfires listed for the location checked at ' ~ when ~ '. This does not confirm that you are safe.'
+           ~ ' If that location has changed, the new one has not been checked.' }}
+      s: "{{ 'sensor.' ~ e ~ 'bushfires' }}"
+      fires: >-
+        {%- set ns = namespace(lines=[]) -%}
+        {%- set items = (state_attr(s, 'incidents') or []) | select('mapping') | list -%}
+        {%- for i in (items | selectattr('contains_point', 'eq', true) | list) + (items | rejectattr('contains_point', 'eq', true) | list) -%}
+        {%- set lvl = i.official_warning_tier if i.official_warning_tier in ['Emergency Warning', 'Watch and Act', 'Advice'] else 'No official level confirmed' -%}
+        {%- set dist = "Inside this incident's area" if i.contains_point == true else (i.distance_km | round(1) ~ ' km ' ~ (i.direction or '')) | trim if i.distance_km is number else 'distance not known' -%}
+        {%- set ns.lines = ns.lines + ['- ' ~ (i.headline or 'Unnamed incident') ~ ' (' ~ dist ~ ') - ' ~ lvl] -%}
+        {%- endfor -%}
+        {{ ns.lines }}
+      lost: "{{ [lc, ws, z, s] | reject('in', expand([lc, ws, z, s]) | map(attribute='entity_id') | list) | list }}"
+      unknown: >-
+        {{ 'Status not known. This automation cannot find ' ~ lost | join(', ') ~ '. Check the e: line at the top of its variables, and that those entities are enabled.'
+           if lost else 'Status not known. ' ~ reason }}
+      official: "Check official warnings: https://www.abc.net.au/emergency"
   - service: notify.mobile_app_phone
     data:
-      title: "{{ states('sensor.abc_emergency_home_bushfires') }} Active Bushfires"
-      message: >
-        {% set fires = state_attr('sensor.abc_emergency_home_bushfires', 'incidents') %}
-        {% for fire in fires %}
-        - {{ fire.headline }} ({{ fire.distance_km }}km {{ fire.direction }}) - {{ fire.alert_level }}
-        {% endfor %}
+      title: "Bushfire check"
+      message: >-
+        {{ (cover_head + covering + ongoing
+             + ([unknown] if lost else
+                (([] if complete else ['This list may be incomplete. ' ~ reason]) + fires) if fires else
+                ([] if complete else ['Other incidents may not be listed. ' ~ reason]) if reported else
+                [nothing] if clear and is_state(s, '0') else [unknown])
+             + [official]) | join('\n') }}
 ```
 
 ### Iterating Over All Nearby Incidents
 
 ```yaml
+# For Zone and Person entries. A State entry has no Warning State sensor:
+# this example then says that its sensors cannot be found.
+# Test each template in Developer Tools > Template before you rely on it:
+# a template error sends no notification.
 # Create a summary of all nearby incidents
 action:
+  - variables:
+      e: abc_emergency_home_  # edit this line only: the start of your ABC Emergency entity IDs
+      ws: "{{ 'sensor.' ~ e ~ 'warning_state' }}"
+      lc: "{{ 'sensor.' ~ e ~ 'last_successful_feed_check' }}"
+      z: "{{ 'binary_sensor.' ~ e ~ 'inside_emergency_zone' }}"
+      at: "{{ states(lc) | as_timestamp(0) }}"
+      when: >-
+        {{ at | timestamp_custom('%-I:%M %p' if at | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}
+      complete: >-
+        {{ at > 0 and -120 <= now().timestamp() - at < 600
+           and is_state_attr(ws, 'location_available', true)
+           and is_state_attr(ws, 'feed_complete', true) }}
+      reason: >-
+        {{ 'The last check time is ahead of the Home Assistant clock.' if at > 0 and now().timestamp() - at < -120
+           else 'No complete check since ' ~ when ~ '.' if at > 0 and now().timestamp() - at >= 600
+           else 'The last check is not confirmed complete.' }}
+      reported: "{{ is_state(ws, 'inside') or state_attr(ws, 'inside_count') | int(0) > 0 or is_state(z, 'on') }}"
+      clear: "{{ complete and is_state(z, 'off') and states(ws) in ['none', 'nearby'] }}"
+      covering: >-
+        {%- set ns = namespace(lines=[], ids=[]) -%}
+        {%- set items = (state_attr(z, 'incidents') or []) | select('mapping') | list if is_state(z, 'on') else [] -%}
+        {%- for k in ['Emergency Warning', 'Watch and Act', 'Advice', 'other'] -%}
+        {%- for i in items if (i.official_warning_tier if i.official_warning_tier in ['Emergency Warning', 'Watch and Act', 'Advice'] else 'other') == k and (not i.id or i.id not in ns.ids) -%}
+        {%- set ns.ids = ns.ids + [i.id] -%}
+        {%- set lvl = i.official_warning_tier if k != 'other' else 'No official level confirmed' -%}
+        {%- set ns.lines = ns.lines + ['- ' ~ lvl ~ ': ' ~ (i.headline or 'Unnamed incident')] -%}
+        {%- endfor -%}
+        {%- endfor -%}
+        {{ ns.lines }}
+      since: >-
+        {{ (as_timestamp(states[z].last_changed) | timestamp_custom('%-d %b %-I:%M %p')) if is_state(z, 'on') else '' }}
+      cover_head: >-
+        {{ ['The location checked at ' ~ when ~ ' is inside ' ~ ('an incident area:' if covering | count == 1 else covering | count ~ ' incident areas:')]
+           if complete and covering else
+           ['Since ' ~ since ~ ', the checked location has been reported inside an incident area:'] if covering else
+           ['The checked location is reported inside an incident area, but the details could not be read.'] if reported else [] }}
+      ongoing: "{{ [] if not reported or (complete and covering) else ['Treat this as current until an official update says that it has ended.'] }}"
+      nothing: >-
+        {{ 'Nothing listed for the location checked at ' ~ when ~ '. This does not confirm that you are safe.'
+           ~ ' If that location has changed, the new one has not been checked.' }}
+      s: "{{ 'sensor.' ~ e ~ 'nearby_incidents' }}"
+      nearby: >-
+        {%- set ns = namespace(lines=[]) -%}
+        {%- set items = (state_attr(s, 'incidents') or []) | select('mapping') | list -%}
+        {%- for i in (items | selectattr('contains_point', 'eq', true) | list) + (items | rejectattr('contains_point', 'eq', true) | list) -%}
+        {%- set lvl = i.official_warning_tier if i.official_warning_tier in ['Emergency Warning', 'Watch and Act', 'Advice'] else 'No official level confirmed' -%}
+        {%- set dist = "Inside this incident's area" if i.contains_point == true else (i.distance_km | round(1) ~ ' km ' ~ (i.direction or '')) | trim if i.distance_km is number else 'distance not known' -%}
+        {%- set ns.lines = ns.lines + ['- ' ~ (i.event_type or 'Incident') ~ ': ' ~ (i.headline or 'Unnamed incident') ~ ' (' ~ dist ~ ') - ' ~ lvl] -%}
+        {%- endfor -%}
+        {{ ns.lines }}
+      lost: "{{ [lc, ws, z, s] | reject('in', expand([lc, ws, z, s]) | map(attribute='entity_id') | list) | list }}"
+      unknown: >-
+        {{ 'Status not known. This automation cannot find ' ~ lost | join(', ') ~ '. Check the e: line at the top of its variables, and that those entities are enabled.'
+           if lost else 'Status not known. ' ~ reason }}
+      official: "Check official warnings: https://www.abc.net.au/emergency"
   - service: notify.mobile_app_phone
     data:
       title: "Emergency Update"
-      message: >
-        {% set incidents = state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') %}
-        {{ incidents | length }} incidents nearby:
-        {% for inc in incidents %}
-        - {{ inc.event_type }}: {{ inc.headline }} ({{ inc.distance_km }}km)
-        {% endfor %}
+      message: >-
+        {{ (cover_head + covering + ongoing
+             + ([unknown] if lost else
+                (([] if complete else ['This list may be incomplete. ' ~ reason]) + nearby) if nearby else
+                ([] if complete else ['Other incidents may not be listed. ' ~ reason]) if reported else
+                [nothing] if clear and is_state(s, '0') and is_state(ws, 'none') else [unknown])
+             + [official]) | join('\n') }}
 ```
 
 ---

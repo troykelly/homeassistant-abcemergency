@@ -452,7 +452,7 @@ The legacy attributes above always describe the **nearest** incident of any seve
 - A restart or reload forgets the memory, so present warnings are numbered again.
 - Records that share one ID but disagree between state feeds are not reconciled: the number follows whichever record the integration kept ([#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282)).
 - It describes the data, not delivery. It does not show that any notification was sent or received, and it starts no retry.
-- The shipped [Tiered Notifications blueprint](automations.md#tiered-notifications-by-warning-level) watches the tier of the selected record, not `notice_id`. It can stay silent when a different warning replaces it at the same tier or when the warning starts covering the monitored location at the same tier. After a total outage it can notify again for the same warning without a new `notice_id` ([#286](https://github.com/troykelly/homeassistant-abcemergency/issues/286)). Keep other warnings enabled and follow official emergency warnings.
+- The shipped [Tiered Notifications blueprint](automations.md#tiered-notifications-by-warning-level) sends once per new `notice_id` ([#286](https://github.com/troykelly/homeassistant-abcemergency/issues/286)). Copies imported before that fix watch only the tier: they can stay silent when a different warning replaces it at the same tier or when the warning starts covering the monitored location at the same tier, and after a total outage they can notify again for the same warning without a new `notice_id`. Re-import the blueprint: updating the integration does not update it. Keep other warnings enabled and follow official emergency warnings.
 
 **Example attributes:**
 ```yaml

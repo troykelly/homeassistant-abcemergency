@@ -2087,6 +2087,15 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         return feed
 
     def _state_observations(self, feed: ValidatedFeed, state: str) -> list[_SourceObservation]:
+        carded = {card["id"] for card in feed.emergencies}
+        if any(
+            feature["id"] not in carded
+            and (feature["properties"].get("state") or state).casefold() == state.casefold()
+            for feature in feed.features
+        ):
+            # Incidents are built only from cards. Map data for this state with
+            # no card is an incident we cannot show, not a complete check (#476).
+            self._last_feed_incomplete = True
         first_card: dict[str, Emergency] = {}
         disputed: set[str] = set()
         for card in feed.emergencies:

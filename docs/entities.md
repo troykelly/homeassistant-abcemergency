@@ -237,6 +237,19 @@ A failed complete feed (or no initial snapshot) makes the Home Assistant entity 
 
 ---
 
+#### highest_official_warning_tier
+
+| Property | Value |
+|----------|-------|
+| **Entity ID** | `sensor.abc_emergency_*_highest_official_warning_tier` |
+| **State** | `Emergency Warning`, `Watch and Act`, `Advice`, or `unknown` |
+
+**Description:** The highest official Australian Warning System level that ABC published. State mode uses incidents in the state. Zone and Person modes use warnings that are near the location and warnings that cover the location, even when the centre is far away ([#482](https://github.com/troykelly/homeassistant-abcemergency/issues/482)). It never uses hazard severity.
+
+`unknown` means that no official level is known. An extreme hazard can still be present: see `highest_hazard_severity`. `unknown` is never an all-clear. After an incomplete check the last known level is kept, unless a tracked person has moved since that level was found. After a failed check the sensor is `unavailable`. The sensor does not say which incident has the level, or whether it covers you: check **Inside Emergency Zone**.
+
+---
+
 #### highest_hazard_severity
 
 | Property | Value |

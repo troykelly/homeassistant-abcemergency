@@ -28,6 +28,7 @@ from custom_components.abcemergency.const import (
     INSTANCE_TYPE_STATE,
 )
 from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
+from custom_components.abcemergency.models import EmergencyIncident
 
 from .test_diagnostics_coverage import (
     LATITUDE,
@@ -469,3 +470,41 @@ async def test_diagnostics_type_counts_match_the_sensors(scenario: _Scenario) ->
     # "Flood" is not a listed event label, so diagnostics report it as unrecognised.
     assert report["incidents_by_type"] == {"unrecognised": 1, "Bushfire": 1}
     assert report["nearby_count"] == 1 and report["containing_count"] == 2
+
+
+async def test_same_report_nearby_and_covering_is_not_ranked_against_itself(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ranking writes out whole boundaries: skip it for one report in both lists (#477)."""
+    ranked: list[str] = []
+    original = EmergencyIncident.__repr__
+
+    def spy(incident: EmergencyIncident) -> str:
+        ranked.append(incident.id)
+        return original(incident)
+
+    entry = _zone_entry()
+    warning = _advice_card()
+    warning["geometry"] = {
+        "type": "Polygon",
+        "coordinates": [
+            [
+                [LONGITUDE - 0.1, LATITUDE - 0.1],
+                [LONGITUDE + 0.1, LATITUDE - 0.1],
+                [LONGITUDE + 0.1, LATITUDE + 0.1],
+                [LONGITUDE - 0.1, LATITUDE + 0.1],
+                [LONGITUDE - 0.1, LATITUDE - 0.1],
+            ]
+        ],
+    }
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client:
+        client.return_value.async_get_emergencies_by_state = AsyncMock(
+            return_value=_nsw_response(warning)
+        )
+        await _load(hass, entry)
+        monkeypatch.setattr(EmergencyIncident, "__repr__", spy)
+        await _refresh(hass, entry)
+    data = hass.data[DOMAIN][entry.entry_id].data
+    assert len(data.incidents) == len(data.containing_incidents) == 1
+    assert data.incidents_by_type == {"Bushfire": 1}
+    assert not ranked

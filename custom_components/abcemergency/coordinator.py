@@ -275,6 +275,10 @@ def _project_incidents(incidents: list[EmergencyIncident]) -> list[EmergencyInci
 
     for incident in incidents:
         prior = selected.get(incident.id)
+        if prior is incident:
+            # One report can be both nearby and covering. Ranking writes out its
+            # whole boundary, so do not compare it with itself (#477).
+            continue
         if prior is None or rank(incident) < rank(prior):
             selected[incident.id] = incident
     return list(selected.values())

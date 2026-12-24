@@ -39,7 +39,7 @@ from .dashboard_state import (
     dashboard_state_value,
 )
 from .entity import ABCEmergencyEntity, entity_source_for_entry
-from .models import CoordinatorData, EmergencyIncident
+from .models import CoordinatorData, EmergencyIncident, notice_time_attributes
 from .warning_levels import format_warning_age, warning_status_label
 
 if TYPE_CHECKING:
@@ -79,6 +79,7 @@ def _notification_incident_attr(data: CoordinatorData) -> dict[str, Any] | None:
         "hazard_severity": record.hazard_severity,
         "warning_url": record.warning_url,
         "notice_id": record.notice_id,
+        **notice_time_attributes(record),
     }
 
 
@@ -154,6 +155,7 @@ def _incident_to_dict(incident: EmergencyIncident) -> dict[str, Any]:
         "warning_status": warning_status_label(incident.warning_freshness),
         "source": incident.source,
         "warning_url": incident.warning_url,
+        **notice_time_attributes(incident),
         "event_type": incident.event_type,
         "distance_km": incident.distance_km,
         "direction": incident.direction,

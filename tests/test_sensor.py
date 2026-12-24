@@ -410,6 +410,8 @@ class TestPerSnapshotIncidentProjection:
                 "warning_status": "current",
                 "source": incident.source,
                 "warning_url": incident.warning_url,
+                "notice_effective": None,
+                "notice_sent": None,
                 "event_type": incident.event_type,
                 "distance_km": incident.distance_km,
                 "direction": incident.direction,

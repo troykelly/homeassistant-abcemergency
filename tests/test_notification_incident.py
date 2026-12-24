@@ -589,6 +589,8 @@ def test_nearest_sensor_legacy_attributes_unchanged_and_record_additive(
         "hazard_severity": "severe",
         "warning_url": "https://www.abc.net.au/emergency/warning/AUREMER-X",
         "notice_id": None,
+        "notice_effective": None,
+        "notice_sent": None,
     }
 
 
@@ -619,6 +621,8 @@ def test_record_distance_is_nullable() -> None:
         "hazard_severity": "extreme",
         "warning_url": None,
         "notice_id": None,
+        "notice_effective": None,
+        "notice_sent": None,
     }
     assert _notification_incident_attr(CoordinatorData()) is None
 

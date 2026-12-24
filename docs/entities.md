@@ -177,6 +177,8 @@ Each incident in the `incidents` list contains:
 - `direction` (string\|null): Compass direction (N, NE, E, etc.)
 - `contains_point` (bool): True if your location is inside this incident's polygon
 - `has_polygon` (bool): True if this incident has polygon boundary data
+- `notice_effective` (string\|null): When the notice takes effect according to the source. Not a hazard start: see [Notice times](#notice-times)
+- `notice_sent` (string\|null): When the source sent the notice
 
 **Example attributes:**
 ```yaml
@@ -424,6 +426,8 @@ The legacy attributes above always describe the **nearest** incident of any seve
 | `hazard_severity` | string | Raw source hazard severity, independent of the tier |
 | `warning_url` | string or null | Validated ABC link for that incident |
 | `notice_id` | int or null | Number of a newly selected tiered feed record (see below) |
+| `notice_effective` | string or null | When that incident's notice takes effect according to the source, in the `updated` format. Not a hazard start (see [Notice times](#notice-times)). `null` when the source gives no usable time, and always `null` in Person events |
+| `notice_sent` | string or null | When the source sent that incident's notice, in the `updated` format, or `null` |
 
 `notice_id` lets your own automation see that a different feed record became the selected one, also when a second warning replaces the first at the same level. A new number means a tiered record that this integration selected for the first time, at a new level, or whose area now covers the location. It does **not** mean that the warning is fresh or newly issued: a warning issued years ago, for example in 2019, that is still in the feed gets a number. `notification_incident` has no freshness field, so the age of the selected warning is not known from it. Do not read it as current. The `warning_freshness` and `warning_age_seconds` attributes of the nearest incident sensor describe the nearest incident, which can be a different one. The number stays the same while that warning stays selected. It is `null` for an untiered incident, and when an announced warning is selected again. Trigger on the `notification_incident` attribute and act when `notice_id` is not `null` and differs from the previous one. Its limits:
 
@@ -453,6 +457,8 @@ notification_incident:
   hazard_severity: "extreme"
   warning_url: "https://www.abc.net.au/emergency/warning/AUREMER-72f8a1"
   notice_id: 1
+  notice_effective: "2026-12-25T06:00:00+11:00"
+  notice_sent: "2026-12-24T10:59:56+11:00"
 ```
 
 ---
@@ -956,6 +962,8 @@ When enabled, the integration creates geo-location entities for mapping incident
 | `status` | string | Current incident status |
 | `direction` | string | Compass direction from monitored location |
 | `updated` | string \| null | ISO 8601 timestamp of the source's last update, or null without a usable timestamp. A timestamp does not guarantee a known age: `warning_freshness` can be `unknown` after a host clock correction. Guard templates with `as_timestamp(state_attr(entity, 'updated'), default=none)` |
+| `notice_effective` | string \| null | When the notice takes effect according to the source, in the `updated` format. Not a hazard start: see [Notice times](#notice-times) |
+| `notice_sent` | string \| null | When the source sent the notice, in the `updated` format |
 | `size` | string | Affected area size (for fires, when available) |
 | `abc_radio_station` | string | Affected ABC local radio station brand name (e.g., `ABC Radio Sydney`), present only when the source carries this regional metadata |
 | `abc_radio_url` | string | Public ABC local radio live-audio page for that station (e.g., `https://www.abc.net.au/sydney/live`), present only when a safe link could be built |
@@ -1196,6 +1204,25 @@ action:
 │  emergency_warning: ON                                       │
 └──────────────────────────────────────────────────────────────┘
 ```
+
+---
+
+## Notice times
+
+Markers, the `incidents` lists of the count sensors and containment binary sensors, `notification_incident`, and new-incident and containment events carry two source times ([#479](https://github.com/troykelly/homeassistant-abcemergency/issues/479)):
+
+| Attribute | Source field | Meaning |
+|-----------|--------------|---------|
+| `notice_effective` | `effective` | When the notice takes effect according to the source |
+| `notice_sent` | `sent` | When the source sent the notice |
+
+Both use the `updated` format: ISO 8601 with the source's offset, or `null`. A missing, malformed or date-only value, or one without a time zone, is `null`; the integration never guesses or uses the current time. A `notice_sent` time too far in the future is also `null`, as for `updated`. A future `notice_effective` time is normal and kept. When two reports of one warning give different values for a time, that time is `null`.
+
+`notice_effective` is when the notice takes effect according to the source. It is **not** when the hazard starts, and the feed has no start or expiry time. A severe weather warning for winds expected on a later morning can have a `notice_effective` time seconds before it was sent, and a Bureau warning can have one 14 to 19 hours ahead. Do not delay, hold back or silence a warning because of this time, and never treat a warning as inactive or less urgent while it is in the future. The integration does not: no state, count, alert, event, trigger or selection depends on it. Read the warning text for when the hazard is expected and follow official advice ([#479](https://github.com/troykelly/homeassistant-abcemergency/issues/479)).
+
+If you want to hold an announcement such as “damaging winds from Friday”, this field cannot tell you when it is safe to wait. Announce the warning when it arrives, and add the time as information only.
+
+Person entries: markers and incident lists show both times live, but Recorder does not store them with a Person marker or sensor, and Person events carry `null`. An exact source time can identify a public warning and so show where the person was. See [Recorder history](recorder-history.md). Diagnostics never include them.
 
 ---
 

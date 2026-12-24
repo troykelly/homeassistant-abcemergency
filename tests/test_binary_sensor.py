@@ -467,6 +467,8 @@ class TestGetLocationEmergencyAttrs:
                             "warning_status": "current",
                             "instructions": "Leave now",
                             "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                            "notice_effective": None,
+                            "notice_sent": None,
                         },
                         {
                             "id": "watch",
@@ -482,6 +484,8 @@ class TestGetLocationEmergencyAttrs:
                             "warning_status": "current",
                             "instructions": "Act now",
                             "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                            "notice_effective": None,
+                            "notice_sent": None,
                         },
                         {
                             "id": "advice",
@@ -497,6 +501,8 @@ class TestGetLocationEmergencyAttrs:
                             "warning_status": "current",
                             "instructions": "Stay informed",
                             "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                            "notice_effective": None,
+                            "notice_sent": None,
                         },
                         {
                             "id": "only-contained",
@@ -512,6 +518,8 @@ class TestGetLocationEmergencyAttrs:
                             "warning_status": "current",
                             "instructions": "Leave now",
                             "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                            "notice_effective": None,
+                            "notice_sent": None,
                         },
                     ],
                 },
@@ -527,6 +535,8 @@ class TestGetLocationEmergencyAttrs:
                             "event_type": "Bushfire",
                             "instructions": "Leave now",
                             "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                            "notice_effective": None,
+                            "notice_sent": None,
                         }
                     ],
                 },
@@ -542,6 +552,8 @@ class TestGetLocationEmergencyAttrs:
                             "event_type": "Bushfire",
                             "instructions": "Leave now",
                             "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                            "notice_effective": None,
+                            "notice_sent": None,
                         },
                         {
                             "id": "watch",
@@ -549,6 +561,8 @@ class TestGetLocationEmergencyAttrs:
                             "event_type": "Flood",
                             "instructions": "Act now",
                             "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                            "notice_effective": None,
+                            "notice_sent": None,
                         },
                     ],
                 },
@@ -564,6 +578,8 @@ class TestGetLocationEmergencyAttrs:
                             "event_type": "Bushfire",
                             "instructions": "Leave now",
                             "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                            "notice_effective": None,
+                            "notice_sent": None,
                         },
                         {
                             "id": "watch",
@@ -571,6 +587,8 @@ class TestGetLocationEmergencyAttrs:
                             "event_type": "Flood",
                             "instructions": "Act now",
                             "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                            "notice_effective": None,
+                            "notice_sent": None,
                         },
                         {
                             "id": "advice",
@@ -578,6 +596,8 @@ class TestGetLocationEmergencyAttrs:
                             "event_type": "Storm",
                             "instructions": "Stay informed",
                             "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                            "notice_effective": None,
+                            "notice_sent": None,
                         },
                         {
                             "id": "only-contained",
@@ -585,6 +605,8 @@ class TestGetLocationEmergencyAttrs:
                             "event_type": "Bushfire",
                             "instructions": "Leave now",
                             "warning_url": "https://www.abc.net.au/emergency/warning/emergency-zero",
+                            "notice_effective": None,
+                            "notice_sent": None,
                         },
                     ],
                 },

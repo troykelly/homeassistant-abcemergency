@@ -1,7 +1,7 @@
-"""Acceptance cases for #286. Run with --runxfail to reproduce the failures.
+"""Acceptance cases for #286, fixed by the notice_id trigger in the blueprint.
 
-Only the known handoff sequences are expected failures. Setup errors, changed
-failure modes and unexpected passes fail CI. Remove the marks with the fix.
+The sequences that the tier-only blueprint missed or repeated (``_GAPS``) now
+fail outright if their old counts return.
 """
 
 from unittest.mock import AsyncMock, MagicMock
@@ -49,15 +49,7 @@ _GAPS = {
     [
         "repeat",
         "escalate",
-        *[
-            pytest.param(
-                case,
-                marks=pytest.mark.xfail(
-                    strict=True, raises=KnownDeliveryGap, reason=f"#286: {case}"
-                ),
-            )
-            for case in _GAPS
-        ],
+        *_GAPS,
     ],
 )
 async def test_partial_and_recovery(

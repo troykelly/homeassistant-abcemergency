@@ -1,0 +1,412 @@
+"""Tiered Notifications follows the selected record's ``notice_id`` (#286).
+
+Synthetic Home Assistant only: no ABC traffic, no device. A captured service
+call is not a delivered notification.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from homeassistant.core import CoreState, HomeAssistant, ServiceCall
+from homeassistant.setup import async_setup_component
+from homeassistant.util import yaml as yaml_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
+
+from custom_components.abcemergency.const import DOMAIN
+from custom_components.abcemergency.exceptions import ABCEmergencyConnectionError
+
+from .test_blueprint_notifications import (
+    BLUEPRINTS,
+    FIRE_LAT,
+    MODES,
+    _automation_from_blueprint,
+    _capture_device_notify,
+    _entity,
+    _messages,
+    _setup_tiered,
+    _start,
+    person_entry,
+    zone_entry,
+)
+from .test_issue286_notice_id import (
+    A_COVERING,
+    A_WATCH,
+    B_COVERING,
+    A,
+    B,
+    _partial,
+    _poll,
+    _refresh,
+    client,
+    wide_entry,
+)
+from .test_notification_incident import HOME_LAT, HOME_LON, _emergency, _response
+
+__all__ = ["client", "person_entry", "wide_entry", "zone_entry"]
+
+TIERED = "abc_emergency_tiered_notifications.yaml"
+B_WATCH = _emergency("RED-B", "Fire B", "Bushfire", "severe", "Watch and Act", FIRE_LAT)
+A_ADVICE = _emergency(
+    "RED-A", "Fire A", "Bushfire", "moderate", "Advice", A["geometry"]["coordinates"][1]
+)
+
+
+def _titles(calls: list[ServiceCall]) -> list[str]:
+    return [title for title, _ in _messages(calls)]
+
+
+def _record(record_id: str, tier: str | None, *, notice: int | None = None) -> dict[str, object]:
+    """A published notification_incident with ``notice_id``, as v0.4.56 and later."""
+    return {**_old_record(record_id, tier), "notice_id": notice}
+
+
+def _old_record(record_id: str, tier: str | None) -> dict[str, object]:
+    """A notification_incident without ``notice_id``, as v0.4.12 to v0.4.55 publish."""
+    return {
+        "id": record_id,
+        "headline": f"Fire {record_id}",
+        "official_warning_tier": tier,
+        "contains_point": False,
+        "distance_km": 8.0,
+        "event_type": "Bushfire",
+        "hazard_severity": "extreme",
+        "warning_url": None,
+    }
+
+
+async def _setup_on_sensor(hass: HomeAssistant, mode: str | None) -> list[ServiceCall]:
+    """Run the shipped blueprint against a hand-set sensor (any integration version)."""
+    calls: list[ServiceCall] = async_mock_service(hass, "test", "notify")
+    config = _automation_from_blueprint(
+        TIERED,
+        {
+            "advice_sensor": "binary_sensor.old_advice",
+            "watch_and_act_sensor": "binary_sensor.old_watch",
+            "emergency_warning_sensor": "binary_sensor.old_emergency",
+            "nearest_incident_sensor": "sensor.old_nearest",
+            "notify_device": "test-device",
+        },
+        mode,
+    )
+    assert await async_setup_component(hass, "automation", {"automation": [config]})
+    await hass.async_block_till_done()
+    return calls
+
+
+def _publish(hass: HomeAssistant, state: str, record: dict[str, object] | None) -> None:
+    attributes = {} if record is None else {"notification_incident": record}
+    hass.states.async_set("sensor.old_nearest", state, attributes)
+
+
+# ------------------------- integration with notice_id -------------------------
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_one_message_per_new_number_through_rise_fall_and_return(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock, mode: str | None
+) -> None:
+    """Advice, Watch and Act, Emergency, lower, gone and back: each new number once."""
+    await _start(hass, zone_entry, client, _response())
+    calls = await _setup_tiered(hass, zone_entry, mode)
+    sequence = [
+        ((A_ADVICE,), ("RED-A", 1)),
+        ((A_ADVICE,), ("RED-A", 1)),
+        ((A_WATCH,), ("RED-A", 2)),
+        ((A,), ("RED-A", 3)),
+        ((A,), ("RED-A", 3)),
+        ((A_WATCH,), ("RED-A", 4)),
+        ((), None),
+        ((A,), ("RED-A", 5)),
+    ]
+    for records, notice in sequence:
+        assert await _poll(hass, zone_entry, *records) == notice
+    assert _titles(calls) == [
+        "Emergency Advice",
+        "WATCH AND ACT",
+        "EMERGENCY WARNING",
+        "WATCH AND ACT",
+        "EMERGENCY WARNING",
+    ], _messages(calls)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_second_warning_hidden_behind_the_selected_one_is_not_announced(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock, mode: str | None
+) -> None:
+    """Known gap: only the selected record is described, so B behind A is silent.
+
+    B starts while A stays selected (A covers the location, B does not). B is
+    announced only if it becomes the selected record later, for example when
+    A ends.
+    """
+    await _start(hass, zone_entry, client, _response())
+    calls = await _setup_tiered(hass, zone_entry, mode)
+    assert await _poll(hass, zone_entry, A_COVERING) == ("RED-A", 1)
+    assert await _poll(hass, zone_entry, A_COVERING, B) == ("RED-A", 1)
+    assert len(calls) == 1
+    assert await _poll(hass, zone_entry, B) == ("RED-B", 2)
+    assert [("Fire B" in text) for _, text in _messages(calls)] == [False, True]
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_queued_runs_describe_their_own_warning(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock, mode: str | None
+) -> None:
+    """Values come from the state that fired the run, not a later one."""
+    await _start(hass, zone_entry, client, _response())
+    release = asyncio.Event()
+    seen: list[ServiceCall] = []
+
+    async def slow_notify(call: ServiceCall) -> None:
+        seen.append(call)
+        await release.wait()
+
+    calls = await _setup_tiered(hass, zone_entry, mode or "queued")
+    hass.services.async_register("test", "notify", slow_notify)
+    del calls
+    coordinator = hass.data[DOMAIN][zone_entry.entry_id]
+    for records in ((A,), (B_WATCH,), (A_COVERING,)):
+        coordinator._client.async_get_emergencies_by_state = AsyncMock(
+            return_value=_response(*records)
+        )
+        await coordinator.async_refresh()
+    release.set()
+    await hass.async_block_till_done()
+    texts = [" ".join(call.data["message"].split()) for call in seen]
+    titles = [call.data["title"] for call in seen]
+    if mode == "single":
+        # Single mode drops runs while one is running (unchanged behaviour).
+        assert titles == ["EMERGENCY WARNING"] and "Fire A" in texts[0]
+        return
+    assert titles == ["EMERGENCY WARNING", "WATCH AND ACT", "EMERGENCY WARNING"], texts
+    assert "Fire A" in texts[0] and "includes your location" not in texts[0]
+    assert "Fire B" in texts[1]
+    assert "Fire A" in texts[2] and "includes your location" in texts[2]
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_reload_announces_the_present_warning_again(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock, mode: str | None
+) -> None:
+    """A reload forgets the memory, so a present warning is sent once more, not missed."""
+    await _start(hass, zone_entry, client, _response())
+    calls = await _setup_tiered(hass, zone_entry, mode)
+    assert await _poll(hass, zone_entry, A) == ("RED-A", 1)
+    client.async_get_emergencies_by_state = AsyncMock(return_value=_response(A))
+    assert await hass.config_entries.async_reload(zone_entry.entry_id)
+    await hass.async_block_till_done()
+    assert await _poll(hass, zone_entry, A) == ("RED-A", 1)
+    assert _titles(calls) == ["EMERGENCY WARNING", "EMERGENCY WARNING"]
+    assert all("Fire A" in text for _, text in _messages(calls))
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_warning_present_at_home_assistant_start_is_sent_once(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock, mode: str | None
+) -> None:
+    """A warning published before automations listen is not missed after a restart."""
+    hass.set_state(CoreState.not_running)
+    await _start(hass, zone_entry, client, _response(A))
+    calls = await _setup_tiered(hass, zone_entry, mode)
+    assert calls == []
+    await hass.async_start()
+    await hass.async_block_till_done()
+    assert hass.state is CoreState.running
+    assert _titles(calls) == ["EMERGENCY WARNING"]
+    assert "Fire A" in _messages(calls)[0][1]
+    assert await _poll(hass, zone_entry, A) == ("RED-A", 1)
+    assert await _poll(hass, zone_entry, A, B_COVERING) == ("RED-B", 2)
+    assert _titles(calls) == ["EMERGENCY WARNING", "EMERGENCY WARNING"]
+    assert "Fire B" in _messages(calls)[1][1]
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_outage_partial_and_conflict_send_no_all_clear_or_duplicate(
+    hass: HomeAssistant, wide_entry: MockConfigEntry, client: MagicMock, mode: str | None
+) -> None:
+    await _start(hass, wide_entry, client, _response())
+    calls = await _setup_tiered(hass, wide_entry, mode)
+    assert await _poll(hass, wide_entry, A) == ("RED-A", 1)
+    down = AsyncMock(side_effect=ABCEmergencyConnectionError("down"))
+    await _refresh(hass, wide_entry, down)
+    await _refresh(hass, wide_entry, down)
+    assert await _partial(hass, wide_entry) is None
+    assert await _partial(hass, wide_entry, A_WATCH) == ("RED-A", None)
+    # Two reports of one ID that disagree on the level.
+    assert await _poll(hass, wide_entry, A, A_WATCH) == ("RED-A", None)
+    assert await _poll(hass, wide_entry, A) == ("RED-A", None)
+    assert _titles(calls) == ["EMERGENCY WARNING"], _messages(calls)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_person_moving_in_and_out_and_losing_gps(
+    hass: HomeAssistant, person_entry: MockConfigEntry, client: MagicMock, mode: str | None
+) -> None:
+    home = {"latitude": HOME_LAT, "longitude": HOME_LON}
+    away = {"latitude": HOME_LAT - 0.2, "longitude": HOME_LON}
+    hass.states.async_set("person.dad", "home", home)
+    await _start(hass, person_entry, client, _response())
+    calls = await _setup_tiered(hass, person_entry, mode)
+    assert await _poll(hass, person_entry, A_COVERING) == ("RED-A", 1)
+    hass.states.async_set("person.dad", "unknown", {})
+    await _poll(hass, person_entry, A_COVERING)
+    hass.states.async_set("person.dad", "home", home)
+    assert await _poll(hass, person_entry, A_COVERING) == ("RED-A", None)
+    hass.states.async_set("person.dad", "not_home", away)
+    await _poll(hass, person_entry, A_COVERING)
+    hass.states.async_set("person.dad", "home", home)
+    # Back inside after a delivered exit is a new coverage notice (#293): sent
+    # once. GPS loss and the return of the same fix send nothing.
+    assert await _poll(hass, person_entry, A_COVERING) == ("RED-A", 2)
+    assert await _poll(hass, person_entry, A_COVERING) == ("RED-A", 2)
+    assert _titles(calls) == ["EMERGENCY WARNING"] * 2, _messages(calls)
+    assert all("includes your location" in text for _, text in _messages(calls))
+
+
+# -------------------- other integration versions (hand-set) --------------------
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_older_integration_without_notice_id_keeps_tier_changes(
+    hass: HomeAssistant, mode: str | None
+) -> None:
+    """v0.4.12 to v0.4.55 publish no notice_id: behave as the old blueprint did."""
+    _publish(hass, "8.0", None)
+    calls = await _setup_on_sensor(hass, mode)
+    for record in (
+        _old_record("A", "Advice"),
+        _old_record("A", "Advice"),
+        _old_record("A", "Emergency Warning"),
+        _old_record("B", "Emergency Warning"),  # old integration cannot tell: unchanged gap
+        _old_record("B", None),
+        _old_record("B", "Emergency Warning"),
+    ):
+        _publish(hass, "8.0", record)
+        await hass.async_block_till_done()
+    _publish(hass, "unavailable", None)
+    await hass.async_block_till_done()
+    assert _titles(calls) == ["Emergency Advice", "EMERGENCY WARNING", "EMERGENCY WARNING"]
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_attribute_only_change_with_equal_state_triggers(
+    hass: HomeAssistant, mode: str | None
+) -> None:
+    """The attribute trigger fires even when the sensor's distance state is equal."""
+    _publish(hass, "8.0", _record("A", "Emergency Warning", notice=1))
+    calls = await _setup_on_sensor(hass, mode)
+    _publish(hass, "8.0", _record("B", "Emergency Warning", notice=2))
+    await hass.async_block_till_done()
+    _publish(hass, "8.0", {**_record("B", "Emergency Warning", notice=2), "distance_km": 7.9})
+    await hass.async_block_till_done()
+    assert _titles(calls) == ["EMERGENCY WARNING"]
+    assert "Fire B" in _messages(calls)[0][1]
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_never_goes_silent_after_unusual_sequences(
+    hass: HomeAssistant, mode: str | None
+) -> None:
+    """No armed state: after untiered, null, missing and unavailable, new numbers still send."""
+    _publish(hass, "8.0", None)
+    calls = await _setup_on_sensor(hass, mode)
+    steps: list[tuple[str, dict[str, object] | None]] = [
+        ("8.0", _record("A", "Emergency Warning", notice=1)),
+        ("unavailable", None),
+        ("8.0", _record("A", "Emergency Warning", notice=None)),
+        ("8.0", _record("H", None, notice=None)),
+        ("unknown", None),
+        ("8.0", {**_record("A", "Emergency Warning", notice=1), "headline": "Fire A"}),
+        ("8.0", _record("B", "Emergency Warning", notice=1)),
+        ("8.0", _record("C", "Watch and Act", notice=7)),
+        ("8.0", _record("C", "Watch and Act", notice=7)),
+        ("8.0", _record("D", "Bogus", notice=8)),
+        ("8.0", _record("E", "Advice", notice=9)),
+    ]
+    for state, record in steps:
+        _publish(hass, state, record)
+        await hass.async_block_till_done()
+    # A reused number after an outage (1 for A again) stays silent only when
+    # the ID also matches the previous state; B with number 1 is a new warning.
+    assert _titles(calls) == [
+        "EMERGENCY WARNING",
+        "EMERGENCY WARNING",
+        "EMERGENCY WARNING",
+        "WATCH AND ACT",
+        "Emergency Advice",
+    ], _messages(calls)
+
+
+async def test_existing_use_blueprint_automation_keeps_its_inputs(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    """An automation saved from the old blueprint loads the new file unchanged."""
+    await _start(hass, zone_entry, client, _response())
+    calls = async_mock_service(hass, "test", "notify")
+    path = "synthetic/abc_emergency_tiered_notifications.yaml"
+    destination = Path(hass.config.path("blueprints", "automation", path))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    blueprint = yaml_util.load_yaml_dict(BLUEPRINTS / TIERED)
+    # Route the device action to the captured service; the logic is untouched.
+    blueprint["action"] = _capture_device_notify(blueprint["action"])
+    destination.write_text(yaml_util.dump(blueprint))
+    automation: dict[str, Any] = {
+        "id": "saved_tiered",
+        "alias": "Saved tiered",
+        "use_blueprint": {
+            "path": path,
+            "input": {
+                "advice_sensor": _entity(hass, zone_entry, "binary_sensor", "advice"),
+                "watch_and_act_sensor": _entity(hass, zone_entry, "binary_sensor", "watch_and_act"),
+                "emergency_warning_sensor": _entity(
+                    hass, zone_entry, "binary_sensor", "emergency_warning"
+                ),
+                "nearest_incident_sensor": _entity(hass, zone_entry, "sensor", "nearest_incident"),
+                "notify_device": "test-device",
+            },
+        },
+    }
+    assert await async_setup_component(hass, "automation", {"automation": [automation]})
+    await hass.async_block_till_done()
+    saved = hass.states.get("automation.saved_tiered")
+    assert saved is not None and saved.state == "on"
+    assert await _poll(hass, zone_entry, A) == ("RED-A", 1)
+    assert await _poll(hass, zone_entry, B) == ("RED-B", 2)
+    assert await _poll(hass, zone_entry, B) == ("RED-B", 2)
+    assert len(calls) == 2
+
+
+async def test_blueprint_imports_with_this_core_schema(hass: HomeAssistant) -> None:
+    """The blueprint and an automation made from it validate on every supported Core."""
+    from homeassistant.components.automation.config import async_validate_config_item
+    from homeassistant.components.blueprint import models
+    from homeassistant.components.blueprint.schemas import BLUEPRINT_SCHEMA
+
+    data = yaml_util.load_yaml_dict(BLUEPRINTS / TIERED)
+    blueprint = models.Blueprint(
+        data, expected_domain="automation", path=TIERED, schema=BLUEPRINT_SCHEMA
+    )
+    assert set(blueprint.inputs) == {
+        "advice_sensor",
+        "watch_and_act_sensor",
+        "emergency_warning_sensor",
+        "nearest_incident_sensor",
+        "notify_device",
+    }
+    config = _automation_from_blueprint(
+        TIERED,
+        {
+            "advice_sensor": "binary_sensor.a",
+            "watch_and_act_sensor": "binary_sensor.b",
+            "emergency_warning_sensor": "binary_sensor.c",
+            "nearest_incident_sensor": "sensor.d",
+            "notify_device": "test-device",
+        },
+        None,
+    )
+    assert await async_validate_config_item(hass, "tiered", config) is not None

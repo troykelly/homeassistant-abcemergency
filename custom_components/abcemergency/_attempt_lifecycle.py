@@ -5,9 +5,10 @@ that is the first integration code to run, before platforms unload and before
 any async_on_unload callback (those run only after a successful unload).
 
 Failure states. Cancelled unload: the owner is still closed and drained before
-the cancellation surfaces. Drain or platform failure: the entry may stay loaded
-(FAILED_UNLOAD) but the owner is closed, unregistered and its load can never be
-registered again; only a new load (reload or restart) can take a new owner.
+the cancellation surfaces. Drain or platform failure: the owner is closed and
+unregistered, and that load can never be registered again. Its entities may keep
+working. Core does not reload an entry in FAILED_UNLOAD, so only a restart of
+Home Assistant gives it a new load that can take a new owner.
 """
 
 from __future__ import annotations

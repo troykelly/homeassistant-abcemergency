@@ -172,6 +172,7 @@ class CaseResult(TypedDict):
 
     incidents: int
     entities: int
+    data_check_entities: int
     counts: dict[str, PhaseCounts]
     outputs: Outputs
     entries: dict[str, EntryOutput]
@@ -358,6 +359,11 @@ class _Observer:
 
 def _is_benchmark_entity(entity_id: str) -> bool:
     return entity_id.split(".", 1)[1].startswith("abc_emergency_")
+
+
+def _is_data_check_entity(entity_id: str) -> bool:
+    """Tell the Data Check sensors from the other benchmark entities."""
+    return _is_benchmark_entity(entity_id) and entity_id.endswith("_data_check")
 
 
 @ha_callback
@@ -547,6 +553,7 @@ def _entry_output(data: CoordinatorData) -> EntryOutput:
 
 class _CaseRun(TypedDict):
     entities: int
+    data_check_entities: int
     counts: dict[str, PhaseCounts]
     snapshots: list[_Snapshot]
     entries: dict[str, EntryOutput]
@@ -661,10 +668,10 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
         totals.update(counts)
         snapshots.append(_snapshot(hass, observer, list(observer.events)))
 
+    entity_ids = hass.states.async_entity_ids()
     return {
-        "entities": sum(
-            _is_benchmark_entity(entity_id) for entity_id in hass.states.async_entity_ids()
-        ),
+        "entities": sum(_is_benchmark_entity(entity_id) for entity_id in entity_ids),
+        "data_check_entities": sum(_is_data_check_entity(entity_id) for entity_id in entity_ids),
         "counts": {
             phase: _phase_counts(
                 phase_polls[phase], phase_peaks[phase], phase_counts[phase], phase_events[phase]
@@ -842,6 +849,7 @@ def run_benchmark(
         cases[str(size)] = {
             "incidents": size,
             "entities": timed["entities"],
+            "data_check_entities": timed["data_check_entities"],
             "counts": timed["counts"],
             "outputs": {
                 "warnings": [snapshot["warnings"] for snapshot in snapshots],

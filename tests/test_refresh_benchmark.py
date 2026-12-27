@@ -77,10 +77,17 @@ def test_state_writes_and_recorder_rows_are_observed(report: BenchmarkResult) ->
     unchanged = case["counts"]["unchanged"]
 
     assert initial["state_writes"] == initial["state_changes"] + initial["reported_writes"]
-    assert initial["state_changes"] == case["entities"]
+    assert initial["state_changes"] == initial["recorded_state_rows"]
     assert unchanged["state_writes"] == unchanged["state_changes"] + unchanged["reported_writes"]
     changed = case["counts"]["changed"]
     assert changed["state_writes"] == changed["state_changes"] + changed["reported_writes"]
+    assert changed["state_changes"] == changed["recorded_state_rows"]
+    # The initial phase writes one state per benchmark entity. Each Data Check
+    # sensor additionally writes two transitions (the early "starting" state
+    # and its hand-over rewrite), so it has three transitions in total.
+    data_checks = case["data_check_entities"]
+    assert data_checks == 3  # One state entry and two zones.
+    assert initial["state_changes"] == (case["entities"] - data_checks) + 3 * data_checks
     # An unchanged feed still rewrites entities; only some really change.
     # except the two zone Activity anchors, whose constant state is written once.
     assert unchanged["state_writes"] == 2 * (case["entities"] - 2)

@@ -202,8 +202,8 @@ def _copy_response(response: EmergencySearchResponse) -> EmergencySearchResponse
         return deepcopy(response)
 
 
-def _matches_state_request(response: object, state: str, feed: ValidatedFeed) -> bool:
-    """Require the requested state and a count of distinct readable cards."""
+def _matches_state_request(response: object, state: str, feed: ValidatedFeed) -> bool | None:
+    """Return False for a contradiction, None for missing evidence (#253, #485)."""
     if not isinstance(response, dict):
         return False
     name = response.get("stateName")
@@ -218,14 +218,15 @@ def _matches_state_request(response: object, state: str, feed: ValidatedFeed) ->
     }
     total = response.get("incidentsNumber")
     local = response.get("stateCount")
-    return (
-        isinstance(name, str)
-        and name.lower() == scope
-        and type(total) is int
-        and total == len(cards)
-        and type(local) is int
-        and local == len(cards - outside)
-    )
+    if (
+        ("stateName" in response and (not isinstance(name, str) or name.lower() != scope))
+        or ("incidentsNumber" in response and (type(total) is not int or total != len(cards)))
+        or ("stateCount" in response and (type(local) is not int or local != len(cards - outside)))
+    ):
+        return False
+    if name is None or total is None or local is None:
+        return None
+    return True
 
 
 # The documented source IDs are ``AUREMER-`` and 32 hex digits. This grammar is wider
@@ -2159,7 +2160,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         feed = validate_search_feed(response)
         # Compare the raw scope and counters before border filtering or merging.
         # Never use a counter to discard an observed warning.
-        self._state_responses_verified &= _matches_state_request(response, state, feed)
+        matches = _matches_state_request(response, state, feed)
+        self._state_responses_verified &= matches is True
+        # Missing metadata alone has never invalidated an otherwise readable
+        # feed. Contradictory evidence must also block reductions and exits.
+        if matches is False:
+            self._last_feed_incomplete = True
         if feed.malformed:
             self._note_malformed_feed()
         self._identity_conflicts.update(feed.conflicting | feed.blocked)

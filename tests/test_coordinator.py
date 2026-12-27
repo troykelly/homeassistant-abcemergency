@@ -267,7 +267,7 @@ def sample_api_response() -> dict:
         "mapBound": [[140.0, -38.0], [154.0, -28.0]],
         "stateName": "nsw",
         "incidentsNumber": 3,
-        "stateCount": 125,
+        "stateCount": 3,
     }
 
 
@@ -4375,7 +4375,7 @@ class TestContainmentEvents:
                 started.set_result(None)
                 await release
                 raise ABCEmergencyConnectionError("old poll failure")
-            return empty_response
+            return {**empty_response, "stateName": state}
 
         mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=delayed_failure)
         coordinator = ABCEmergencyCoordinator(

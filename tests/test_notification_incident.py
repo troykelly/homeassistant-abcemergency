@@ -127,11 +127,11 @@ def _emergency(
 
 
 def _response(*emergencies: dict[str, Any]) -> dict[str, Any]:
+    # Shared location fixture: callers can poll it from more than one state.
     return {
         "emergencies": list(emergencies),
         "features": [],
         "mapBound": None,
-        "stateName": "nsw",
         "incidentsNumber": len(emergencies),
         "stateCount": len(emergencies),
     }

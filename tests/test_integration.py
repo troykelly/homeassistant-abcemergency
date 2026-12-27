@@ -205,7 +205,7 @@ def api_response_polygon_not_containing_sydney() -> dict[str, Any]:
         ],
         "features": [],
         "mapBound": [[144.0, -38.0], [146.0, -36.5]],
-        "stateName": "vic",
+        "stateName": "nsw",
         "incidentsNumber": 1,
         "stateCount": 1,
     }

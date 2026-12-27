@@ -127,13 +127,12 @@ def _emergency(
 
 
 def _response(*emergencies: dict[str, Any]) -> dict[str, Any]:
-    # Shared location fixture: callers can poll it from more than one state.
+    # Shared location fixture: no state scope, and exact repeats count once.
     return {
         "emergencies": list(emergencies),
         "features": [],
         "mapBound": None,
-        "incidentsNumber": len(emergencies),
-        "stateCount": len(emergencies),
+        "incidentsNumber": len({card["id"] for card in emergencies}),
     }
 
 

@@ -277,6 +277,24 @@ async def test_state_check_needs_matching_scope_and_count(
     assert _find(hass, entry, "data_check").state == "incomplete"
 
 
+@pytest.mark.parametrize("kind", [INSTANCE_TYPE_ZONE, INSTANCE_TYPE_PERSON])
+async def test_location_check_needs_matching_state_scope(
+    hass: HomeAssistant, feed: Feed, kind: str
+) -> None:
+    """An unrelated response cannot prove coverage for a location either."""
+    _place(hass, SYDNEY)
+    entry = _entry(kind)
+    response = _response(_emergency(text="Emergency"))
+    feed.answers["nsw"] = response | {"stateName": "vic", "stateCount": 25}
+    await _setup(hass, entry)
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
+    assert _find(hass, entry, "data_check").state == "incomplete"
+
+    feed.answers["nsw"] = response
+    await _refresh(hass, entry)
+    assert _status(hass, entry) == ("complete", None)
+
+
 async def test_state_count_excludes_border_cards(hass: HomeAssistant, feed: Feed) -> None:
     """A matching raw count does not prove how many cards belong to NSW."""
     entry = _entry(INSTANCE_TYPE_STATE)

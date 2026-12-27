@@ -242,11 +242,15 @@ async def test_unverified_response_cannot_clear_warnings(
     exits = async_capture_events(hass, "abc_emergency_exited_polygon")
     changes = async_capture_events(hass, "abc_emergency_containment_severity_changed")
 
+    contradiction = metadata if metadata not in ({}, {"stateName": "nsw"}) else {"stateCount": 9}
+
     def unverified(*cards: Row) -> Row:
         response = _response(*cards)
+        if metadata == contradiction:
+            return response | metadata
         return {key: response[key] for key in ("emergencies", "features")} | metadata
 
-    feed.answers["nsw"] = unverified()
+    feed.answers["nsw"] = _response() | contradiction
     await _setup(hass, entry)
     assert _status(hass, entry) == ("incomplete", None)
     coordinator = hass.data[DOMAIN][entry.entry_id]
@@ -254,7 +258,7 @@ async def test_unverified_response_cannot_clear_warnings(
     assert coordinator.data.last_successful_feed_check is None
     assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "unavailable"
 
-    feed.answers["nsw"] = unverified(_emergency(text="Emergency"))
+    feed.answers["nsw"] = _response(_emergency(text="Emergency")) | contradiction
     await _refresh(hass, entry)
     assert _status(hass, entry) == ("incomplete", None)
     assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
@@ -282,6 +286,10 @@ async def test_unverified_response_cannot_clear_warnings(
     assert coordinator.data.last_successful_feed_check == checked
     assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
     assert not exits and not changes
+    await _refresh(hass, entry)
+    assert coordinator.data.last_successful_feed_check == checked
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
+    assert not exits and not changes
 
     feed.answers["nsw"] = _response()
     await _refresh(hass, entry)
@@ -290,6 +298,21 @@ async def test_unverified_response_cannot_clear_warnings(
     assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "off"
     assert _find(hass, entry, "incidents_total").state == "0"
     assert len(exits) == int(kind != INSTANCE_TYPE_STATE)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_absent_scope_metadata_preserves_existing_entity_contract(
+    hass: HomeAssistant, feed: Feed, kind: str
+) -> None:
+    """Missing optional metadata is not evidence that records were omitted."""
+    _place(hass, SYDNEY)
+    entry = _entry(kind)
+    feed.answers["nsw"] = {"emergencies": [], "features": []}
+    await _setup(hass, entry)
+    assert _find(hass, entry, "data_check").state == "incomplete"
+    assert not hass.data[DOMAIN][entry.entry_id].data.feed_incomplete
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "off"
+    assert _find(hass, entry, "incidents_total").state == "0"
 
 
 async def test_state_entry_with_every_alert_on_still_reports_its_check(

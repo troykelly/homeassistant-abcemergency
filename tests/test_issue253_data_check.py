@@ -32,10 +32,12 @@ from homeassistant.core import (
 )
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.translation import async_get_translations
+from homeassistant.loader import DATA_CUSTOM_COMPONENTS
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_capture_events,
     async_fire_time_changed,
+    async_test_home_assistant,
 )
 
 from custom_components.abcemergency.const import (
@@ -426,6 +428,55 @@ async def test_scope_only_checkpoint_on_restart(
     await hass.async_block_till_done()
     assert _status(hass, entry) == ("incomplete", None)
     assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "unavailable"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_scope_contract_survives_core_stop(
+    hass: HomeAssistant, feed: Feed, kind: str
+) -> None:
+    """A normal Core stop must retain the feed contract without unloading the entry."""
+    _place(hass, SYDNEY)
+    entry = _entry(kind)
+    card = _emergency(text="Emergency")
+    card["geometry"] = {
+        "type": "Polygon",
+        "coordinates": [[[151, -33], [152, -33], [152, -34], [151, -34], [151, -33]]],
+    }
+    feed.answers["nsw"] = _response(card)
+    await _setup(hass, entry)
+    assert _status(hass, entry) == ("complete", None)
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
+    assert hass.data[DOMAIN][entry.entry_id].data.last_successful_feed_check is not None
+    await hass.async_stop()
+    assert entry.state is ConfigEntryState.LOADED
+
+    feed.answers["nsw"] = {"emergencies": [], "features": []}
+    async with async_test_home_assistant(initial_state=CoreState.starting) as restarted:
+        restarted.data.pop(DATA_CUSTOM_COMPONENTS)
+        _place(restarted, SYDNEY)
+        cold_entry = MockConfigEntry(
+            domain=DOMAIN,
+            version=entry.version,
+            title=entry.title,
+            data=dict(entry.data),
+            entry_id=entry.entry_id,
+        )
+        exits = async_capture_events(restarted, "abc_emergency_exited_polygon")
+        await _setup(restarted, cold_entry)
+        try:
+            data = restarted.data[DOMAIN][entry.entry_id].data
+            assert (
+                _find(restarted, cold_entry, "emergency_warning", "binary_sensor").state
+                == "unavailable"
+            )
+            assert _status(restarted, cold_entry) == ("incomplete", None)
+            assert _find(restarted, cold_entry, "incidents_total").state == "unknown"
+            assert data.last_successful_feed_check is None
+            assert data.feed_incomplete
+            assert not exits
+        finally:
+            restarted.set_state(CoreState.running)
+            await restarted.async_stop()
 
 
 @pytest.mark.parametrize("kind", KINDS)

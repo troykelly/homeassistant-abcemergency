@@ -20,9 +20,10 @@ from typing import TYPE_CHECKING, cast
 from homeassistant.const import (
     CONF_LATITUDE,
     CONF_LONGITUDE,
+    EVENT_HOMEASSISTANT_STOP,
     Platform,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -179,6 +180,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # A refresh still running after unload must not write history or fire events
     entry.async_on_unload(coordinator.async_retire_history)
+
+    async def retire_on_stop(_: Event) -> None:
+        # Core shuts down loaded entries without unloading them. Store defers
+        # saves from STOP until FINAL_WRITE; reuse the serialized retirement.
+        await coordinator.async_retire_history()
+
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, retire_on_stop))
     entry.async_on_unload(partial(async_close_entry_journal, hass, entry))
 
     # Register update listener for options

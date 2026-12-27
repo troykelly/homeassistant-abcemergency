@@ -796,9 +796,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._split_layers: set[str] = set()
         self._raw_identity_uncertain: bool = False
         self._state_responses_verified = False
-        # One capability for the entry, never a history of states a Person visited.
-        self._scope_required = False
+        # Per-state evidence is session-only. The disk flag does not identify a state.
+        self._states_with_scope_metadata: set[str] = set()
         self._persisted_scope_required = False
+        self._verified_checkpoint = False
         self._malformed_feed: bool = False
         self._announced_warnings = AnnouncedWarnings()
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
@@ -1046,7 +1047,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         data = await self._store.async_load()
         if data is None:
             return
-        self._scope_required = self._persisted_scope_required = "scope_required" in data
+        self._persisted_scope_required = "scope_required" in data
         covering = data.get("covering_ids")
         self._covering_ids = (
             set(covering)
@@ -1125,18 +1126,20 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 return
             await self._checkpoint_seen_incidents()
 
-    async def _checkpoint_seen_incidents(self) -> None:
+    async def _checkpoint_seen_incidents(self, *, retiring: bool = False) -> None:
         """Write accepted history while holding the history lock."""
         marker_absence = self.marker_absence.export()
+        # Capability-only writes must not enter the Person publication path.
+        scope_required = self._persisted_scope_required or (retiring and self._verified_checkpoint)
         if (
             not self._history_needs_checkpoint()
             and marker_absence == self._persisted_marker_absence
+            and scope_required == self._persisted_scope_required
         ):
             return
         snapshot = dict(self._seen_incidents)
         covering = self._covering_ids
         history: dict[str, dict[str, str] | list[str]] = {"seen_incidents": snapshot}
-        scope_required = self._scope_required
         if scope_required:
             # Presence alone is the bit; the history format accepts string lists.
             history["scope_required"] = []
@@ -1185,7 +1188,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     def _history_needs_checkpoint(self) -> bool:
         return (
             self._seen_incidents != self._persisted_seen_incidents
-            or self._scope_required != self._persisted_scope_required
             or self._covering_ids != self._persisted_covering_ids
             or (not self._has_persisted_seen_incidents and not self._first_refresh)
         )
@@ -1224,9 +1226,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     async def _finish_history(self) -> None:
         async with self._history_lock:
-            if self._instance_type == INSTANCE_TYPE_PERSON:
+            if self._instance_type == INSTANCE_TYPE_PERSON or self._verified_checkpoint:
                 # An orderly unload/reload can persist the last accepted poll.
-                await self._checkpoint_seen_incidents()
+                await self._checkpoint_seen_incidents(retiring=True)
 
     async def async_remove_storage(self) -> None:
         """Remove storage file when config entry is removed."""
@@ -1500,6 +1502,17 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 checkpoint = self._queue_person_history_checkpoint()
         if checkpoint is not None:
             await asyncio.shield(checkpoint)
+        # Do not attach a new contract to an unconfirmed history write or to
+        # a Person observation that was rejected during publication.
+        if (
+            self.last_update_success
+            and self.data is not None
+            and self.data.location_available
+            and self.data.state_responses_verified
+            and not self.data.feed_incomplete
+            and not self._history_needs_checkpoint()
+        ):
+            self._verified_checkpoint = True
 
     def _check_person_dispatch(self) -> None:
         """An inline event callback may change the fix before the next event."""
@@ -2037,6 +2050,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._last_feed_incomplete = False
         self._logged_failure_signature = ()
         feed = self._validated_observation_feed(response, self._state)
+        self._block_scope_free_poll()
         observations = self._coalesce_observations(self._state_observations(feed, self._state))
         data = self._state_snapshot(
             self._parse_observations(observations, latitude=None, longitude=None)
@@ -2071,6 +2085,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             UpdateFailed: If every requested state fetch fails.
         """
         self._last_feed_incomplete = False
+        self._state_responses_verified = True
         observations: list[_SourceObservation] = []
         failures: list[tuple[str, Exception]] = []
 
@@ -2116,6 +2131,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 continue
             feed = self._validated_observation_feed(response, state)
             observations.extend(self._state_observations(feed, state))
+        self._block_scope_free_poll()
 
         # Partial failure keeps successful incidents (issue #122), but the snapshot is
         # incomplete: an empty result must not read as No alert (issue #149).
@@ -2176,14 +2192,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # metadata establishes the contract even if incomplete or contradictory.
         # A search-wide total alone says nothing about state scope. Malformed
         # cards can also make that total differ from the validated card count.
+        scope = state.lower()
         if isinstance(response, dict) and (
             "stateName" in response
             or "stateCount" in response
             or (matches is False and not feed.malformed)
         ):
-            self._scope_required = True
-        # Include earlier replies in this poll if a later one established the rule.
-        if matches is False or (self._scope_required and not self._state_responses_verified):
+            self._states_with_scope_metadata.add(scope)
+        if matches is False or (matches is None and scope in self._states_with_scope_metadata):
             self._last_feed_incomplete = True
         if feed.malformed:
             self._note_malformed_feed()
@@ -2195,6 +2211,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             response
         )
         return feed
+
+    def _block_scope_free_poll(self) -> None:
+        """After a fully verified baseline, require proof on every restored search."""
+        if self._persisted_scope_required and not self._state_responses_verified:
+            self._last_feed_incomplete = True
 
     def _state_observations(self, feed: ValidatedFeed, state: str) -> list[_SourceObservation]:
         carded = {card["id"] for card in feed.emergencies}

@@ -511,6 +511,27 @@ async def test_location_check_needs_matching_state_scope(
     assert _status(hass, entry) == ("complete", None)
 
 
+@pytest.mark.parametrize("legacy_state", ["nsw", "vic"])
+async def test_mixed_border_contracts(hass: HomeAssistant, feed: Feed, legacy_state: str) -> None:
+    """A verified neighbour must not make a legacy search authoritative or disable it."""
+    entry = _entry(INSTANCE_TYPE_ZONE, at=ALBURY)
+    legacy = {"emergencies": [], "features": [], "incidentsNumber": 0}
+    feed.answers[legacy_state] = legacy
+    await _setup(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert _find(hass, entry, "data_check").state == "incomplete"
+    assert _find(hass, entry, "incidents_total").state == "0"
+    assert not coordinator.data.feed_incomplete
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "off"
+    checked = coordinator.data.last_successful_feed_check
+    assert checked is not None
+    feed.answers["vic" if legacy_state == "nsw" else "nsw"] = legacy
+    await _refresh(hass, entry)
+    assert coordinator.data.feed_incomplete
+    assert coordinator.data.last_successful_feed_check == checked
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "unavailable"
+
+
 async def test_state_count_excludes_border_cards(hass: HomeAssistant, feed: Feed) -> None:
     """A matching raw count does not prove how many cards belong to NSW."""
     entry = _entry(INSTANCE_TYPE_STATE)

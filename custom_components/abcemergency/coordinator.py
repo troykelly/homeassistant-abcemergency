@@ -796,7 +796,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._split_layers: set[str] = set()
         self._raw_identity_uncertain: bool = False
         self._state_responses_verified = False
-        self._verified_states: set[str] = set()
+        self._states_with_scope_metadata: set[str] = set()
         self._malformed_feed: bool = False
         self._announced_warnings = AnnouncedWarnings()
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
@@ -2163,12 +2163,14 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Never use a counter to discard an observed warning.
         matches = _matches_state_request(response, state, feed)
         self._state_responses_verified &= matches is True
-        # Legacy feeds without scope metadata remain readable (#146). Once a
-        # state has supplied the full envelope, never silently downgrade its
-        # contract, even across repeated gaps or a change of location.
-        if matches is True:
-            self._verified_states.add(state.lower())
-        elif matches is False or state.lower() in self._verified_states:
+        # Legacy feeds without scope metadata remain readable (#146). Explicit
+        # metadata establishes the contract even if incomplete or contradictory.
+        scope = state.lower()
+        if isinstance(response, dict) and any(
+            key in response for key in ("stateName", "incidentsNumber", "stateCount")
+        ):
+            self._states_with_scope_metadata.add(scope)
+        if matches is False or (matches is None and scope in self._states_with_scope_metadata):
             self._last_feed_incomplete = True
         if feed.malformed:
             self._note_malformed_feed()

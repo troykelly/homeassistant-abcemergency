@@ -301,6 +301,63 @@ async def test_unverified_response_cannot_clear_warnings(
 
 
 @pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    ("metadata", "first_complete"),
+    [
+        pytest.param(
+            {"stateName": "nsw", "stateCount": 9, "incidentsNumber": 1}, False, id="count-mismatch"
+        ),
+        pytest.param({"stateName": "vic"}, False, id="wrong-scope"),
+        pytest.param({"stateCount": None}, False, id="invalid-count"),
+        pytest.param({"stateName": "nsw"}, False, id="partial-scope"),
+        pytest.param({"incidentsNumber": 1}, False, id="partial-count"),
+        pytest.param(
+            {"stateName": "nsw", "stateCount": 1, "incidentsNumber": 1}, True, id="verified"
+        ),
+    ],
+)
+async def test_scope_metadata_history_blocks_metadata_free_clear(
+    hass: HomeAssistant, feed: Feed, kind: str, metadata: Row, first_complete: bool
+) -> None:
+    """Only verified coverage can clear an observed warning after metadata appears."""
+    _place(hass, SYDNEY)
+    entry = _entry(kind)
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    card = _emergency(text="Emergency")
+    card["geometry"] = {
+        "type": "Polygon",
+        "coordinates": [[[151, -33], [152, -33], [152, -34], [151, -34], [151, -33]]],
+    }
+    feed.answers["nsw"] = {"emergencies": [card], "features": []} | metadata
+    await _setup(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    checked = coordinator.data.last_successful_feed_check
+    assert _find(hass, entry, "data_check").state == (
+        "complete" if first_complete else "incomplete"
+    )
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
+    if kind != INSTANCE_TYPE_STATE:
+        assert _find(hass, entry, "inside_emergency_warning", "binary_sensor").state == "on"
+
+    feed.answers["nsw"] = {"emergencies": [], "features": []}
+    for _ in range(2):
+        await _refresh(hass, entry)
+        assert coordinator.data.last_successful_feed_check == checked
+        assert coordinator.data.feed_incomplete
+        assert _status(hass, entry) == ("incomplete", None)
+        assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
+        assert not exits
+
+    feed.answers["nsw"] = _response()
+    await _refresh(hass, entry)
+    assert _status(hass, entry) == ("complete", None)
+    assert coordinator.data.last_successful_feed_check is not None
+    assert checked is None or coordinator.data.last_successful_feed_check > checked
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "off"
+    assert len(exits) == int(kind != INSTANCE_TYPE_STATE)
+
+
+@pytest.mark.parametrize("kind", KINDS)
 async def test_absent_scope_metadata_preserves_existing_entity_contract(
     hass: HomeAssistant, feed: Feed, kind: str
 ) -> None:

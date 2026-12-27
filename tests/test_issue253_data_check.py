@@ -359,6 +359,76 @@ async def test_scope_metadata_history_blocks_metadata_free_clear(
 
 
 @pytest.mark.parametrize("kind", KINDS)
+async def test_missing_scope_after_reload(hass: HomeAssistant, feed: Feed, kind: str) -> None:
+    """A new coordinator must not treat a downgraded feed as legacy (#253, #485)."""
+    _place(hass, SYDNEY)
+    entry = _entry(kind)
+    exits = async_capture_events(hass, "abc_emergency_exited_polygon")
+    card = _emergency(text="Emergency")
+    card["geometry"] = {
+        "type": "Polygon",
+        "coordinates": [[[151, -33], [152, -33], [152, -34], [151, -34], [151, -33]]],
+    }
+    feed.answers["nsw"] = _response(card)
+    await _setup(hass, entry)
+    previous = hass.data[DOMAIN][entry.entry_id]
+    checked = previous.data.last_successful_feed_check
+    assert checked is not None
+    assert _status(hass, entry) == ("complete", None)
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
+    feed.answers["nsw"] = {"emergencies": [], "features": [], "incidentsNumber": 0}
+    await _refresh(hass, entry)
+    assert previous.data.last_successful_feed_check == checked
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
+    assert _status(hass, entry) == ("incomplete", None)
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    current = hass.data[DOMAIN][entry.entry_id]
+    assert current is not previous
+    assert _status(hass, entry) == ("incomplete", None)
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "unavailable"
+    assert _find(hass, entry, "incidents_total").state == "unknown"
+    assert current.data.last_successful_feed_check is None
+    assert current.data.feed_incomplete
+    assert not exits
+
+    feed.answers["nsw"] = _response()
+    await _refresh(hass, entry)
+    assert _status(hass, entry) == ("complete", None)
+    assert current.data.last_successful_feed_check > checked
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "off"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_scope_only_checkpoint_on_restart(
+    hass: HomeAssistant, feed: Feed, kind: str, hass_storage: dict[str, object]
+) -> None:
+    """Even an empty search can establish the contract without any new IDs."""
+    _place(hass, SYDNEY)
+    entry = _entry(kind)
+    key = f"{DOMAIN}_seen_incidents_{entry.entry_id}"
+    legacy = {"emergencies": [], "features": [], "incidentsNumber": 0}
+    feed.answers["nsw"] = legacy
+    await _setup(hass, entry)
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "off"
+    feed.answers["nsw"] = _response()
+    await _refresh(hass, entry)
+    assert _status(hass, entry) == ("complete", None)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    saved = hass_storage[key]
+    assert isinstance(saved, dict) and saved["data"]["scope_required"] == []
+    # Simulate cold setup with only the persisted history and no live coordinator.
+    hass.set_state(CoreState.starting)
+    feed.answers["nsw"] = legacy
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _status(hass, entry) == ("incomplete", None)
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "unavailable"
+
+
+@pytest.mark.parametrize("kind", KINDS)
 async def test_absent_scope_metadata_preserves_existing_entity_contract(
     hass: HomeAssistant, feed: Feed, kind: str
 ) -> None:

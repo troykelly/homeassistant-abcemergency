@@ -72,6 +72,8 @@ A check is incomplete when a state request fails or times out, a record cannot b
 
 The entity stays available while a count reads `unknown`. Its `incidents` and `entity_ids` attributes are still lists: empty, or the warnings that are known. A count is `unavailable` only when the check failed completely or a Person's location is lost.
 
+For older replies without state information, a count can read `0` while Data Check says `incomplete`. See [Data Check](#data_check).
+
 `unknown` means "not confirmed". It does not mean "no warnings". Check your local emergency service.
 
 Automations that wait for a count to change from exactly `"0"` to `"1"` can miss a warning that arrives after an incomplete check: the count goes from `unknown` straight to `1`. Use a numeric trigger with `above: 0` instead, as shown in [Check copied automations](#check-copied-automations). Templates that use `| int(0)` still read `unknown` as `0`, which means "no warnings" while nothing was confirmed.
@@ -360,7 +362,7 @@ Each incident contains: `headline`, `alert_level`, `event_type`, `distance_km`, 
 
 **Description:** Says if the last check read all the data, and if not, why. It is about the data, not about danger. No state means that there are no warnings.
 
-`complete` is shown by the same rule that lets a count read `0` and an alert read `off`. It looks the same with no warnings and with an Emergency Warning. So for a State entry, it shows that a check was complete even when all four alerts are `on` ([#485](https://github.com/troykelly/homeassistant-abcemergency/issues/485)).
+`complete` means that the integration could check the replies, not that the area is safe. A State entry can show `complete` even when all four alerts are `on` ([#485](https://github.com/troykelly/homeassistant-abcemergency/issues/485)). Do not infer `complete` from a zero count or an alert that is `off`.
 
 | State | Text you see | What it means | What to do |
 |-------|--------------|---------------|------------|
@@ -371,7 +373,11 @@ Each incident contains: `headline`, `alert_level`, `event_type`, `distance_km`, 
 | `stale` | No recent check | No check has finished for more than 10 minutes. The other entities can still show old values. | Check your local emergency service. Then reload the entry, and see if polling is switched off for it. |
 | `location_not_checked` | Location not checked | Person only. Warnings were not checked for where the person is now. The `reason` attribute says why. | See the reasons below. |
 
-After a state search confirms its state and both counts, later replies without that evidence cannot clear warnings or advance the last successful feed check. This protection applies per state until the entry reloads. If a state never supplies that metadata, the usual alert entities still use readable records, but Data Check cannot confirm coverage.
+**Missing state information.** Data Check needs the requested state name and both counts to agree with the records. For compatibility with [older replies](https://github.com/troykelly/homeassistant-abcemergency/issues/146), an entry with no prior evidence of state information can still use readable records when both the state name and state count are absent. A matching search total alone does not identify the state. Even on first install, an empty reply like this can give `0`, `off` and a new Last Successful Feed Check while Data Check says `incomplete`. Check official sources.
+
+Once a reply includes a state name or state count, even a contradictory one, the entry requires the name and both matching counts for all its state searches. A conflicting search total on otherwise readable cards also sets this rule. A later reply without that evidence can report warnings but cannot establish an all-clear or advance the feed time. The entry saves one flag in its incident history, not a list of states or locations. Reloads and restarts restore the flag if the history was saved and is available. Removal, lost history or an unsuccessful save can leave the entry without it.
+
+Reloads and restarts do not restore the previous live warning or feed time. With the flag set and only an empty reply without state information, Emergency Warning is `unavailable`, not `off`, and the count is `unknown` until a usable result arrives.
 
 | `reason` | Text you see | What to do |
 |----------|--------------|------------|
@@ -385,7 +391,7 @@ A State entry reports only the data of its own state. A Zone or Person near a bo
 
 **It stays available** when the other entities are `unavailable`. It is `unavailable` only while the entry is unloaded.
 
-**It is not the same as Last Successful Feed Check.** That sensor gives the time of the last complete check. This one gives the result of the last check. An `incomplete` check does not move that time.
+**It is not the same as Last Successful Feed Check.** That sensor gives the time of the last feed the alert entities accepted since setup. Data Check also checks the state and counts, including for older replies as described above.
 
 **History:** a new row is added only when the state changes. The `reason` and, for a Person, the name are not recorded. History can still show when a person's location was not checked. See [Recorder history](recorder-history.md#data-check-history-of-a-person).
 

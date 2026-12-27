@@ -796,7 +796,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._split_layers: set[str] = set()
         self._raw_identity_uncertain: bool = False
         self._state_responses_verified = False
-        self._states_with_scope_metadata: set[str] = set()
+        # One capability for the entry, never a history of states a Person visited.
+        self._scope_required = False
+        self._persisted_scope_required = False
         self._malformed_feed: bool = False
         self._announced_warnings = AnnouncedWarnings()
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
@@ -1044,6 +1046,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         data = await self._store.async_load()
         if data is None:
             return
+        self._scope_required = self._persisted_scope_required = "scope_required" in data
         covering = data.get("covering_ids")
         self._covering_ids = (
             set(covering)
@@ -1133,6 +1136,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         snapshot = dict(self._seen_incidents)
         covering = self._covering_ids
         history: dict[str, dict[str, str] | list[str]] = {"seen_incidents": snapshot}
+        scope_required = self._scope_required
+        if scope_required:
+            # Presence alone is the bit; the history format accepts string lists.
+            history["scope_required"] = []
         if covering is not None and self._instance_type != INSTANCE_TYPE_STATE:
             history["covering_ids"] = sorted(covering)
         absent_since, marker_checked = marker_absence
@@ -1145,6 +1152,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             _LOGGER.warning("Incident history not saved, will retry: %s", err)
             return
         self._persisted_seen_incidents = snapshot
+        self._persisted_scope_required = scope_required
         self._persisted_covering_ids = covering
         self._persisted_marker_absence = marker_absence
         self._has_persisted_seen_incidents = True
@@ -1177,6 +1185,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     def _history_needs_checkpoint(self) -> bool:
         return (
             self._seen_incidents != self._persisted_seen_incidents
+            or self._scope_required != self._persisted_scope_required
             or self._covering_ids != self._persisted_covering_ids
             or (not self._has_persisted_seen_incidents and not self._first_refresh)
         )
@@ -2165,7 +2174,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._state_responses_verified &= matches is True
         # Legacy feeds without scope metadata remain readable (#146). Explicit
         # metadata establishes the contract even if incomplete or contradictory.
-        scope = state.lower()
         # A search-wide total alone says nothing about state scope. Malformed
         # cards can also make that total differ from the validated card count.
         if isinstance(response, dict) and (
@@ -2173,8 +2181,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             or "stateCount" in response
             or (matches is False and not feed.malformed)
         ):
-            self._states_with_scope_metadata.add(scope)
-        if matches is False or (matches is None and scope in self._states_with_scope_metadata):
+            self._scope_required = True
+        # Include earlier replies in this poll if a later one established the rule.
+        if matches is False or (self._scope_required and not self._state_responses_verified):
             self._last_feed_incomplete = True
         if feed.malformed:
             self._note_malformed_feed()

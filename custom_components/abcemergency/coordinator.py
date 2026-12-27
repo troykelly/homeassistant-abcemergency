@@ -2166,8 +2166,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Legacy feeds without scope metadata remain readable (#146). Explicit
         # metadata establishes the contract even if incomplete or contradictory.
         scope = state.lower()
-        if isinstance(response, dict) and any(
-            key in response for key in ("stateName", "incidentsNumber", "stateCount")
+        # A search-wide total alone says nothing about state scope. Malformed
+        # cards can also make that total differ from the validated card count.
+        if isinstance(response, dict) and (
+            "stateName" in response
+            or "stateCount" in response
+            or (matches is False and not feed.malformed)
         ):
             self._states_with_scope_metadata.add(scope)
         if matches is False or (matches is None and scope in self._states_with_scope_metadata):

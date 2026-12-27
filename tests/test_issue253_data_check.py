@@ -310,7 +310,8 @@ async def test_unverified_response_cannot_clear_warnings(
         pytest.param({"stateName": "vic"}, False, id="wrong-scope"),
         pytest.param({"stateCount": None}, False, id="invalid-count"),
         pytest.param({"stateName": "nsw"}, False, id="partial-scope"),
-        pytest.param({"incidentsNumber": 1}, False, id="partial-count"),
+        pytest.param({"stateCount": 1}, False, id="partial-count"),
+        pytest.param({"incidentsNumber": 9}, False, id="wrong-total"),
         pytest.param(
             {"stateName": "nsw", "stateCount": 1, "incidentsNumber": 1}, True, id="verified"
         ),

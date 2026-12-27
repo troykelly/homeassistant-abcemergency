@@ -125,7 +125,7 @@ class Feed:
 
     async def fetch(self, state: str) -> Row:
         self.calls += 1
-        answer = self.answers.get(state, _response())
+        answer = self.answers.get(state, _response() | {"stateName": state})
         if self.gate is not None:
             await self.gate.wait()
         if isinstance(answer, Exception):
@@ -242,6 +242,61 @@ async def test_state_entry_with_every_alert_on_still_reports_its_check(
     await _refresh(hass, entry)
     assert {_find(hass, entry, key, "binary_sensor").state for key in alerts} == {"on"}
     assert _status(hass, entry) == ("incomplete", None)
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"stateName": "vic", "stateCount": 25},
+        {"stateName": "vic", "stateCount": 1},
+        {"stateName": "nsw", "stateCount": 25},
+        {"stateName": "nsw"},
+        {"stateCount": 1},
+        {"stateName": "nsw", "stateCount": True},
+        {"stateName": "nsw", "stateCount": 1, "incidentsNumber": 0},
+        {"stateName": "nsw", "stateCount": 1, "incidentsNumber": None},
+    ],
+)
+async def test_state_check_needs_matching_scope_and_count(
+    hass: HomeAssistant, feed: Feed, metadata: Row
+) -> None:
+    """The same warning remains visible with and without proof of coverage."""
+    entry = _entry(INSTANCE_TYPE_STATE)
+    response = _response(_emergency(text="Emergency"))
+    feed.answers["nsw"] = response
+    await _setup(hass, entry)
+    assert _status(hass, entry) == ("complete", None)
+
+    unverified = {
+        key: value for key, value in response.items() if key not in {"stateName", "stateCount"}
+    }
+    feed.answers["nsw"] = unverified | metadata
+    await _refresh(hass, entry)
+    alerts = ("active_alert", "emergency_warning", "watch_and_act", "advice")
+    assert {_find(hass, entry, key, "binary_sensor").state for key in alerts} == {"on"}
+    assert _find(hass, entry, "data_check").state == "incomplete"
+
+
+async def test_state_count_excludes_border_cards(hass: HomeAssistant, feed: Feed) -> None:
+    """A matching raw count does not prove how many cards belong to NSW."""
+    entry = _entry(INSTANCE_TYPE_STATE)
+    response = _response(_emergency("NSW"), _emergency("VIC"))
+    response["features"] = [
+        {
+            "type": "Feature",
+            "id": key,
+            "properties": {"id": key, "state": key.lower()},
+            "geometry": {"type": "Point", "coordinates": [151.0, -33.0]},
+        }
+        for key in ("NSW", "VIC")
+    ]
+    feed.answers["nsw"] = response
+    await _setup(hass, entry)
+    assert _find(hass, entry, "incidents_total").state == "1"
+    assert _find(hass, entry, "data_check").state == "incomplete"
+    feed.answers["nsw"] = response | {"stateCount": 1}
+    await _refresh(hass, entry)
+    assert _status(hass, entry) == ("complete", None)
 
 
 @pytest.mark.parametrize("kind", KINDS)

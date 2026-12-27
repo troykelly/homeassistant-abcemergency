@@ -202,6 +202,32 @@ def _copy_response(response: EmergencySearchResponse) -> EmergencySearchResponse
         return deepcopy(response)
 
 
+def _matches_state_request(response: object, state: str, feed: ValidatedFeed) -> bool:
+    """Require the requested state and a count of distinct readable cards."""
+    if not isinstance(response, dict):
+        return False
+    name = response.get("stateName")
+    scope = state.lower()
+    cards = {card["id"] for card in feed.emergencies}
+    # State searches can also include neighbouring states. The search count
+    # describes all cards; the state count describes only the requested state.
+    outside = {
+        feature["id"]
+        for feature in feed.features
+        if (feature["properties"].get("state") or state).lower() != scope
+    }
+    total = response.get("incidentsNumber")
+    local = response.get("stateCount")
+    return (
+        isinstance(name, str)
+        and name.lower() == scope
+        and type(total) is int
+        and total == len(cards)
+        and type(local) is int
+        and local == len(cards - outside)
+    )
+
+
 # The documented source IDs are ``AUREMER-`` and 32 hex digits. This grammar is wider
 # than that but ASCII only: letters, digits and ``-._~``, 1 to 128 characters. It is
 # a safety limit for diagnostics, not a claim about what the source may send. An ID
@@ -768,6 +794,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._source_conflict: bool = False
         self._split_layers: set[str] = set()
         self._raw_identity_uncertain: bool = False
+        self._state_responses_verified = False
         self._malformed_feed: bool = False
         self._announced_warnings = AnnouncedWarnings()
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
@@ -1546,6 +1573,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._source_conflict = False
         self._split_layers.clear()
         self._raw_identity_uncertain = False
+        self._state_responses_verified = True
         if self._instance_type == INSTANCE_TYPE_STATE:
             data = await self._update_state_mode()
         elif self._instance_type == INSTANCE_TYPE_ZONE:
@@ -1574,6 +1602,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             # Transition guards retain earlier disputes. Diagnostics describe
             # this check only, before merging any retained IDs.
             source_conflict=self._source_conflict,
+            state_responses_verified=self._state_responses_verified,
         )
         if not data.feed_incomplete:
             self._last_successful_feed_check = datetime.now(UTC)
@@ -1996,7 +2025,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         self._last_feed_incomplete = False
         self._logged_failure_signature = ()
-        feed = self._validated_observation_feed(response)
+        feed = self._validated_observation_feed(response, self._state)
         observations = self._coalesce_observations(self._state_observations(feed, self._state))
         data = self._state_snapshot(
             self._parse_observations(observations, latitude=None, longitude=None)
@@ -2074,7 +2103,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if err is not None:
                 failures.append((state, err))
                 continue
-            feed = self._validated_observation_feed(response)
+            feed = self._validated_observation_feed(response, state)
             observations.extend(self._state_observations(feed, state))
 
         # Partial failure keeps successful incidents (issue #122), but the snapshot is
@@ -2126,8 +2155,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             raise UpdateFailed("API error: ABC Emergency API request failed") from first_err
         return self._coalesce_observations(observations), not self._last_feed_incomplete
 
-    def _validated_observation_feed(self, response: object) -> ValidatedFeed:
+    def _validated_observation_feed(self, response: object, state: str) -> ValidatedFeed:
         feed = validate_search_feed(response)
+        # Compare the raw scope and counters before border filtering or merging.
+        # Never use a counter to discard an observed warning.
+        self._state_responses_verified &= _matches_state_request(response, state, feed)
         if feed.malformed:
             self._note_malformed_feed()
         self._identity_conflicts.update(feed.conflicting | feed.blocked)

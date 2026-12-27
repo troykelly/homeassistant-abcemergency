@@ -91,8 +91,13 @@ def current_data_check(coordinator: ABCEmergencyCoordinator) -> DataCheck:
         return DataCheck(_LOCATION_NOT_CHECKED, "outside_area")
     if coverage.status == "incomplete":
         return DataCheck("incomplete")
-    # Name the one proven result. Anything else, also a new code, is a failure.
-    return DataCheck("complete") if coverage.status == "completeness_unverified" else FAILED
+    if coverage.status != "completeness_unverified":
+        return FAILED
+    # Diagnostics alone cannot establish that all requested feeds were read.
+    data = coordinator.data
+    return DataCheck(
+        "complete" if data is not None and data.state_responses_verified else "incomplete"
+    )
 
 
 class ABCEmergencyDataCheckSensor(ABCEmergencyEntity, SensorEntity):
@@ -118,7 +123,10 @@ class ABCEmergencyDataCheckSensor(ABCEmergencyEntity, SensorEntity):
         """
         await super().async_added_to_hass()
         self.async_on_remove(
-            async_track_time_interval(self.hass, self._async_look_again, _LOOK_AGAIN)
+            # A cancelled or failed unload can leave the entity in Core until shutdown.
+            async_track_time_interval(
+                self.hass, self._async_look_again, _LOOK_AGAIN, cancel_on_shutdown=True
+            )
         )
 
     @callback

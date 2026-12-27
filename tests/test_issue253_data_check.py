@@ -230,9 +230,10 @@ async def test_complete_empty_and_with_warnings(hass: HomeAssistant, feed: Feed,
 
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize(
-    "metadata", [{"stateCount": 9}, {"incidentsNumber": 9}, {"stateName": "vic"}]
+    "metadata",
+    [{"stateCount": 9}, {"incidentsNumber": 9}, {"stateName": "vic"}, {}, {"stateName": "nsw"}],
 )
-async def test_contradictory_empty_response_cannot_clear_warnings(
+async def test_unverified_response_cannot_clear_warnings(
     hass: HomeAssistant, feed: Feed, kind: str, metadata: Row
 ) -> None:
     """Neither first load nor a later gap can prove a negative (#253, #485)."""
@@ -240,13 +241,20 @@ async def test_contradictory_empty_response_cannot_clear_warnings(
     entry = _entry(kind)
     exits = async_capture_events(hass, "abc_emergency_exited_polygon")
     changes = async_capture_events(hass, "abc_emergency_containment_severity_changed")
-    feed.answers["nsw"] = _response() | metadata
+
+    def unverified(*cards: Row) -> Row:
+        response = _response(*cards)
+        return {key: response[key] for key in ("emergencies", "features")} | metadata
+
+    feed.answers["nsw"] = unverified()
     await _setup(hass, entry)
     assert _status(hass, entry) == ("incomplete", None)
-    assert hass.data[DOMAIN][entry.entry_id].data.feed_incomplete
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert coordinator.data.feed_incomplete
+    assert coordinator.data.last_successful_feed_check is None
     assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "unavailable"
 
-    feed.answers["nsw"] = _response(_emergency(text="Emergency")) | metadata
+    feed.answers["nsw"] = unverified(_emergency(text="Emergency"))
     await _refresh(hass, entry)
     assert _status(hass, entry) == ("incomplete", None)
     assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
@@ -259,40 +267,29 @@ async def test_contradictory_empty_response_cannot_clear_warnings(
     feed.answers["nsw"] = _response(card)
     await _refresh(hass, entry)
     assert _status(hass, entry) == ("complete", None)
+    checked = coordinator.data.last_successful_feed_check
+    assert checked is not None
     if kind != INSTANCE_TYPE_STATE:
         assert _find(hass, entry, "inside_emergency_warning", "binary_sensor").state == "on"
     lower = dict(card, alertLevelInfoPrepared={"text": "Advice", "level": "moderate"})
-    feed.answers["nsw"] = _response(lower) | metadata
+    feed.answers["nsw"] = unverified(lower)
     await _refresh(hass, entry)
     assert _status(hass, entry) == ("incomplete", None)
     assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
-    feed.answers["nsw"] = _response() | metadata
+    feed.answers["nsw"] = unverified()
     await _refresh(hass, entry)
     assert _status(hass, entry) == ("incomplete", None)
+    assert coordinator.data.last_successful_feed_check == checked
     assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
     assert not exits and not changes
 
     feed.answers["nsw"] = _response()
     await _refresh(hass, entry)
     assert _status(hass, entry) == ("complete", None)
+    assert coordinator.data.last_successful_feed_check > checked
     assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "off"
     assert _find(hass, entry, "incidents_total").state == "0"
     assert len(exits) == int(kind != INSTANCE_TYPE_STATE)
-
-
-@pytest.mark.parametrize("kind", KINDS)
-async def test_absent_scope_metadata_preserves_existing_entity_contract(
-    hass: HomeAssistant, feed: Feed, kind: str
-) -> None:
-    """Missing optional metadata is not evidence that records were omitted."""
-    _place(hass, SYDNEY)
-    entry = _entry(kind)
-    feed.answers["nsw"] = {"emergencies": [], "features": []}
-    await _setup(hass, entry)
-    assert _find(hass, entry, "data_check").state == "incomplete"
-    assert not hass.data[DOMAIN][entry.entry_id].data.feed_incomplete
-    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "off"
-    assert _find(hass, entry, "incidents_total").state == "0"
 
 
 async def test_state_entry_with_every_alert_on_still_reports_its_check(

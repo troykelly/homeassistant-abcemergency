@@ -2162,9 +2162,9 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         # Never use a counter to discard an observed warning.
         matches = _matches_state_request(response, state, feed)
         self._state_responses_verified &= matches is True
-        # Missing metadata alone has never invalidated an otherwise readable
-        # feed. Contradictory evidence must also block reductions and exits.
-        if matches is False:
+        # An otherwise readable feed can supply positives, but only verified
+        # scope and counts can support reductions, exits, and a successful check.
+        if matches is not True:
             self._last_feed_incomplete = True
         if feed.malformed:
             self._note_malformed_feed()

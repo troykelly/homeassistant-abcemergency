@@ -366,7 +366,7 @@ Each incident contains: `headline`, `alert_level`, `event_type`, `distance_km`, 
 |-------|--------------|---------------|------------|
 | `starting` | First check running | Home Assistant started or the entry was reloaded. There is no result yet. | Wait a minute. |
 | `complete` | All data read | The last check read all the data that ABC Emergency sent for this entry. There can still be warnings. | Read the warnings as usual. |
-| `incomplete` | Some data missing | Part of the data was missing or could not be used. Warnings that were found are shown. There can be more. | Check your local emergency service. |
+| `incomplete` | Some data missing | Some data was missing, unusable or could not be verified. Warnings remain visible, but the check cannot confirm that a warning ended. | Check your local emergency service. |
 | `failed` | Check failed | The last check got no usable answer. The other entities are `unavailable`, or do not exist yet. | Check your local emergency service. Then check the internet connection. |
 | `stale` | No recent check | No check has finished for more than 10 minutes. The other entities can still show old values. | Check your local emergency service. Then reload the entry, and see if polling is switched off for it. |
 | `location_not_checked` | Location not checked | Person only. Warnings were not checked for where the person is now. The `reason` attribute says why. | See the reasons below. |

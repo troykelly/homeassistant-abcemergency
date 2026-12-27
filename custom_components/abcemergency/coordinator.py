@@ -27,6 +27,7 @@ from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.const import (
     ATTR_LATITUDE,
     ATTR_LONGITUDE,
+    EVENT_HOMEASSISTANT_STOP,
     EVENT_STATE_CHANGED,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
@@ -1204,6 +1205,19 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         task.add_done_callback(consume_exception)
         return task
+
+    @callback
+    def async_register_history_stop(self) -> None:
+        """Core stops loaded entries without unloading them; Store flushes at FINAL_WRITE."""
+
+        async def retire_on_stop(_: Event) -> None:
+            await self.async_retire_history()
+
+        # Keep the unsubscribe valid even if unload follows STOP. Retirement
+        # itself is idempotent and shares its task with concurrent callers.
+        self._entry.async_on_unload(
+            self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, retire_on_stop)
+        )
 
     async def async_retire_history(self) -> None:
         """Stop history writes and events, and wait for a write in progress."""

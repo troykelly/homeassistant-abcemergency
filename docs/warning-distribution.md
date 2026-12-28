@@ -1,11 +1,10 @@
 # Official warning counts on your dashboard
 
-**Before you copy:** Use ABC Emergency **v0.4.169 or later** for Data Check. The [Distribution card first appeared in Home Assistant 2026.2](https://www.home-assistant.io/blog/2026/02/04/release-20262/#a-brand-new-card-the-distribution-card).
+**Before you copy:** Use ABC Emergency **v0.4.169 or later** for Data Check. Use Home Assistant **2026.3 or later** for the severity-color chart. The [Distribution card first appeared in 2026.2](https://www.home-assistant.io/blog/2026/02/04/release-20262/#a-brand-new-card-the-distribution-card), but that version ignores the colors set for each level.
 
-**Counts only (Home Assistant 2024.12 to 2026.1):** In the visual editor, stop after step 2. In the YAML example, copy from `type: vertical-stack` up to but not including `- type: conditional`. Keep the status banner and all three rows. Replace the example IDs in both. Do not paste the conditional section: older frontends cannot load the chart even if its conditions hide it.
+**Counts only (Home Assistant 2024.12 to 2026.2):** In the visual editor, stop after step 2. In the YAML example, copy from `type: vertical-stack` up to but not including `- type: conditional`. Keep the status banner and all three rows. Replace the example IDs in both. Do not paste the conditional section. Versions before 2026.2 cannot load the chart even if its conditions hide it.
 
-
-Use the built-in [Distribution card](https://www.home-assistant.io/dashboards/distribution/) in Home Assistant **2026.2 or later**. Use an ABC Emergency version that has the **Data Check** sensor. The chart stays hidden if that sensor is missing. No HACS frontend card, template sensor, or extra polling is necessary.
+The chart uses the built-in [Distribution card](https://www.home-assistant.io/dashboards/distribution/). It stays hidden if Data Check is missing. No HACS frontend card, template sensor, or extra polling is necessary.
 
 Choose one ABC Emergency device (State, Zone, or Person). The counts are for that entry: statewide for a State entry; near or covering the monitored location for a Zone or Person entry. The chart counts only official Australian Warning System levels. It excludes informational incidents and incidents without a confirmed official level. Do not add Total Incidents or the cumulative alert binary sensors. For example, 2 Advice, 1 Watch and Act, 1 Emergency Warning and 3 informational incidents give a chart of 2, 1 and 1, not 7.
 

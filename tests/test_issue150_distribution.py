@@ -83,7 +83,8 @@ def test_counts_only_copy_keeps_status_and_rows() -> None:
     source = EXAMPLE.read_text(encoding="utf-8")
     marker = "  - type: conditional"
     for text in (guide, source):
-        assert "2026.2" in text and "0.4.169" in text
+        assert "2026.3 or later" in text and "0.4.169" in text
+        assert "2024.12 to 2026.2" in text
         assert "counts only" in text.lower() and marker.strip() in text
     prefix, separator, _ = source.partition("\n" + marker)
     assert separator

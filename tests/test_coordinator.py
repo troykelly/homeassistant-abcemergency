@@ -66,6 +66,37 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 
+def test_projection_only_formats_observations_to_break_rank_ties() -> None:
+    """Avoid formatting full incident boundaries when higher rank fields decide."""
+    first = EmergencyIncident(
+        id="shared",
+        headline="A warning",
+        alert_level="minor",
+        alert_text="",
+        event_type="Bushfire",
+        event_icon="fire",
+        status=None,
+        size=None,
+        source="Test",
+        location=Coordinate(latitude=-33.0, longitude=151.0),
+        updated=datetime(2025, 1, 1, tzinfo=UTC),
+    )
+    lower = replace(first, headline="B warning")
+    tied = replace(first, alert_text="Information")
+    format_incident = EmergencyIncident.__repr__
+
+    with patch.object(
+        EmergencyIncident, "__repr__", autospec=True, side_effect=format_incident
+    ) as fmt:
+        assert coordinator_module._project_incidents([lower, first])[0] is first
+        fmt.assert_not_called()
+
+        winner = min((first, tied), key=format_incident)
+        assert coordinator_module._project_incidents([first, tied])[0] is winner
+        assert coordinator_module._project_incidents([tied, first])[0] is winner
+        assert fmt.call_count == 4
+
+
 @pytest.fixture
 def mock_client() -> MagicMock:
     """Create a mock API client."""

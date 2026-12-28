@@ -1,4 +1,7 @@
 # Home Assistant 2026.2+. Use entity IDs from a single ABC Emergency device.
+# ABC Emergency v0.4.169 or later provides Data Check.
+# Counts only (Home Assistant 2024.12 to 2026.1): copy from type: vertical-stack
+# up to but not including - type: conditional. Keep the banner and all three rows.
 # Replace every sensor.abc_emergency_your_zone_ prefix, including in the banner.
 type: vertical-stack
 cards:

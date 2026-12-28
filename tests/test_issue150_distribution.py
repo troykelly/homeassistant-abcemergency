@@ -75,3 +75,19 @@ def test_distribution_uses_guarded_native_warning_counts(
             {"condition": "numeric_state", "entity": PREFIX + key, "above": 0} for key in TIERS
         ],
     } in checks
+
+
+def test_counts_only_copy_keeps_status_and_rows() -> None:
+    """Older frontends must not load the unsupported chart, even when hidden."""
+    guide = (ROOT / "docs/warning-distribution.md").read_text(encoding="utf-8")
+    source = EXAMPLE.read_text(encoding="utf-8")
+    marker = "  - type: conditional"
+    for text in (guide, source):
+        assert "2026.2" in text and "0.4.169" in text
+        assert "counts only" in text.lower() and marker.strip() in text
+    prefix, separator, _ = source.partition("\n" + marker)
+    assert separator
+    status, rows = yaml.safe_load(prefix)["cards"]
+    assert status["type"] == "markdown" and PREFIX + "data_check" in status["content"]
+    assert rows["type"] == "entities"
+    assert [row["entity"] for row in rows["entities"]] == [PREFIX + key for key in TIERS]

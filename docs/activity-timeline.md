@@ -120,6 +120,12 @@ An entity listed under `include` `entities` is recorded even when an exclude glo
 these lines into your own `recorder` settings. Do not add the `include` part without the
 `entity_globs`: on its own, `include` records only what it lists.
 
+In a synthetic SQLite test on Core 2026.2.3, this exact example recorded no state rows for Alex's
+listed entities or matching Person markers, including the two explicitly excluded renamed IDs.
+The live distances still updated, and the Zone nearest sensor and Zone Activity still recorded.
+Alex's linked Activity also still recorded because of the `include` exception. This is a filter
+for future writes, not a way to remove old rows or make the person anonymous.
+
 An exact, include-only entity allowlist is stronger against future renames: an unlisted ID won't
 start recording just because it changes. This separate example keeps only two example entities
 from the **zone** entry, including its Activity anchor. It does not keep the **person** anchor.

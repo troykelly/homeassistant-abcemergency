@@ -35,7 +35,7 @@ The raw `hazard_severity` attribute can contain arbitrary feed text, not just a 
 
 **Person marker links remain live.** New Person sensor and binary sensor history omits marker lists and incident headlines. Maps and automations can still use the live links. A history tool cannot use those attributes to match a past alert to a marker. The alert state and counts can still show when the person was inside a warning area.
 
-This is not anonymity. The marker's own history, an older binary sensor row or a public warning can still identify the incident. Time, tier and distance can help link the records. A smaller row may now fit under the 16 KiB limit and retain other attributes. Exclude the sensor to stop recording its distance. Check existing statistics separately.
+This is not anonymity. In a synthetic SQLite test of the v0.4.173 behavior on Core 2026.2.3, Recorder still stored changing numeric states for both the Person nearest sensor and its markers. The default marker entity ID included the incident ID; after a reload, even a marker with a neutral ID could have an `unavailable` row with the incident name, alongside numeric rows under that ID. Time, tier and distance can help link these rows to a public warning or another entry's history. Exclude both the sensor and the Person markers if neither distance should appear in new state history. Check existing statistics separately.
 
 The presence and type of a warning's geometry can also narrow a match to a public report. New Person distance rows omit these attributes. Live attributes and Zone history keep them.
 

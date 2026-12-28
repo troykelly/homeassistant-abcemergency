@@ -667,12 +667,14 @@ async def test_person_mode_recorder_exposes_location_derived_states(
 async def test_nearest_distance_history_does_not_name_person_incident(
     async_test_recorder: RecorderContext,
     hass: HomeAssistant,
+    hass_storage: dict[str, object],
     freezer: FrozenDateTimeFactory,
     mock_config_entry_data_person: dict[str, object],
     mock_config_entry_data_zone: dict[str, object],
     severity: str,
 ) -> None:
     """Do not save a direct location reference beside the exact Person distance (#276)."""
+    protected = {"latitude", "longitude", "direction", "geometry_type", "has_polygon", "geojson"}
     freezer.move_to("2026-01-10 00:00:00+00:00")
     person = MockConfigEntry(
         domain=DOMAIN,
@@ -811,6 +813,7 @@ async def test_nearest_distance_history_does_not_name_person_incident(
                     assert value == "unavailable"
                     assert exposed == {"friendly_name"}
                     assert attrs["friendly_name"] == f"Synthetic warning {SMALL_ID}"
+            assert all(protected.isdisjoint(attrs) for _, attrs in marker_rows)
             recorded = await get_instance(hass).async_add_executor_job(
                 _stored_states, hass, [original, renamed, fixed]
             )
@@ -850,6 +853,51 @@ async def test_nearest_distance_history_does_not_name_person_incident(
                 ]
                 for kind, history in (("distance", rows), ("warning", binary[person_binary]))
             } == {"distance": [], "warning": []}
+
+            assert await hass.config_entries.async_unload(person.entry_id)
+            assert await hass.config_entries.async_unload(zone.entry_id)
+            await _commit(hass)
+        await hass.async_stop(force=True)
+        freezer.tick(timedelta(minutes=5))
+        with patch("custom_components.abcemergency.ABCEmergencyClient", client):
+            async with async_test_home_assistant() as restarted:
+                restarted.data.pop(loader.DATA_CUSTOM_COMPONENTS)
+                async with async_test_recorder(restarted):
+                    restarted.states.async_set(
+                        "person.synthetic", "not_home", {"latitude": -33.92, "longitude": 151.27}
+                    )
+                    restored = MockConfigEntry(
+                        domain=DOMAIN,
+                        data=dict(person.data),
+                        title="Alex",
+                        unique_id=person.unique_id,
+                        entry_id=person.entry_id,
+                        version=3,
+                    )
+                    restored.add_to_hass(restarted)
+                    assert await restarted.config_entries.async_setup(restored.entry_id)
+                    await _commit(restarted)
+                    current = restarted.states.get(marker)
+                    assert current is not None
+                    assert {
+                        "latitude",
+                        "longitude",
+                        "direction",
+                        "geometry_type",
+                        "has_polygon",
+                    } <= current.attributes.keys()
+                    assert float(current.state) > 0
+                    history = await get_instance(restarted).async_add_executor_job(
+                        _stored_states, restarted, [marker, renamed_marker]
+                    )
+                    persisted = history[marker] + history[renamed_marker]
+                    assert (
+                        len({v for v, _ in persisted if v not in {"unknown", "unavailable"}}) >= 3
+                    )
+                    assert all(protected.isdisjoint(attrs) for _, attrs in persisted)
+                    assert await restarted.config_entries.async_unload(restored.entry_id)
+                    await _commit(restarted)
+                await restarted.async_stop(force=True)
 
 
 @pytest.mark.parametrize("keep_activity", [True, False], ids=["keep-activity", "include-only"])

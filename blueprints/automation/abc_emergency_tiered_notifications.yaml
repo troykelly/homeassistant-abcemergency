@@ -4,8 +4,7 @@ blueprint:
     Send different priority notifications based on the official warning tier.
     Advice level gets normal priority, Watch and Act gets high priority,
     and Emergency Warning gets critical priority that bypasses Do Not Disturb.
-    Every notification renders the single incident the integration selected for
-    this location (the nearest incident sensor's notification_incident attribute):
+    Every notification describes one warning near or covering this location:
     its own tier, headline, distance and whether its area includes your location.
     Incidents without an official tier never trigger a tiered notification.
   domain: automation
@@ -39,7 +38,7 @@ blueprint:
       name: Nearest Incident Sensor
       description: >-
         The nearest incident sensor (e.g., sensor.abc_emergency_home_nearest_incident).
-        Its notification_incident attribute is the incident every notification describes.
+        Its notification attributes provide the warnings each notification describes.
       selector:
         entity:
           filter:
@@ -56,24 +55,11 @@ blueprint:
 mode: queued
 max: 10
 
-# One trigger on every change of the selected record (issue #286). A state
-# trigger has no armed state, so no sequence of changes can stop it firing.
-# The condition below decides whether the change is a new warning:
-# - An integration that publishes notice_id (v0.4.56 and later) numbers a tiered
-#   record when it is selected for the first time, at a new level, or once its
-#   area covers the location. One notification per new number: a second
-#   warning that replaces the first at the same level is sent, while a repeat
-#   check, a partial check or recovery after an outage (no new number) is not.
-# - An older integration without notice_id: a notification when the tier of
-#   the selected record changes, as this blueprint did before.
-# "start" sends the selected warning once when Home Assistant starts. A warning
-# that appeared while it was stopped is already published when this automation
-# starts listening, so no later change would announce it. This can repeat a
-# warning that was sent before the restart.
+# Use an unrestricted state trigger so a secondary notice can fire even when
+# the distance and selected record did not change. Filter notices by number.
 trigger:
   - platform: state
     entity_id: !input nearest_incident_sensor
-    attribute: notification_incident
     id: record
   - platform: homeassistant
     event: start
@@ -85,80 +71,96 @@ trigger_variables:
 variables:
   # Read from the state that fired this run, not the current one, so a queued
   # run describes its own warning even if a newer record is published first.
-  incident: >-
+  selected: >-
     {% if trigger.id == 'start' %}{{ state_attr(nearest_sensor, 'notification_incident') or {} }}
     {%- elif trigger.to_state %}{{ trigger.to_state.attributes.get('notification_incident') or {} }}
     {%- else %}{{ {} }}{% endif %}
   previous_incident: >-
     {% if trigger.id != 'start' and trigger.from_state %}{{ trigger.from_state.attributes.get('notification_incident') or {} }}
     {%- else %}{{ {} }}{% endif %}
-  tier: "{{ incident.get('official_warning_tier') or '' }}"
-  # Rendered only from the selected record: no tier is inferred here.
-  summary: >-
-    {{ tier }}: {{ incident.get('headline') or ('Incident ' ~ incident.get('id', 'unknown')) }}
-    ({{ incident.get('event_type') or 'Incident' }}).
-    {% if incident.get('contains_point') %}Warning area includes your location.{% endif %}
-    {% if incident.get('distance_km') is not none %}{{ incident.get('distance_km') }} km away.{% else %}Distance unknown.{% endif %}
-  # The selected record's own warning_url is already validated (only
-  # /emergency/ paths or https://www.abc.net.au/ links; see
-  # official_warning_url, issue #140). A missing or unsafe value is None
-  # here, so the action is omitted entirely rather than guessing a link.
-  warning_url: "{{ incident.get('warning_url') }}"
-  warning_action: >-
-    {{ [{'action': 'URI', 'title': 'Open ABC warning', 'uri': warning_url}] if warning_url else [] }}
+  selected_is_new: >-
+    {%- if selected.get('official_warning_tier') not in ['Emergency Warning', 'Watch and Act', 'Advice'] -%}
+      false
+    {%- elif 'notice_id' in selected -%}
+      {{ selected.notice_id is not none and (selected.notice_id, selected.get('id'))
+         != (previous_incident.get('notice_id'), previous_incident.get('id')) }}
+    {%- elif trigger.id == 'start' -%}
+      true
+    {%- else -%}
+      {{ selected.get('official_warning_tier') != previous_incident.get('official_warning_tier') }}
+    {%- endif -%}
+  notices: >-
+    {%- set current = [] -%}
+    {%- set previous = [] -%}
+    {%- if trigger.id != 'start' and trigger.to_state -%}
+      {%- set current = trigger.to_state.attributes.get('secondary_notices', []) -%}
+    {%- endif -%}
+    {%- if trigger.id != 'start' and trigger.from_state -%}
+      {%- set previous = trigger.from_state.attributes.get('secondary_notices', []) | map(attribute='notice_id') | list -%}
+    {%- endif -%}
+    {{ ([selected] if selected_is_new else []) + (current | rejectattr('notice_id', 'in', previous) | list) }}
 
 condition:
   - condition: template
-    value_template: >-
-      {%- if tier not in ['Emergency Warning', 'Watch and Act', 'Advice'] -%}
-        false
-      {%- elif 'notice_id' in incident -%}
-        {{ incident.notice_id is not none and (incident.notice_id, incident.get('id'))
-           != (previous_incident.get('notice_id'), previous_incident.get('id')) }}
-      {%- elif trigger.id == 'start' -%}
-        true
-      {%- else -%}
-        {{ tier != previous_incident.get('official_warning_tier') }}
-      {%- endif -%}
+    value_template: "{{ notices | count > 0 }}"
 
 action:
-  - choose:
-      - conditions:
-          - condition: template
-            value_template: "{{ tier == 'Emergency Warning' }}"
-        sequence:
-          - device_id: !input notify_device
-            domain: mobile_app
-            type: notify
-            title: "EMERGENCY WARNING"
-            message: "ACT IMMEDIATELY! {{ summary }}"
-            data:
-              actions: "{{ warning_action }}"
-              priority: critical
-              ttl: 0
-              channel: alarm_stream
-      - conditions:
-          - condition: template
-            value_template: "{{ tier == 'Watch and Act' }}"
-        sequence:
-          - device_id: !input notify_device
-            domain: mobile_app
-            type: notify
-            title: "WATCH AND ACT"
-            message: "Take action now! {{ summary }}"
-            data:
-              actions: "{{ warning_action }}"
-              priority: high
-              ttl: 0
-              channel: alerts
-      - conditions:
-          - condition: template
-            value_template: "{{ tier == 'Advice' }}"
-        sequence:
-          - device_id: !input notify_device
-            domain: mobile_app
-            type: notify
-            title: "Emergency Advice"
-            message: "{{ summary }}"
-            data:
-              actions: "{{ warning_action }}"
+  - repeat:
+      for_each: "{{ notices }}"
+      sequence:
+        - variables:
+            incident: "{{ repeat.item }}"
+            tier: "{{ incident.get('official_warning_tier') or '' }}"
+            # No tier is inferred here.
+            summary: >-
+              {{ incident.get('official_warning_tier') }}: {{ incident.get('headline') or ('Incident ' ~ incident.get('id', 'unknown')) }}
+              ({{ incident.get('event_type') or 'Incident' }}).
+              {% if incident.get('contains_point') %}Warning area includes your location.{% endif %}
+              {% if incident.get('distance_km') is not none %}{{ incident.get('distance_km') }} km away.{% else %}Distance unknown.{% endif %}
+            # The selected record's own warning_url is already validated (only
+            # /emergency/ paths or https://www.abc.net.au/ links; see
+            # official_warning_url, issue #140). A missing or unsafe value is None
+            # here, so the action is omitted entirely rather than guessing a link.
+            warning_url: "{{ incident.get('warning_url') }}"
+            warning_action: >-
+              {{ [{'action': 'URI', 'title': 'Open ABC warning', 'uri': warning_url}] if warning_url else [] }}
+        - choose:
+            - conditions:
+                - condition: template
+                  value_template: "{{ tier == 'Emergency Warning' }}"
+              sequence:
+                - device_id: !input notify_device
+                  domain: mobile_app
+                  type: notify
+                  title: "EMERGENCY WARNING"
+                  message: "ACT IMMEDIATELY! {{ summary }}"
+                  data:
+                    actions: "{{ warning_action }}"
+                    priority: critical
+                    ttl: 0
+                    channel: alarm_stream
+            - conditions:
+                - condition: template
+                  value_template: "{{ tier == 'Watch and Act' }}"
+              sequence:
+                - device_id: !input notify_device
+                  domain: mobile_app
+                  type: notify
+                  title: "WATCH AND ACT"
+                  message: "Take action now! {{ summary }}"
+                  data:
+                    actions: "{{ warning_action }}"
+                    priority: high
+                    ttl: 0
+                    channel: alerts
+            - conditions:
+                - condition: template
+                  value_template: "{{ tier == 'Advice' }}"
+              sequence:
+                - device_id: !input notify_device
+                  domain: mobile_app
+                  type: notify
+                  title: "Emergency Advice"
+                  message: "{{ summary }}"
+                  data:
+                    actions: "{{ warning_action }}"

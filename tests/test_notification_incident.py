@@ -611,7 +611,7 @@ def test_record_distance_is_nullable() -> None:
     )
     from custom_components.abcemergency.sensor import _notification_incident_attr
 
-    assert _notification_incident_attr(data) == {
+    assert _notification_incident_attr(data.notification_incident) == {
         "id": "AUREMER-X",
         "headline": "",
         "official_warning_tier": None,
@@ -624,7 +624,7 @@ def test_record_distance_is_nullable() -> None:
         "notice_effective": None,
         "notice_sent": None,
     }
-    assert _notification_incident_attr(CoordinatorData()) is None
+    assert _notification_incident_attr(None) is None
 
 
 async def test_state_mode_has_no_record(hass: HomeAssistant) -> None:

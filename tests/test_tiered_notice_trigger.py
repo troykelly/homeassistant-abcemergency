@@ -135,22 +135,28 @@ async def test_one_message_per_new_number_through_rise_fall_and_return(
 
 
 @pytest.mark.parametrize("mode", MODES)
-async def test_a_second_warning_hidden_behind_the_selected_one_is_not_announced(
-    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock, mode: str | None
+@pytest.mark.parametrize("secondary", [B, B_WATCH])
+async def test_second_warning_is_announced_while_a_stays_selected(
+    hass: HomeAssistant,
+    zone_entry: MockConfigEntry,
+    client: MagicMock,
+    mode: str | None,
+    secondary: dict[str, object],
 ) -> None:
-    """Known gap: only the selected record is described, so B behind A is silent.
-
-    B starts while A stays selected (A covers the location, B does not). B is
-    announced only if it becomes the selected record later, for example when
-    A ends.
-    """
+    """Send B with its own tier, without repeating A or B on later polls."""
     await _start(hass, zone_entry, client, _response())
     calls = await _setup_tiered(hass, zone_entry, mode)
     assert await _poll(hass, zone_entry, A_COVERING) == ("RED-A", 1)
-    assert await _poll(hass, zone_entry, A_COVERING, B) == ("RED-A", 1)
-    assert len(calls) == 1
-    assert await _poll(hass, zone_entry, B) == ("RED-B", 2)
-    assert [("Fire B" in text) for _, text in _messages(calls)] == [False, True]
+    assert await _poll(hass, zone_entry, A_COVERING, secondary) == ("RED-A", 1)
+    messages = _messages(calls)
+    assert len(messages) == 2
+    assert messages[0][0] == "EMERGENCY WARNING" and "Fire A" in messages[0][1]
+    assert messages[1][0] == ("WATCH AND ACT" if secondary is B_WATCH else "EMERGENCY WARNING")
+    assert "Fire B" in messages[1][1]
+    assert "includes your location" not in messages[1][1]
+    assert await _poll(hass, zone_entry, secondary, A_COVERING) == ("RED-A", 1)
+    await _poll(hass, zone_entry, secondary)
+    assert _messages(calls) == messages
 
 
 @pytest.mark.parametrize("mode", MODES)

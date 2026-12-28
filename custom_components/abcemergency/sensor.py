@@ -39,7 +39,7 @@ from .dashboard_state import (
     dashboard_state_value,
 )
 from .entity import ABCEmergencyEntity, entity_source_for_entry
-from .models import CoordinatorData, EmergencyIncident, notice_time_attributes
+from .models import CoordinatorData, EmergencyIncident, NotificationIncident, notice_time_attributes
 from .warning_levels import format_warning_age, warning_status_label
 
 if TYPE_CHECKING:
@@ -64,9 +64,8 @@ class ABCEmergencySensorEntityDescription(SensorEntityDescription):
     zero_needs_complete_check: bool = False
 
 
-def _notification_incident_attr(data: CoordinatorData) -> dict[str, Any] | None:
+def _notification_incident_attr(record: NotificationIncident | None) -> dict[str, Any] | None:
     """Return the selected notification incident record, or None when none applies."""
-    record = data.notification_incident
     if record is None:
         return None
     return {
@@ -90,7 +89,7 @@ def _get_nearest_incident_attrs(data: CoordinatorData) -> dict[str, Any]:
     than the legacy nearest-incident keys, selected by official tier first.
     """
     if not data.nearest_incident:
-        record = _notification_incident_attr(data)
+        record = _notification_incident_attr(data.notification_incident)
         return {} if record is None else {"notification_incident": record}
     nearest = data.nearest_incident
     attrs: dict[str, Any] = {
@@ -104,8 +103,12 @@ def _get_nearest_incident_attrs(data: CoordinatorData) -> dict[str, Any]:
         "direction": nearest.direction,
         "contains_point": nearest.contains_point,
         "has_polygon": nearest.has_polygon,
-        "notification_incident": _notification_incident_attr(data),
+        "notification_incident": _notification_incident_attr(data.notification_incident),
     }
+    if data.secondary_notices:
+        attrs["secondary_notices"] = [
+            _notification_incident_attr(record) for record in data.secondary_notices
+        ]
     # Affected area, plain-text summary, and attributed source for this one
     # incident's detail view. Missing fields are omitted, not shown blank
     # (issue #141). This sensor describes a single incident, so the detail
@@ -531,6 +534,7 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         {
             "incidents",
             "notification_incident",
+            "secondary_notices",
             "warning_age_seconds",
             "warning_age_text",
         }

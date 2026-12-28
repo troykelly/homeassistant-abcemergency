@@ -47,7 +47,13 @@ class TestSensorDescriptions:
     def test_recorder_excludes_incident_payload_lists_only(self) -> None:
         """Keep bulky attributes live without repeating them in Recorder rows."""
         assert ABCEmergencySensor._unrecorded_attributes == frozenset(
-            {"incidents", "notification_incident", "warning_age_seconds", "warning_age_text"}
+            {
+                "incidents",
+                "notification_incident",
+                "secondary_notices",
+                "warning_age_seconds",
+                "warning_age_text",
+            }
         )
         assert "direction" in ABCEmergencyPersonSensor._unrecorded_attributes
 

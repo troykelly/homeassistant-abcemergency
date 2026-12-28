@@ -270,7 +270,7 @@ async def test_attempt_in_progress_is_drained_once(
 
 
 @modern
-async def test_failed_drain_leaves_entry_withdrawn(
+async def test_failed_drain_is_logged_and_the_unload_succeeds(
     hass: HomeAssistant,
     zone: MockConfigEntry,
     session: RefreshToken,
@@ -284,15 +284,62 @@ async def test_failed_drain_leaves_entry_withdrawn(
 
     async def broken(self: attempts.Attempts) -> None:
         self._retire()
-        raise RuntimeError
+        raise RuntimeError(session.id, CHANNEL)
 
     with patch.object(attempts.Attempts, "async_close", broken):
-        assert not await hass.config_entries.async_unload(zone.entry_id)
-    assert zone.state is ConfigEntryState.FAILED_UNLOAD
+        assert await hass.config_entries.async_unload(zone.entry_id)
+        await hass.async_block_till_done()
+    assert zone.state is ConfigEntryState.NOT_LOADED
     assert _withdrawn(owner, live, session) and not journal.available
     assert not hass.data[_REGISTRATIONS]
     assert not async_register_attempt_owner(hass, zone, AttemptOwner(hass, zone))
+    assert "Could not finish closing a private ABC Emergency grant" in caplog.text
+    assert "Could not close the private ABC Emergency attempts journal" in caplog.text
+    assert "never retrieved" not in caplog.text
+    assert not journal._closed
     assert session.id not in caplog.text and CHANNEL not in caplog.text
+    # Retry cleanup without reviving the old grant. Only a new load can take a new owner.
+    await owner.async_close()
+    assert journal._closed and _withdrawn(owner, live, session)
+    assert await hass.config_entries.async_setup(zone.entry_id)
+    assert not async_register_attempt_owner(hass, zone, owner)
+    successor = AttemptOwner(hass, zone)
+    assert async_register_attempt_owner(hass, zone, successor)
+    assert await successor.async_replace(grant(), lambda: None)
+    assert await hass.config_entries.async_unload(zone.entry_id)
+
+
+@modern
+async def test_cancelled_journal_waiter_still_reports_close_failure_privately(
+    hass: HomeAssistant,
+    zone: MockConfigEntry,
+    session: RefreshToken,
+    owner: AttemptOwner,
+    grant: Callable[[], FixedBinding],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    journal = await _live(owner, grant(), session)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def broken(self: attempts.Attempts) -> None:
+        started.set()
+        await release.wait()
+        raise RuntimeError(session.id, CHANNEL)
+
+    with patch.object(attempts.Attempts, "async_close", broken):
+        waiter = hass.async_create_task(attempts.async_close_entry_journal(hass, zone))
+        await asyncio.wait_for(started.wait(), 5)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        release.set()
+        await hass.async_block_till_done()
+    assert "Could not close the private ABC Emergency attempts journal" in caplog.text
+    assert "never retrieved" not in caplog.text
+    assert session.id not in caplog.text and CHANNEL not in caplog.text
+    assert not journal.available and not journal._closed
+    await owner.async_close()
+    assert journal._closed
 
 
 @modern
@@ -465,7 +512,7 @@ async def test_cancellation_wins_over_failed_drain(
         self._retire()
         started.set()
         await release.wait()
-        raise RuntimeError
+        raise RuntimeError(session.id, CHANNEL)
 
     with patch.object(attempts.Attempts, "async_close", broken):
         unload = hass.async_create_task(hass.config_entries.async_unload(zone.entry_id))
@@ -478,6 +525,8 @@ async def test_cancellation_wins_over_failed_drain(
             await unload
         await hass.async_block_till_done()
     assert _withdrawn(owner, live, session) and not journal.available
+    assert "Could not finish closing a private ABC Emergency grant" in caplog.text
+    assert session.id not in caplog.text and CHANNEL not in caplog.text
     assert "never retrieved" not in caplog.text
     await journal.async_close()
 
@@ -490,7 +539,7 @@ async def test_refused_unload_keeps_the_load_withdrawn(
     owner: AttemptOwner,
     grant: Callable[[], FixedBinding],
 ) -> None:
-    """Platforms refuse to unload and Core still reports this exact load as loaded."""
+    """Platforms refuse to unload; the load is withdrawn and cannot take another owner."""
     live = grant()
     journal = await _live(owner, live, session)
     assert async_register_attempt_owner(hass, zone, owner)

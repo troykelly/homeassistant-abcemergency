@@ -5,10 +5,11 @@ that is the first integration code to run, before platforms unload and before
 any async_on_unload callback (those run only after a successful unload).
 
 Failure states. Cancelled unload: the owner is still closed and drained before
-the cancellation surfaces. Drain or platform failure: the owner is closed and
-unregistered, and that load can never be registered again. Its entities may keep
-working. Core does not reload an entry in FAILED_UNLOAD, so only a restart of
-Home Assistant gives it a new load that can take a new owner.
+the cancellation surfaces. A drain error is caught and logged, so it does not
+fail the unload; the owner is still closed and unregistered, and that load can
+never be registered again. A platform failure still fails the unload, and Core
+does not reload an entry in FAILED_UNLOAD, so only a restart of Home
+Assistant gives it a new load that can take a new owner.
 """
 
 from __future__ import annotations
@@ -121,16 +122,14 @@ def _withdraw(hass: HomeAssistant, entry: ConfigEntry) -> AttemptOwner | None:
 
 async def _drain(hass: HomeAssistant, owner: AttemptOwner) -> None:
     """Finish closing even if the caller is cancelled, then re-raise it."""
-    task = hass.async_create_task(owner.async_close())
+    # Log inside the task so cancellation cannot hide a drain failure.
+    task = hass.async_create_task(_drain_logged(owner))
     try:
         await asyncio.shield(task)
     except asyncio.CancelledError:
         while not task.done():
             with suppress(asyncio.CancelledError):
                 await asyncio.wait([task])
-        # Cancellation wins over a drain failure, which must not go unretrieved.
-        if not task.cancelled():
-            task.exception()
         raise
 
 
@@ -138,6 +137,7 @@ async def _drain_logged(owner: AttemptOwner) -> None:
     try:
         await owner.async_close()
     except Exception:
+        # An error while closing the grants must not fail the unload.
         # No ID, session or exception text: it may carry private details.
         _LOGGER.error("Could not finish closing a private ABC Emergency grant")
 

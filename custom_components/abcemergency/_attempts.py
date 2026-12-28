@@ -348,7 +348,16 @@ async def async_close_entry_journal(hass: HomeAssistant, entry: ConfigEntry) -> 
     owner = hass.data.get(_OWNERS, {}).get(_journal_key(entry.entry_id))
     if owner is not None and owner._entry is entry:
         owner._retire()
-        await asyncio.shield(hass.async_create_task(owner.async_close()))
+        await asyncio.shield(hass.async_create_task(_close_logged(owner)))
+
+
+async def _close_logged(owner: Attempts) -> None:
+    # The unload callback may no longer be waiting when this task fails.
+    # Keep the retired owner in place on failure and never log exception details.
+    try:
+        await owner.async_close()
+    except Exception:
+        _LOGGER.error("Could not close the private ABC Emergency attempts journal")
 
 
 async def async_remove_entry_journal(hass: HomeAssistant, entry: ConfigEntry) -> None:

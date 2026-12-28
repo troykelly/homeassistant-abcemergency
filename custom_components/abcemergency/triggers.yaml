@@ -3,11 +3,14 @@ warning_entered:
     entity:
       integration: abcemergency
   fields:
-    config_entry_id:
+    monitored_location_device_id:
       required: true
       selector:
-        config_entry:
-          integration: abcemergency
+        device:
+          filter:
+            - integration: abcemergency
+              model_id: abc_emergency_monitored_point
+          multiple: false
     event_type:
       required: false
       selector:
@@ -18,11 +21,14 @@ warning_escalated:
     entity:
       integration: abcemergency
   fields:
-    config_entry_id:
+    monitored_location_device_id:
       required: true
       selector:
-        config_entry:
-          integration: abcemergency
+        device:
+          filter:
+            - integration: abcemergency
+              model_id: abc_emergency_monitored_point
+          multiple: false
     event_type:
       required: false
       selector:

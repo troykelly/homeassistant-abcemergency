@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 import voluptuous as vol
+import yaml
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abcemergency import condition as condition_module
 from custom_components.abcemergency import trigger as trigger_module
@@ -23,6 +28,10 @@ from homeassistant.helpers.condition import ConditionConfig
 from homeassistant.helpers.trigger import TriggerConfig
 
 from custom_components.abcemergency.const import DOMAIN
+from custom_components.abcemergency.device import (
+    async_get_or_create_entry_device,
+    device_info_for_entry,
+)
 from custom_components.abcemergency.models import CoordinatorData, EmergencyIncident
 
 ENTERED_EVENT = "abc_emergency_entered_polygon"
@@ -65,6 +74,95 @@ async def _attach(
     return run_action, remove
 
 
+@pytest.fixture
+def location_entry(hass: HomeAssistant) -> None:
+    """Register the legacy Zone ID used by the validation tests."""
+    MockConfigEntry(domain=DOMAIN, entry_id="entry-a", data={"instance_type": "zone"}).add_to_hass(
+        hass
+    )
+
+
+@pytest.mark.parametrize("key", ["warning_entered", "warning_escalated", "currently_covered"])
+@pytest.mark.parametrize(
+    "domain, mode", [(DOMAIN, "state"), ("other", "zone"), (DOMAIN, "unknown")]
+)
+async def test_reject_non_location(hass: HomeAssistant, key: str, domain: str, mode: str) -> None:
+    """A forged location must not validate, even with an ABC device identifier."""
+    entry = MockConfigEntry(domain=domain, data={"instance_type": mode})
+    entry.add_to_hass(hass)
+    device = async_get_or_create_entry_device(hass, entry)
+    operations = {
+        **await trigger_module.async_get_triggers(hass),
+        **await condition_module.async_get_conditions(hass),
+    }
+    for options in (
+        {"config_entry_id": entry.entry_id},
+        {"monitored_location_device_id": device.id},
+    ):
+        with pytest.raises(vol.Invalid, match="Zone or Person"):
+            await operations[key].async_validate_config(hass, {"options": options})
+
+
+async def test_reject_stale_or_foreign_device(hass: HomeAssistant) -> None:
+    """A deleted device or one with a foreign registry identifier is not eligible."""
+    entry = MockConfigEntry(domain=DOMAIN, data={"instance_type": "zone"})
+    entry.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={("other", entry.entry_id)}
+    )
+    operation = (await trigger_module.async_get_triggers(hass))["warning_entered"]
+    for device_id in (device.id, "missing-device"):
+        with pytest.raises(vol.Invalid, match="Zone or Person"):
+            await operation.async_validate_config(
+                hass, {"options": {"monitored_location_device_id": device_id}}
+            )
+
+
+@pytest.mark.parametrize("mode", ["zone", "person"])
+async def test_location_round_trip(hass: HomeAssistant, mode: str) -> None:
+    """Device and legacy options retain identity on all three operations."""
+    entry = MockConfigEntry(domain=DOMAIN, data={"instance_type": mode})
+    entry.add_to_hass(hass)
+    device = async_get_or_create_entry_device(hass, entry)
+    for key, operation in {
+        **await trigger_module.async_get_triggers(hass),
+        **await condition_module.async_get_conditions(hass),
+    }.items():
+        for options in (
+            {"config_entry_id": entry.entry_id},
+            {"monitored_location_device_id": device.id},
+        ):
+            config = {"options": options}
+            assert await operation.async_validate_config(hass, config) == config
+            wrapped = (
+                ConditionConfig(options=options)
+                if key == "currently_covered"
+                else TriggerConfig(key=key, options=options)
+            )
+            assert operation(hass, wrapped)._entry_id == entry.entry_id
+    assert (
+        device.model_id
+        == device_info_for_entry(entry)["model_id"]
+        == "abc_emergency_monitored_point"
+    )
+
+
+def test_selector_metadata() -> None:
+    """Use the native point filter and translated field help."""
+    root = Path(trigger_module.__file__).parent
+    strings = json.loads((root / "translations/en.json").read_text())
+    for platform in ("triggers", "conditions"):
+        for key, form in yaml.safe_load((root / f"{platform}.yaml").read_text()).items():
+            fields = form["fields"]
+            assert set(fields) == {"monitored_location_device_id", "event_type"}
+            assert fields["monitored_location_device_id"]["selector"]["device"]["filter"] == [
+                {"integration": DOMAIN, "model_id": "abc_emergency_monitored_point"}
+            ]
+            for field in fields:
+                assert strings[platform][key]["fields"][field]["description"]
+
+
+@pytest.mark.usefixtures("location_entry")
 class TestWarningTriggerRegistration:
     """The picker must offer exactly the two warning triggers."""
 
@@ -100,6 +198,7 @@ class TestWarningTriggerRegistration:
         assert validated["options"] == {"config_entry_id": "entry-a", "event_type": "Bushfire"}
 
 
+@pytest.mark.usefixtures("location_entry")
 class TestCurrentlyCoveredRegistration:
     """The picker must offer the currently-covered condition with validated options."""
 
@@ -115,6 +214,7 @@ class TestCurrentlyCoveredRegistration:
         assert validated["options"] == {"config_entry_id": "entry-a", "event_type": "Bushfire"}
 
 
+@pytest.mark.usefixtures("location_entry")
 class TestWarningEnteredTrigger:
     """Entered trigger fires only for the selected entry and hazard."""
 
@@ -173,6 +273,7 @@ class TestWarningEnteredTrigger:
         run_action.assert_not_called()
 
 
+@pytest.mark.usefixtures("location_entry")
 class TestWarningEscalatedTrigger:
     """Escalated trigger reacts to severity events that are escalations only."""
 
@@ -236,6 +337,7 @@ async def _checker(hass: HomeAssistant, options: dict[str, object]) -> Callable[
     return await cond.async_get_checker()  # type: ignore[attr-defined,no-any-return,unused-ignore]
 
 
+@pytest.mark.usefixtures("location_entry")
 class TestCurrentlyCoveredCondition:
     """The condition reads the latest snapshot and never fetches the feed."""
 

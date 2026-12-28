@@ -9,23 +9,12 @@ blueprints remain the fallback. Newer Core keeps the class-based path.
 
 from __future__ import annotations
 
-import voluptuous as vol
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, INSTANCE_TYPE_PERSON, INSTANCE_TYPE_STATE
 from .coordinator import ABCEmergencyCoordinator
-
-CONF_CONFIG_ENTRY_ID = "config_entry_id"
-CONF_EVENT_TYPE = "event_type"
-
-OPTIONS_SCHEMA: vol.Schema = vol.Schema(
-    {
-        vol.Required(CONF_CONFIG_ENTRY_ID): cv.string,
-        vol.Optional(CONF_EVENT_TYPE): cv.string,
-    }
-)
+from .warning_location import CONF_EVENT_TYPE, location_entry_id, validate_location
 
 try:
     from typing import Unpack
@@ -50,13 +39,13 @@ if HAS_CLASS_CONDITION_API:
         @classmethod
         async def async_validate_config(cls, hass: HomeAssistant, config: ConfigType) -> ConfigType:
             """Validate the entry and optional hazard options."""
-            return {**config, "options": OPTIONS_SCHEMA(config.get("options") or {})}
+            return validate_location(hass, config)
 
         def __init__(self, hass: HomeAssistant, config: ConditionConfig) -> None:
             """Store the selected entry and hazard."""
             super().__init__(hass, config)
             options = config.options or {}
-            self._entry_id: str = str(options[CONF_CONFIG_ENTRY_ID])
+            self._entry_id: str = location_entry_id(hass, options)
             event_type = options.get(CONF_EVENT_TYPE)
             self._event_type: str | None = None if event_type in (None, "") else str(event_type)
 

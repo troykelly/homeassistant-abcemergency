@@ -10,10 +10,15 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-import voluptuous as vol
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
+
+from .warning_location import (
+    CONF_CONFIG_ENTRY_ID,
+    CONF_EVENT_TYPE,
+    location_entry_id,
+    validate_location,
+)
 
 try:
     from homeassistant.core import CALLBACK_TYPE, Event, callback
@@ -31,16 +36,6 @@ EVENT_ENTERED_POLYGON = "abc_emergency_entered_polygon"
 EVENT_CONTAINMENT_SEVERITY_CHANGED = "abc_emergency_containment_severity_changed"
 
 CONF_OPTIONS = "options"  # homeassistant.const.CONF_OPTIONS is absent on 2024.12.
-CONF_CONFIG_ENTRY_ID = "config_entry_id"
-CONF_EVENT_TYPE = "event_type"
-
-OPTIONS_SCHEMA: vol.Schema = vol.Schema(
-    {
-        vol.Required(CONF_CONFIG_ENTRY_ID): cv.string,
-        vol.Optional(CONF_EVENT_TYPE): cv.string,
-    }
-)
-
 if HAS_CLASS_TRIGGER_API:
 
     class _WarningTrigger(Trigger):
@@ -52,13 +47,13 @@ if HAS_CLASS_TRIGGER_API:
         @classmethod
         async def async_validate_config(cls, hass: HomeAssistant, config: ConfigType) -> ConfigType:
             """Validate the entry and optional hazard options."""
-            return {**config, CONF_OPTIONS: OPTIONS_SCHEMA(config.get(CONF_OPTIONS, {}))}
+            return validate_location(hass, config)
 
         def __init__(self, hass: HomeAssistant, config: TriggerConfig) -> None:
             """Store the selected entry and hazard."""
             super().__init__(hass, config)
             options = config.options or {}
-            self._entry_id: str = str(options[CONF_CONFIG_ENTRY_ID])
+            self._entry_id: str = location_entry_id(hass, options)
             event_type = options.get(CONF_EVENT_TYPE)
             self._event_type: str | None = None if event_type in (None, "") else str(event_type)
 

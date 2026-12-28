@@ -1146,6 +1146,7 @@ async def test_words(hass: HomeAssistant) -> None:
     prefix = f"component.{DOMAIN}.entity.sensor.data_check"
     assert loaded[f"{prefix}.name"] == "Data Check"
     assert loaded[f"{prefix}.state.complete"] == "All data read"
+    assert loaded[f"{prefix}.state.incomplete"] == "Feed check incomplete"
 
 
 def _documented(path: str, heading: str) -> str:

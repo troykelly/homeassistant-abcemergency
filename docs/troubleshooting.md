@@ -120,7 +120,7 @@ Each entry has a **Data Check** sensor. Open **Settings → Devices & services �
 |---|---|
 | First check running | Wait a minute. If it does not change, look in **Settings → System → Logs**. |
 | All data read | Nothing to repair. There can still be warnings: read them as usual. |
-| Some data missing | Check your local emergency service. The next check, usually within 5 minutes, can repair this. If it stays, [download diagnostics](#download-diagnostics) and look up the [coverage code](#coverage-codes). |
+| Feed check incomplete | Check your local emergency service. The next check, usually within 5 minutes, can repair this. If it stays, [download diagnostics](#download-diagnostics) and look up the [coverage code](#coverage-codes). |
 | Check failed | Check your local emergency service. Check that Home Assistant has internet access and can open `www.abc.net.au`. The integration tries again by itself. |
 | No recent check | Check your local emergency service. Other entities can show old values. Reload the entry. If it comes back, open the entry menu, **System options**, and see if polling for changes is switched off. |
 | Location not checked: No position | Check that the person has a device that shares its position. If you deleted the person, reconfigure the entry. |

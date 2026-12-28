@@ -362,7 +362,7 @@
         "state": {
           "starting": "First check running",
           "complete": "All data read",
-          "incomplete": "Some data missing",
+          "incomplete": "Feed check incomplete",
           "failed": "Check failed",
           "stale": "No recent check",
           "location_not_checked": "Location not checked"

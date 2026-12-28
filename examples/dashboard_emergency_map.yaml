@@ -177,7 +177,8 @@ views:
           {%- set when = hm(at) %}
           {%- set age = now().timestamp() - at %}
           {%- set flags = ['active_alert', 'emergency_warning', 'watch_and_act', 'advice'] | map('regex_replace', '^', 'binary_sensor.' ~ e) | map('states') | list %}
-          {%- set complete = at > 0 and -120 <= age < 600 and ('off' in flags or (is_state_attr(ws, 'location_available', true) and is_state_attr(ws, 'feed_complete', true))) %}
+          {%- set complete = at > 0 and -120 <= age < 600 and (is_state('sensor.' ~ e ~ 'data_check', 'complete') if whole_state
+                else 'off' in flags or (is_state_attr(ws, 'location_available', true) and is_state_attr(ws, 'feed_complete', true))) %}
           {%- set why = 'The last check time (' ~ when ~ ') is ahead of the Home Assistant clock.' if at > 0 and age < -120
                else 'No complete check since ' ~ when ~ '.' if at > 0 and age >= 600
                else 'The last check failed or had no location.' if is_state_attr(ws, 'location_available', false)
@@ -283,7 +284,8 @@ views:
           {%- set when = hm(at) %}
           {%- set age = now().timestamp() - at %}
           {%- set flags = ['active_alert', 'emergency_warning', 'watch_and_act', 'advice'] | map('regex_replace', '^', 'binary_sensor.' ~ e) | map('states') | list %}
-          {%- set complete = at > 0 and -120 <= age < 600 and ('off' in flags or (is_state_attr(ws, 'location_available', true) and is_state_attr(ws, 'feed_complete', true))) %}
+          {%- set complete = at > 0 and -120 <= age < 600 and (is_state('sensor.' ~ e ~ 'data_check', 'complete') if whole_state
+                else 'off' in flags or (is_state_attr(ws, 'location_available', true) and is_state_attr(ws, 'feed_complete', true))) %}
           {%- set why = 'The last check time (' ~ when ~ ') is ahead of the Home Assistant clock.' if at > 0 and age < -120
                else 'No complete check since ' ~ when ~ '.' if at > 0 and age >= 600
                else 'The last check failed or had no location.' if is_state_attr(ws, 'location_available', false)
@@ -366,7 +368,8 @@ views:
           {%- set when = hm(at) %}
           {%- set age = now().timestamp() - at %}
           {%- set flags = ['active_alert', 'emergency_warning', 'watch_and_act', 'advice'] | map('regex_replace', '^', 'binary_sensor.' ~ e) | map('states') | list %}
-          {%- set complete = at > 0 and -120 <= age < 600 and ('off' in flags or (is_state_attr(ws, 'location_available', true) and is_state_attr(ws, 'feed_complete', true))) %}
+          {%- set complete = at > 0 and -120 <= age < 600 and (is_state('sensor.' ~ e ~ 'data_check', 'complete') if whole_state
+                else 'off' in flags or (is_state_attr(ws, 'location_available', true) and is_state_attr(ws, 'feed_complete', true))) %}
           {%- set why = 'The last check time (' ~ when ~ ') is ahead of the Home Assistant clock.' if at > 0 and age < -120
                else 'No complete check since ' ~ when ~ '.' if at > 0 and age >= 600
                else 'The last check failed or had no location.' if is_state_attr(ws, 'location_available', false)

@@ -99,6 +99,46 @@ async def zone(
         yield entry
 
 
+@pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
+async def test_seen_is_local_to_the_entry_for_the_same_warning(
+    hass: HomeAssistant, zone: MockConfigEntry, session: RefreshToken
+) -> None:
+    """Two monitored zones share the warning, recipient and channel, not Seen (#308)."""
+    other = MockConfigEntry(domain=DOMAIN, version=3, data={**zone.data, "zone_name": "Second"})
+    other.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(other.entry_id)
+    await hass.async_block_till_done()
+    user = session.user.id
+
+    async def reserve(entry: MockConfigEntry) -> attempts.Attempts:
+        binding = FixedBinding.create(hass, entry, session.user, session.id, CHANNEL, consent=True)
+        assert binding is not None
+        current = qualified(hass, entry)
+        journal = await binding.async_open(lambda: current, initialize=True)
+        assert journal is not None and await journal.async_refresh()
+        assert (
+            await journal.async_attempt(NORTH, user, CHANNEL, lambda: attempts.Outcome.UNKNOWN)
+            is attempts.Outcome.UNKNOWN
+        )
+        return journal
+
+    first = await reserve(zone)
+    try:
+        second = await reserve(other)
+        try:
+            (left,) = await first.async_list(user)
+            (right,) = await second.async_list(user)
+            assert not await second.async_seen(user, left.handle)
+            assert await first.async_seen(user, left.handle)
+            assert not await first.async_list(user)
+            assert await second.async_seen(user, right.handle)
+            assert not await second.async_list(user)
+        finally:
+            await second.async_close()
+    finally:
+        await first.async_close()
+
+
 @pytest.fixture
 async def session(hass: HomeAssistant, hass_read_only_user: User) -> RefreshToken:
     return await hass.auth.async_create_refresh_token(

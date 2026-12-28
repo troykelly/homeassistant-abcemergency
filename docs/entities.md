@@ -1185,7 +1185,7 @@ action:
            if complete and covering else
            ['Since ' ~ since ~ ', the checked location has been reported inside an incident area:'] if covering else
            ['The checked location is reported inside an incident area, but the details could not be read.'] if reported else [] }}
-      ongoing: "{{ [] if not reported or (complete and covering) else ['Treat this as current until an official update says that it has ended.'] }}"
+      ongoing: "{{ [] if not reported or (complete and covering) else ['', 'Treat this as current until an official update says that it has ended.'] }}"
       nothing: >-
         {{ 'No bushfires listed for the location checked at ' ~ when ~ '. This does not confirm that you are safe.'
            ~ ' If that location has changed, the new one has not been checked.' }}
@@ -1209,10 +1209,11 @@ action:
       title: "Bushfire check"
       message: >-
         {{ (cover_head + covering + ongoing
-             + ([unknown] if lost else
+             + ([unknown] if lost else [])
+             + ([] if lost and lost != [lc] else
                 (([] if complete else ['This list may be incomplete. ' ~ reason]) + fires) if fires else
                 ([] if complete else ['Other incidents may not be listed. ' ~ reason]) if reported else
-                [nothing] if clear and is_state(s, '0') else [unknown])
+                [] if lost else [nothing] if clear and is_state(s, '0') else [unknown])
              + [official]) | join('\n') }}
 ```
 
@@ -1261,7 +1262,7 @@ action:
            if complete and covering else
            ['Since ' ~ since ~ ', the checked location has been reported inside an incident area:'] if covering else
            ['The checked location is reported inside an incident area, but the details could not be read.'] if reported else [] }}
-      ongoing: "{{ [] if not reported or (complete and covering) else ['Treat this as current until an official update says that it has ended.'] }}"
+      ongoing: "{{ [] if not reported or (complete and covering) else ['', 'Treat this as current until an official update says that it has ended.'] }}"
       nothing: >-
         {{ 'Nothing listed for the location checked at ' ~ when ~ '. This does not confirm that you are safe.'
            ~ ' If that location has changed, the new one has not been checked.' }}
@@ -1285,10 +1286,11 @@ action:
       title: "Emergency Update"
       message: >-
         {{ (cover_head + covering + ongoing
-             + ([unknown] if lost else
+             + ([unknown] if lost else [])
+             + ([] if lost and lost != [lc] else
                 (([] if complete else ['This list may be incomplete. ' ~ reason]) + nearby) if nearby else
                 ([] if complete else ['Other incidents may not be listed. ' ~ reason]) if reported else
-                [nothing] if clear and is_state(s, '0') and is_state(ws, 'none') else [unknown])
+                [] if lost else [nothing] if clear and is_state(s, '0') and is_state(ws, 'none') else [unknown])
              + [official]) | join('\n') }}
 ```
 

@@ -308,7 +308,7 @@ action:
            if complete and covering else
            ['Since ' ~ since ~ ', the checked location has been reported inside an incident area:'] if covering else
            ['The checked location is reported inside an incident area, but the details could not be read.'] if reported else [] }}
-      ongoing: "{{ [] if not reported or (complete and covering) else ['Treat this as current until an official update says that it has ended.'] }}"
+      ongoing: "{{ [] if not reported or (complete and covering) else ['', 'Treat this as current until an official update says that it has ended.'] }}"
       nothing: >-
         {{ 'Nothing listed for the location checked at ' ~ when ~ '. This does not confirm that you are safe.'
            ~ ' If that location has changed, the new one has not been checked.' }}
@@ -316,7 +316,7 @@ action:
       covers: "{{ state_attr(s, 'contains_point') == true }}"
       closest: >-
         {%- set dist = "Inside this incident's area" if covers else (states(s) | float(0) | round(1) ~ ' km ' ~ (state_attr(s, 'direction') or '')) | trim -%}
-        {{ ('Closest incident: ' if complete else 'Closest incident in this list: ') ~ (state_attr(s, 'headline') or 'Unnamed incident') ~ ' (' ~ dist ~ ').' }}
+        {{ ('Closest incident: ' if complete else 'Closest incident in this list: ') ~ (state_attr(s, 'headline') or 'Unnamed incident') ~ ' (' ~ dist ~ ') - ' ~ (state_attr(s, 'official_warning_tier') if state_attr(s, 'official_warning_tier') in ['Emergency Warning', 'Watch and Act', 'Advice'] else 'No official level confirmed') ~ '.' }}
       lost: "{{ [lc, ws, z, s] | reject('in', expand([lc, ws, z, s]) | map(attribute='entity_id') | list) | list }}"
       unknown: >-
         {{ 'Status not known. This automation cannot find ' ~ lost | join(', ') ~ '. Check the e: line at the top of its variables, and that those entities are enabled.'
@@ -327,13 +327,14 @@ action:
       title: Nearest incident
       message: >-
         {{ (cover_head + covering + ongoing
-             + ([unknown] if lost else
+             + ([unknown] if lost else [])
+             + ([] if lost and lost != [lc] else
                 (([] if complete else ['This may not be the nearest incident. ' ~ reason])
                  + (['The incident below does not cover the checked location.'] if reported and not covers else [])
                  + [closest]
                  + ([] if reported or covers else ['A more serious one may be further away.'])) if states(s) | is_number else
                 ([] if complete else ['Other incidents may not be listed. ' ~ reason]) if reported else
-                [nothing] if clear and is_state(s, 'unknown') and is_state(ws, 'none') else [unknown])
+                [] if lost else [nothing] if clear and is_state(s, 'unknown') and is_state(ws, 'none') else [unknown])
              + [official]) | join('\n') }}
 ```
 

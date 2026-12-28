@@ -485,6 +485,30 @@ async def test_state_entry(hass: HomeAssistant) -> None:
         assert "cannot find" in rendered[name]
 
 
+@pytest.mark.parametrize("output", [*CARD_TITLES, "docs nearest", "docs nearby", "docs bushfires"])
+async def test_missing_check_keeps_known_warning(hass: HomeAssistant, output: str) -> None:
+    """A missing timestamp must not hide a known non-covering warning."""
+    scene = _scene(nearby=[_incident("FIRE", False, "Emergency Warning", 2.0)])
+    text = _render_all(hass, _break(scene, "last_successful_feed_check", "missing"))[output]
+    assert "Synthetic FIRE" in text and "Emergency Warning" in text
+    assert "Status not known" in text and "last_successful_feed_check" in text
+    assert "may not be the nearest" in text or "may be incomplete" in text
+    assert "https://www.abc.net.au/emergency" in text
+
+
+async def test_coverage_note_starts_a_paragraph(hass: HomeAssistant) -> None:
+    """The instruction applies to the entire list, not the last bullet."""
+    _load(hass, _scene(covering=[_incident("COV", True)], complete=False))
+    for text in _render_docs(hass).values():
+        assert "Synthetic COV\n\nTreat this as current" in text
+
+
+def test_summary_uses_short_labels() -> None:
+    """Leave space for long values on narrow screens."""
+    rows = yaml.safe_load(SUMMARY.read_text())["entities"]
+    assert [row["name"] for row in rows[-2:]] == ["Nearest (km)", "Top alert"]
+
+
 _SINGLE = (
     "last_successful_feed_check",
     "warning_state",

@@ -83,9 +83,9 @@ entities:
   - type: divider
 
   - entity: sensor.abc_emergency_your_zone_nearest_incident
-    name: Nearest Distance (km)
+    name: Nearest (km)
     icon: mdi:map-marker-distance
 
   - entity: sensor.abc_emergency_your_zone_highest_alert_level
-    name: Highest Alert Level
+    name: Top alert
     icon: mdi:alert-decagram

@@ -217,7 +217,8 @@ views:
           {{ cover }}
           {% if ns.lost %}
           {{ missing(ns.lost, cover) }}
-          {% elif km | is_number %}
+          {% endif %}
+          {% if (not ns.lost or ns.lost == [lc]) and km | is_number %}
           {% if not complete %}
           **This may not be the nearest incident.** {{ why }} {{ '' if cover | trim else official }}
           {% endif %}
@@ -237,6 +238,8 @@ views:
 
           {% if not reported and n.contains_point != true %}This is the closest incident{{ '' if complete else ' in this list' }}. A more serious one may be further away.{% endif %}
           {% endif %}
+          {% elif ns.lost %}
+          {# The missing-entity notice above replaces any empty result. #}
           {% elif reported %}
           {{ '' if complete else '**Other incidents may not be listed.** ' ~ why }}
           {% elif clear and km == 'unknown' and is_state(ws, 'none') %}
@@ -315,7 +318,8 @@ views:
           {{ cover }}
           {% if ns.lost %}
           {{ missing(ns.lost, cover) }}
-          {% elif incidents %}
+          {% endif %}
+          {% if (not ns.lost or ns.lost == [lc]) and incidents %}
           {% if not complete %}
           **This list may be incomplete.** {{ why }} {{ '' if cover | trim else official }}
           {% endif %}
@@ -326,6 +330,8 @@ views:
           {%- endfor %}
 
           {% if incidents | count > 15 %}*{{ incidents | count - 15 }} more not shown.*{% endif %}
+          {% elif ns.lost %}
+          {# The missing-entity notice above replaces any empty result. #}
           {% elif reported %}
           {{ '' if complete else '**Other incidents may not be listed.** ' ~ why }}
           {% elif clear and is_state(sensor, '0') %}
@@ -398,7 +404,8 @@ views:
           {{ cover }}
           {% if ns.lost %}
           {{ missing(ns.lost, cover) }}
-          {% elif incidents %}
+          {% endif %}
+          {% if (not ns.lost or ns.lost == [lc]) and incidents %}
           {% if not complete %}
           **This list may be incomplete.** {{ why }} {{ '' if cover | trim else official }}
           {% endif %}
@@ -411,6 +418,8 @@ views:
           ---
           {% endfor %}
           {% if incidents | count > 20 %}*{{ incidents | count - 20 }} more not shown.*{% endif %}
+          {% elif ns.lost %}
+          {# The missing-entity notice above replaces any empty result. #}
           {% elif reported %}
           {{ '' if complete else '**Other incidents may not be listed.** ' ~ why }}
           {% elif clear and is_state(sensor, '0') and is_state(ws, 'none') %}

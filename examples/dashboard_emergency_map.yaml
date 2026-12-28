@@ -163,18 +163,93 @@ views:
       - type: markdown
         title: Nearest Incident
         content: |
-          {% set sensor = 'sensor.abc_emergency_your_zone_nearest_incident' %}
-          {% if states(sensor) != 'unknown' and states(sensor) != 'unavailable' and states(sensor) | float(0) > 0 %}
-          **{{ state_attr(sensor, 'headline') }}**
+          {#- Edit the next line only: the part of your ABC Emergency entity IDs after "sensor.", up to and including the last "_" before the sensor name. #}
+          {%- set e = 'abc_emergency_your_zone_' %}
+          {%- set ws = 'sensor.' ~ e ~ 'warning_state' %}
+          {%- set lc = 'sensor.' ~ e ~ 'last_successful_feed_check' %}
+          {%- set inside = 'binary_sensor.' ~ e ~ 'inside_emergency_zone' %}
+          {#- State entries have no location sensors and publish a null containing_count. #}
+          {%- set total = 'sensor.' ~ e ~ 'total_incidents' %}
+          {%- set whole_state = expand([ws, inside, 'sensor.' ~ e ~ 'nearest_incident', 'sensor.' ~ e ~ 'nearby_incidents']) | count == 0
+                and (expand(lc) | count > 0 or (expand(total) | count > 0 and 'containing_count' in states[total].attributes))
+                and state_attr(total, 'containing_count') is none %}
+          {%- set ns = namespace(lost=[], c=[], ids=[], s=[], l=[]) %}
+          {%- macro hm(t) %}{{ t | timestamp_custom('%-I:%M %p' if t | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}{% endmacro %}
+          {%- set at = states(lc) | as_timestamp(0) %}
+          {%- set when = hm(at) %}
+          {%- set age = now().timestamp() - at %}
+          {%- set flags = ['active_alert', 'emergency_warning', 'watch_and_act', 'advice'] | map('regex_replace', '^', 'binary_sensor.' ~ e) | map('states') | list %}
+          {%- set complete = at > 0 and -120 <= age < 600 and (is_state('sensor.' ~ e ~ 'data_check', 'complete') if whole_state
+                else 'off' in flags or (is_state_attr(ws, 'location_available', true) and is_state_attr(ws, 'feed_complete', true))) %}
+          {%- set why = 'The last check time (' ~ when ~ ') is ahead of the Home Assistant clock.' if at > 0 and age < -120
+               else 'No complete check since ' ~ when ~ '.' if at > 0 and age >= 600
+               else 'The last check failed or had no location.' if is_state_attr(ws, 'location_available', false)
+               else 'The last check was incomplete.' if is_state_attr(ws, 'feed_complete', false)
+               else 'The sensors for this card are unavailable or do not agree.' if complete
+               else 'The last check is not confirmed complete.' %}
+          {%- set official = 'Check official warnings: [ABC Emergency](https://www.abc.net.au/emergency).' %}
+          {%- macro missing(lost, cover) %}**Status not known.** This card cannot find `{{ ([lc] if lc in lost else lost) | join('`, `') }}`. Open the card editor; near the top of the card content, the line `set e = '…'` must hold the start of your ABC Emergency entity IDs. Those entities must be enabled. {{ '' if cover | trim else official }}{% endmacro %}
+          {#- Shared by the three cards, no edits: levels, distances, order, and the areas that cover the location. #}
+          {%- set tiers = ['Emergency Warning', 'Watch and Act', 'Advice'] %}
+          {%- set sev = ['extreme', 'severe', 'moderate', 'minor'] %}
+          {%- macro level(i) %}{{ i.official_warning_tier if i.official_warning_tier in tiers else 'No official level confirmed' ~ (' (hazard severity: ' ~ i.hazard_severity ~ ')' if i.hazard_severity in sev else '') }}{% endmacro %}
+          {%- macro rank(i) %}{{ i.official_warning_tier if i.official_warning_tier in tiers else i.hazard_severity if i.hazard_severity in sev else '' }}{% endmacro %}
+          {%- macro where(i, km) %}{{ "Inside this incident's area" if i.contains_point == true else (km | round(1) ~ ' km ' ~ (i.direction or '')) | trim if km is number else 'Not shown' if whole_state else 'Not known' }}{% endmacro %}
+          {%- macro none_listed(what) %}{{ ('**' ~ what ~ ' listed for this state in the check at ' ~ when ~ '.** This does not confirm that you are safe. ' if whole_state
+               else '**' ~ what ~ ' listed for the location checked at ' ~ when ~ '.** This does not confirm that you are safe. If that location has changed, the new one has not been checked. ') ~ official }}{% endmacro %}
+          {%- set clear = complete and (whole_state or (is_state(inside, 'off') and states(ws) in ['none', 'nearby'])) %}
+          {%- set reported = not whole_state and (is_state(ws, 'inside') or state_attr(ws, 'inside_count') | int(0) > 0 or is_state(inside, 'on')) %}
+          {%- for i in state_attr(inside, 'incidents') or [] if is_state(inside, 'on') and i is mapping %}{% if not i.id or i.id not in ns.ids %}{% set ns.c = ns.c + [i] %}{% set ns.ids = ns.ids + [i.id] %}{% endif %}{% endfor %}
+          {%- for k in tiers + sev + [''] %}{% for i in ns.c if rank(i) == k %}{% set ns.s = ns.s + [i] %}{% endfor %}{% endfor %}
+          {%- set since = hm(as_timestamp(states[inside].last_changed)) if is_state(inside, 'on') else '' %}
+          {%- set cover %}{% if ns.s %}**{{ 'The location checked at ' ~ when ~ ' is inside ' ~ ('an incident area' if ns.s | count == 1 else ns.s | count ~ ' incident areas') if complete else 'Since ' ~ since ~ ', the checked location has been reported inside an incident area' }}:**
+          {% for i in ns.s[:3] %}- **{{ level(i) }}:** {{ i.headline or 'Unnamed incident' }}
+          {% endfor %}{% if ns.s | count > 3 %}- and {{ ns.s | count - 3 }} more that also cover it
+          {% endif %}
+          {{ '' if complete else 'Treat this as current until an official update says that it has ended. ' }}{{ official }}{% elif reported %}**The checked location is reported inside an incident area, but the details could not be read.** Treat this as current until an official update says that it has ended. {{ official }}{% endif %}{% endset %}
+          {%- set sensor = 'sensor.' ~ e ~ 'nearest_incident' %}
+          {%- set km = states(sensor) %}
+          {%- set n = {'contains_point': state_attr(sensor, 'contains_point'), 'direction': state_attr(sensor, 'direction'),
+                       'official_warning_tier': state_attr(sensor, 'official_warning_tier'), 'hazard_severity': state_attr(sensor, 'hazard_severity')} %}
+          {%- set name = state_attr(sensor, 'headline') or 'Unnamed incident' %}
+          {%- set ns.lost = [lc] | reject('in', expand(lc) | map(attribute='entity_id') | list) | list if whole_state else
+                [lc, ws, inside, sensor] | reject('in', expand([lc, ws, inside, sensor]) | map(attribute='entity_id') | list) | list %}
+          {% if whole_state %}
+          This card watches a whole state, so distances are not shown.{{ '' if complete else ' **Status not known.** ' ~ why ~ ' ' ~ official }}
+          {% else %}
+          {{ cover }}
+          {% if ns.lost %}
+          {{ missing(ns.lost, cover) }}
+          {% endif %}
+          {% if (not ns.lost or ns.lost == [lc]) and km | is_number %}
+          {% if not complete %}
+          **This may not be the nearest incident.** {{ why }} {{ '' if cover | trim else official }}
+          {% endif %}
+          {% if reported and n.contains_point == true %}
+          The closest listed incident {{ 'covers the checked location' if complete else 'is reported to cover the checked location' }}: **{{ name }}** ({{ level(n) if n.official_warning_tier in tiers else 'no official level confirmed' ~ ('; hazard severity: ' ~ n.hazard_severity if n.hazard_severity in sev else '') }}).
+          {% else %}
+          {% if reported and n.contains_point != true %}
+          The incident below does not cover the checked location.
+          {% endif %}
+          **{{ name }}**
 
           | Property | Value |
           |----------|-------|
-          | Distance | {{ states(sensor) }} km |
-          | Direction | {{ state_attr(sensor, 'direction') }} |
-          | Type | {{ state_attr(sensor, 'event_type') }} |
-          | Alert Level | {{ state_attr(sensor, 'alert_level') }} |
+          | Distance | {{ where(n, km | float) }} |
+          | Type | {{ state_attr(sensor, 'event_type') or 'Not known' }} |
+          | Level | {{ level(n) }} |
+
+          {% if not reported and n.contains_point != true %}This is the closest incident{{ '' if complete else ' in this list' }}. A more serious one may be further away.{% endif %}
+          {% endif %}
+          {% elif ns.lost %}
+          {# The missing-entity notice above replaces any empty result. #}
+          {% elif reported %}
+          {{ '' if complete else '**Other incidents may not be listed.** ' ~ why }}
+          {% elif clear and km == 'unknown' and is_state(ws, 'none') %}
+          {{ none_listed('Nothing') }}
           {% else %}
-          No nearby incidents detected.
+          **Status not known.** {{ why }} {{ official }}
+          {% endif %}
           {% endif %}
 
       # Highest alert level
@@ -197,16 +272,78 @@ views:
       - type: markdown
         title: Active Bushfires
         content: |
-          {% set sensor = 'sensor.abc_emergency_your_zone_bushfires' %}
-          {% set incidents = state_attr(sensor, 'incidents') or [] %}
-          {% if incidents | length > 0 %}
-          | Location | Alert | Distance | Direction |
-          |----------|-------|----------|-----------|
-          {% for incident in incidents[:15] %}
-          | {{ incident.headline }} | {{ incident.alert_level }} | {{ incident.distance_km | round(1) }} km | {{ incident.direction }} |
-          {% endfor %}
+          {#- Edit the next line only: the part of your ABC Emergency entity IDs after "sensor.", up to and including the last "_" before the sensor name. #}
+          {%- set e = 'abc_emergency_your_zone_' %}
+          {%- set ws = 'sensor.' ~ e ~ 'warning_state' %}
+          {%- set lc = 'sensor.' ~ e ~ 'last_successful_feed_check' %}
+          {%- set inside = 'binary_sensor.' ~ e ~ 'inside_emergency_zone' %}
+          {#- State entries have no location sensors and publish a null containing_count. #}
+          {%- set total = 'sensor.' ~ e ~ 'total_incidents' %}
+          {%- set whole_state = expand([ws, inside, 'sensor.' ~ e ~ 'nearest_incident', 'sensor.' ~ e ~ 'nearby_incidents']) | count == 0
+                and (expand(lc) | count > 0 or (expand(total) | count > 0 and 'containing_count' in states[total].attributes))
+                and state_attr(total, 'containing_count') is none %}
+          {%- set ns = namespace(lost=[], c=[], ids=[], s=[], l=[]) %}
+          {%- macro hm(t) %}{{ t | timestamp_custom('%-I:%M %p' if t | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}{% endmacro %}
+          {%- set at = states(lc) | as_timestamp(0) %}
+          {%- set when = hm(at) %}
+          {%- set age = now().timestamp() - at %}
+          {%- set flags = ['active_alert', 'emergency_warning', 'watch_and_act', 'advice'] | map('regex_replace', '^', 'binary_sensor.' ~ e) | map('states') | list %}
+          {%- set complete = at > 0 and -120 <= age < 600 and (is_state('sensor.' ~ e ~ 'data_check', 'complete') if whole_state
+                else 'off' in flags or (is_state_attr(ws, 'location_available', true) and is_state_attr(ws, 'feed_complete', true))) %}
+          {%- set why = 'The last check time (' ~ when ~ ') is ahead of the Home Assistant clock.' if at > 0 and age < -120
+               else 'No complete check since ' ~ when ~ '.' if at > 0 and age >= 600
+               else 'The last check failed or had no location.' if is_state_attr(ws, 'location_available', false)
+               else 'The last check was incomplete.' if is_state_attr(ws, 'feed_complete', false)
+               else 'The sensors for this card are unavailable or do not agree.' if complete
+               else 'The last check is not confirmed complete.' %}
+          {%- set official = 'Check official warnings: [ABC Emergency](https://www.abc.net.au/emergency).' %}
+          {%- macro missing(lost, cover) %}**Status not known.** This card cannot find `{{ ([lc] if lc in lost else lost) | join('`, `') }}`. Open the card editor; near the top of the card content, the line `set e = '…'` must hold the start of your ABC Emergency entity IDs. Those entities must be enabled. {{ '' if cover | trim else official }}{% endmacro %}
+          {#- Shared by the three cards, no edits: levels, distances, order, and the areas that cover the location. #}
+          {%- set tiers = ['Emergency Warning', 'Watch and Act', 'Advice'] %}
+          {%- set sev = ['extreme', 'severe', 'moderate', 'minor'] %}
+          {%- macro level(i) %}{{ i.official_warning_tier if i.official_warning_tier in tiers else 'No official level confirmed' ~ (' (hazard severity: ' ~ i.hazard_severity ~ ')' if i.hazard_severity in sev else '') }}{% endmacro %}
+          {%- macro rank(i) %}{{ i.official_warning_tier if i.official_warning_tier in tiers else i.hazard_severity if i.hazard_severity in sev else '' }}{% endmacro %}
+          {%- macro where(i, km) %}{{ "Inside this incident's area" if i.contains_point == true else (km | round(1) ~ ' km ' ~ (i.direction or '')) | trim if km is number else 'Not shown' if whole_state else 'Not known' }}{% endmacro %}
+          {%- macro none_listed(what) %}{{ ('**' ~ what ~ ' listed for this state in the check at ' ~ when ~ '.** This does not confirm that you are safe. ' if whole_state
+               else '**' ~ what ~ ' listed for the location checked at ' ~ when ~ '.** This does not confirm that you are safe. If that location has changed, the new one has not been checked. ') ~ official }}{% endmacro %}
+          {%- set clear = complete and (whole_state or (is_state(inside, 'off') and states(ws) in ['none', 'nearby'])) %}
+          {%- set reported = not whole_state and (is_state(ws, 'inside') or state_attr(ws, 'inside_count') | int(0) > 0 or is_state(inside, 'on')) %}
+          {%- for i in state_attr(inside, 'incidents') or [] if is_state(inside, 'on') and i is mapping %}{% if not i.id or i.id not in ns.ids %}{% set ns.c = ns.c + [i] %}{% set ns.ids = ns.ids + [i.id] %}{% endif %}{% endfor %}
+          {%- for k in tiers + sev + [''] %}{% for i in ns.c if rank(i) == k %}{% set ns.s = ns.s + [i] %}{% endfor %}{% endfor %}
+          {%- set since = hm(as_timestamp(states[inside].last_changed)) if is_state(inside, 'on') else '' %}
+          {%- set cover %}{% if ns.s %}**{{ 'The location checked at ' ~ when ~ ' is inside ' ~ ('an incident area' if ns.s | count == 1 else ns.s | count ~ ' incident areas') if complete else 'Since ' ~ since ~ ', the checked location has been reported inside an incident area' }}:**
+          {% for i in ns.s[:3] %}- **{{ level(i) }}:** {{ i.headline or 'Unnamed incident' }}
+          {% endfor %}{% if ns.s | count > 3 %}- and {{ ns.s | count - 3 }} more that also cover it
+          {% endif %}
+          {{ '' if complete else 'Treat this as current until an official update says that it has ended. ' }}{{ official }}{% elif reported %}**The checked location is reported inside an incident area, but the details could not be read.** Treat this as current until an official update says that it has ended. {{ official }}{% endif %}{% endset %}
+          {%- set sensor = 'sensor.' ~ e ~ 'bushfires' %}
+          {%- set incidents = (state_attr(sensor, 'incidents') or []) | select('mapping') | list %}
+          {%- for cp in [true, false] %}{% for k in tiers + sev + [''] %}{% for i in incidents if (i.contains_point == true) == cp and rank(i) == k %}{% set ns.l = ns.l + [i] %}{% endfor %}{% endfor %}{% endfor %}
+          {%- set ns.lost = [lc, sensor] | reject('in', expand([lc, sensor]) | map(attribute='entity_id') | list) | list if whole_state else
+                [lc, ws, inside, sensor] | reject('in', expand([lc, ws, inside, sensor]) | map(attribute='entity_id') | list) | list %}
+          {{ cover }}
+          {% if ns.lost %}
+          {{ missing(ns.lost, cover) }}
+          {% endif %}
+          {% if (not ns.lost or ns.lost == [lc]) and incidents %}
+          {% if not complete %}
+          **This list may be incomplete.** {{ why }} {{ '' if cover | trim else official }}
+          {% endif %}
+          | Location | Level | Distance |
+          |----------|-------|----------|
+          {%- for i in ns.l[:15] %}
+          | {{ (i.headline or 'Unnamed incident') | replace('|', '\\|') | replace('\n', ' ') }} | {{ level(i) }} | {{ where(i, i.distance_km) }} |
+          {%- endfor %}
+
+          {% if incidents | count > 15 %}*{{ incidents | count - 15 }} more not shown.*{% endif %}
+          {% elif ns.lost %}
+          {# The missing-entity notice above replaces any empty result. #}
+          {% elif reported %}
+          {{ '' if complete else '**Other incidents may not be listed.** ' ~ why }}
+          {% elif clear and is_state(sensor, '0') %}
+          {{ none_listed('No bushfires') }}
           {% else %}
-          No active bushfire incidents in your area.
+          **Status not known.** {{ why }} {{ official }}
           {% endif %}
 
   # View 4: All Incidents List
@@ -221,20 +358,82 @@ views:
       - type: markdown
         title: Nearby Incidents
         content: |
-          {% set sensor = 'sensor.abc_emergency_your_zone_nearby_incidents' %}
-          {% set incidents = state_attr(sensor, 'incidents') or [] %}
-          {% if incidents | length > 0 %}
-          {% for incident in incidents[:20] %}
-          ### {{ incident.headline }}
-          - **Type:** {{ incident.event_type }}
-          - **Alert:** {{ incident.alert_level }}
-          - **Distance:** {{ incident.distance_km | round(1) }} km {{ incident.direction }}
-          {% if incident.contains_point %}
-          - **You are inside this incident zone**
+          {#- Edit the next line only: the part of your ABC Emergency entity IDs after "sensor.", up to and including the last "_" before the sensor name. #}
+          {%- set e = 'abc_emergency_your_zone_' %}
+          {%- set ws = 'sensor.' ~ e ~ 'warning_state' %}
+          {%- set lc = 'sensor.' ~ e ~ 'last_successful_feed_check' %}
+          {%- set inside = 'binary_sensor.' ~ e ~ 'inside_emergency_zone' %}
+          {#- State entries have no location sensors and publish a null containing_count. #}
+          {%- set total = 'sensor.' ~ e ~ 'total_incidents' %}
+          {%- set whole_state = expand([ws, inside, 'sensor.' ~ e ~ 'nearest_incident', 'sensor.' ~ e ~ 'nearby_incidents']) | count == 0
+                and (expand(lc) | count > 0 or (expand(total) | count > 0 and 'containing_count' in states[total].attributes))
+                and state_attr(total, 'containing_count') is none %}
+          {%- set ns = namespace(lost=[], c=[], ids=[], s=[], l=[]) %}
+          {%- macro hm(t) %}{{ t | timestamp_custom('%-I:%M %p' if t | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}{% endmacro %}
+          {%- set at = states(lc) | as_timestamp(0) %}
+          {%- set when = hm(at) %}
+          {%- set age = now().timestamp() - at %}
+          {%- set flags = ['active_alert', 'emergency_warning', 'watch_and_act', 'advice'] | map('regex_replace', '^', 'binary_sensor.' ~ e) | map('states') | list %}
+          {%- set complete = at > 0 and -120 <= age < 600 and (is_state('sensor.' ~ e ~ 'data_check', 'complete') if whole_state
+                else 'off' in flags or (is_state_attr(ws, 'location_available', true) and is_state_attr(ws, 'feed_complete', true))) %}
+          {%- set why = 'The last check time (' ~ when ~ ') is ahead of the Home Assistant clock.' if at > 0 and age < -120
+               else 'No complete check since ' ~ when ~ '.' if at > 0 and age >= 600
+               else 'The last check failed or had no location.' if is_state_attr(ws, 'location_available', false)
+               else 'The last check was incomplete.' if is_state_attr(ws, 'feed_complete', false)
+               else 'The sensors for this card are unavailable or do not agree.' if complete
+               else 'The last check is not confirmed complete.' %}
+          {%- set official = 'Check official warnings: [ABC Emergency](https://www.abc.net.au/emergency).' %}
+          {%- macro missing(lost, cover) %}**Status not known.** This card cannot find `{{ ([lc] if lc in lost else lost) | join('`, `') }}`. Open the card editor; near the top of the card content, the line `set e = '…'` must hold the start of your ABC Emergency entity IDs. Those entities must be enabled. {{ '' if cover | trim else official }}{% endmacro %}
+          {#- Shared by the three cards, no edits: levels, distances, order, and the areas that cover the location. #}
+          {%- set tiers = ['Emergency Warning', 'Watch and Act', 'Advice'] %}
+          {%- set sev = ['extreme', 'severe', 'moderate', 'minor'] %}
+          {%- macro level(i) %}{{ i.official_warning_tier if i.official_warning_tier in tiers else 'No official level confirmed' ~ (' (hazard severity: ' ~ i.hazard_severity ~ ')' if i.hazard_severity in sev else '') }}{% endmacro %}
+          {%- macro rank(i) %}{{ i.official_warning_tier if i.official_warning_tier in tiers else i.hazard_severity if i.hazard_severity in sev else '' }}{% endmacro %}
+          {%- macro where(i, km) %}{{ "Inside this incident's area" if i.contains_point == true else (km | round(1) ~ ' km ' ~ (i.direction or '')) | trim if km is number else 'Not shown' if whole_state else 'Not known' }}{% endmacro %}
+          {%- macro none_listed(what) %}{{ ('**' ~ what ~ ' listed for this state in the check at ' ~ when ~ '.** This does not confirm that you are safe. ' if whole_state
+               else '**' ~ what ~ ' listed for the location checked at ' ~ when ~ '.** This does not confirm that you are safe. If that location has changed, the new one has not been checked. ') ~ official }}{% endmacro %}
+          {%- set clear = complete and (whole_state or (is_state(inside, 'off') and states(ws) in ['none', 'nearby'])) %}
+          {%- set reported = not whole_state and (is_state(ws, 'inside') or state_attr(ws, 'inside_count') | int(0) > 0 or is_state(inside, 'on')) %}
+          {%- for i in state_attr(inside, 'incidents') or [] if is_state(inside, 'on') and i is mapping %}{% if not i.id or i.id not in ns.ids %}{% set ns.c = ns.c + [i] %}{% set ns.ids = ns.ids + [i.id] %}{% endif %}{% endfor %}
+          {%- for k in tiers + sev + [''] %}{% for i in ns.c if rank(i) == k %}{% set ns.s = ns.s + [i] %}{% endfor %}{% endfor %}
+          {%- set since = hm(as_timestamp(states[inside].last_changed)) if is_state(inside, 'on') else '' %}
+          {%- set cover %}{% if ns.s %}**{{ 'The location checked at ' ~ when ~ ' is inside ' ~ ('an incident area' if ns.s | count == 1 else ns.s | count ~ ' incident areas') if complete else 'Since ' ~ since ~ ', the checked location has been reported inside an incident area' }}:**
+          {% for i in ns.s[:3] %}- **{{ level(i) }}:** {{ i.headline or 'Unnamed incident' }}
+          {% endfor %}{% if ns.s | count > 3 %}- and {{ ns.s | count - 3 }} more that also cover it
           {% endif %}
+          {{ '' if complete else 'Treat this as current until an official update says that it has ended. ' }}{{ official }}{% elif reported %}**The checked location is reported inside an incident area, but the details could not be read.** Treat this as current until an official update says that it has ended. {{ official }}{% endif %}{% endset %}
+          {%- set sensor = 'sensor.' ~ e ~ 'nearby_incidents' %}
+          {%- set incidents = (state_attr(sensor, 'incidents') or []) | select('mapping') | list %}
+          {%- for cp in [true, false] %}{% for k in tiers + sev + [''] %}{% for i in incidents if (i.contains_point == true) == cp and rank(i) == k %}{% set ns.l = ns.l + [i] %}{% endfor %}{% endfor %}{% endfor %}
+          {%- set ns.lost = [lc] | reject('in', expand(lc) | map(attribute='entity_id') | list) | list if whole_state else
+                [lc, ws, inside, sensor] | reject('in', expand([lc, ws, inside, sensor]) | map(attribute='entity_id') | list) | list %}
+          {% if whole_state %}
+          This card watches a whole state, so distances are not shown. See Total Active Incidents.{{ '' if complete else ' **Status not known.** ' ~ why ~ ' ' ~ official }}
+          {% else %}
+          {{ cover }}
+          {% if ns.lost %}
+          {{ missing(ns.lost, cover) }}
+          {% endif %}
+          {% if (not ns.lost or ns.lost == [lc]) and incidents %}
+          {% if not complete %}
+          **This list may be incomplete.** {{ why }} {{ '' if cover | trim else official }}
+          {% endif %}
+          {% for i in ns.l[:20] %}
+          ### {{ i.headline or 'Unnamed incident' }}
+          - **Type:** {{ i.event_type or 'Not known' }}
+          - **Level:** {{ level(i) }}
+          - **Distance:** {{ where(i, i.distance_km) }}
 
           ---
           {% endfor %}
+          {% if incidents | count > 20 %}*{{ incidents | count - 20 }} more not shown.*{% endif %}
+          {% elif ns.lost %}
+          {# The missing-entity notice above replaces any empty result. #}
+          {% elif reported %}
+          {{ '' if complete else '**Other incidents may not be listed.** ' ~ why }}
+          {% elif clear and is_state(sensor, '0') and is_state(ws, 'none') %}
+          {{ none_listed('Nothing') }}
           {% else %}
-          No incidents within your configured radius.
+          **Status not known.** {{ why }} {{ official }}
+          {% endif %}
           {% endif %}

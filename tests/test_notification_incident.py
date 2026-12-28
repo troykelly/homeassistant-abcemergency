@@ -127,13 +127,12 @@ def _emergency(
 
 
 def _response(*emergencies: dict[str, Any]) -> dict[str, Any]:
+    # Shared location fixture: no state scope, and exact repeats count once.
     return {
         "emergencies": list(emergencies),
         "features": [],
         "mapBound": None,
-        "stateName": "nsw",
-        "incidentsNumber": len(emergencies),
-        "stateCount": len(emergencies),
+        "incidentsNumber": len({card["id"] for card in emergencies}),
     }
 
 

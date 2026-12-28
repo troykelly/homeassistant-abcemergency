@@ -72,6 +72,8 @@ A check is incomplete when a state request fails or times out, a record cannot b
 
 The entity stays available while a count reads `unknown`. Its `incidents` and `entity_ids` attributes are still lists: empty, or the warnings that are known. A count is `unavailable` only when the check failed completely or a Person's location is lost.
 
+For older replies without state information, a count can read `0` while Data Check says `incomplete`. See [Data Check](#data_check).
+
 `unknown` means "not confirmed". It does not mean "no warnings". Check your local emergency service.
 
 Automations that wait for a count to change from exactly `"0"` to `"1"` can miss a warning that arrives after an incomplete check: the count goes from `unknown` straight to `1`. Use a numeric trigger with `above: 0` instead, as shown in [Check copied automations](#check-copied-automations). Templates that use `| int(0)` still read `unknown` as `0`, which means "no warnings" while nothing was confirmed.
@@ -346,6 +348,76 @@ Each incident contains: `headline`, `alert_level`, `event_type`, `distance_km`, 
 | `entity_ids` | list | Array of geo_location entity IDs for storm incidents |
 
 Each incident contains: `headline`, `alert_level`, `event_type`, `distance_km`, `direction`
+
+---
+
+#### data_check
+
+| Property | Value |
+|----------|-------|
+| **Entity ID** | `sensor.abc_emergency_*_data_check` |
+| **Name** | Data Check |
+| **State** | `starting`, `complete`, `incomplete`, `failed`, `stale`, and for a Person also `location_not_checked` |
+| **Category** | Diagnostic |
+
+**Description:** Says if the last check read all the data, and if not, why. It is about the data, not about danger. No state means that there are no warnings.
+
+`complete` means that the integration could check the replies, not that the area is safe. A State entry can show `complete` even when all four alerts are `on` ([#485](https://github.com/troykelly/homeassistant-abcemergency/issues/485)). Do not infer `complete` from a zero count or an alert that is `off`.
+
+| State | Text you see | What it means | What to do |
+|-------|--------------|---------------|------------|
+| `starting` | First check running | Home Assistant started or the entry was reloaded. There is no result yet. | Wait a minute. |
+| `complete` | All data read | The last check read all the data that ABC Emergency sent for this entry. There can still be warnings. | Read the warnings as usual. |
+| `incomplete` | Feed check incomplete | Some data was missing, unusable or could not be verified. Check the warnings that are shown. There can be more. | Check your local emergency service. |
+| `failed` | Check failed | The last check got no usable answer. The other entities are `unavailable`, or do not exist yet. | Check your local emergency service. Then check the internet connection. |
+| `stale` | No recent check | No check has finished for more than 10 minutes. The other entities can still show old values. | Check your local emergency service. Then reload the entry, and see if polling is switched off for it. |
+| `location_not_checked` | Location not checked | Person only. Warnings were not checked for where the person is now. The `reason` attribute says why. | See the reasons below. |
+
+**Missing state information.** Data Check needs the requested state name and both counts to agree with the records. For compatibility with [older replies](https://github.com/troykelly/homeassistant-abcemergency/issues/146), an entry with no prior evidence of state information can still use readable records when both the state name and state count are absent. A matching search total alone does not identify the state. Even on first install, an empty reply like this can give `0`, `off` and a new Last Successful Feed Check while Data Check says `incomplete`. Check official sources.
+
+During a session, once a search includes a state name or state count, even a contradictory one, later searches for that state need the name and both matching counts. A conflicting search total on otherwise readable cards also sets this rule. A later reply without that evidence can report warnings but cannot establish an all-clear or advance the feed time. A neighbouring state with older replies does not change the rule for the first state. Mixed replies leave Data Check `incomplete`.
+
+After a complete, verified check with an accepted history checkpoint, an orderly entry unload or Home Assistant shutdown saves one flag in the incident history. The flag contains no state names or locations. On restart, that flag requires proof for every state, because the entry cannot identify the previous searches. This can also affect a Person who moves to an area with older replies. A mixed or partial check alone does not set the flag. A crash or forced stop before the final write, entry removal, lost history or a failed save can leave the entry without it.
+
+Reloads and restarts do not restore the previous live warning or feed time. With the flag set and only an empty reply without state information, Emergency Warning is `unavailable`, not `off`, and the count is `unknown` until a usable result arrives.
+
+| `reason` | Text you see | What to do |
+|----------|--------------|------------|
+| `no_location` | No position | Check that the person has a device that shares its position. |
+| `location_changed` | Position changed, waiting for the next check | Wait for the next check, usually within 5 minutes. |
+| `outside_area` | Outside the area that ABC Emergency reports on | Use a local warning service. |
+
+If more than one applies, the first in this order is shown: `starting`, `stale`, `failed`, `location_not_checked`, `incomplete`, `complete`. A failed check because the person entity is missing shows `location_not_checked`.
+
+A State entry reports only the data of its own state. A Zone or Person near a border needs the data of each state in range, so one missing state gives `incomplete`. The entity never names a state, a place or a warning. [Diagnostics](troubleshooting.md#coverage-codes) give a more exact code.
+
+**It stays available** when the other entities are `unavailable`. It is `unavailable` only while the entry is unloaded.
+
+**It is not the same as Last Successful Feed Check.** That sensor gives the time of the last feed the alert entities accepted since setup. Data Check also checks the state and counts, including for older replies as described above.
+
+**History:** a new row is added only when the state changes. The `reason` and, for a Person, the name are not recorded. History can still show when a person's location was not checked. See [Recorder history](recorder-history.md#data-check-history-of-a-person).
+
+**Example:** send a message when the data has not been complete for 30 minutes. It does not run for a person who is away.
+
+```yaml
+automation:
+  - alias: "ABC Emergency data is not complete"
+    trigger:
+      - platform: state
+        entity_id: sensor.abc_emergency_home_data_check
+        to:
+          - incomplete
+          - failed
+          - stale
+        for: "00:30:00"
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: "ABC Emergency data is not complete"
+          message: "Warnings can be missing. Check your local emergency service."
+```
+
+The 30 minutes start again when the state changes, for example from `incomplete` to `failed`.
 
 ---
 
@@ -1144,31 +1216,154 @@ condition:
 Access the list of incidents from count sensors:
 
 ```yaml
+# For Zone and Person entries. A State entry has no Warning State sensor:
+# this example then says that its sensors cannot be found.
+# Test each template in Developer Tools > Template before you rely on it:
+# a template error sends no notification.
 action:
+  - variables:
+      e: abc_emergency_home_  # the start of your ABC Emergency entity IDs; also change notify.mobile_app_phone below to your notify service
+      ws: "{{ 'sensor.' ~ e ~ 'warning_state' }}"
+      lc: "{{ 'sensor.' ~ e ~ 'last_successful_feed_check' }}"
+      z: "{{ 'binary_sensor.' ~ e ~ 'inside_emergency_zone' }}"
+      at: "{{ states(lc) | as_timestamp(0) }}"
+      when: >-
+        {{ at | timestamp_custom('%-I:%M %p' if at | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}
+      complete: >-
+        {{ at > 0 and -120 <= now().timestamp() - at < 600
+           and is_state_attr(ws, 'location_available', true)
+           and is_state_attr(ws, 'feed_complete', true) }}
+      reason: >-
+        {{ 'The last check time is ahead of the Home Assistant clock.' if at > 0 and now().timestamp() - at < -120
+           else 'No complete check since ' ~ when ~ '.' if at > 0 and now().timestamp() - at >= 600
+           else 'The last check is not confirmed complete.' }}
+      reported: "{{ is_state(ws, 'inside') or state_attr(ws, 'inside_count') | int(0) > 0 or is_state(z, 'on') }}"
+      clear: "{{ complete and is_state(z, 'off') and states(ws) in ['none', 'nearby'] }}"
+      covering: >-
+        {%- set ns = namespace(lines=[], ids=[]) -%}
+        {%- set items = (state_attr(z, 'incidents') or []) | select('mapping') | list if is_state(z, 'on') else [] -%}
+        {%- for k in ['Emergency Warning', 'Watch and Act', 'Advice', 'other'] -%}
+        {%- for i in items if (i.official_warning_tier if i.official_warning_tier in ['Emergency Warning', 'Watch and Act', 'Advice'] else 'other') == k and (not i.id or i.id not in ns.ids) -%}
+        {%- set ns.ids = ns.ids + [i.id] -%}
+        {%- set lvl = i.official_warning_tier if k != 'other' else 'No official level confirmed' -%}
+        {%- set ns.lines = ns.lines + ['- ' ~ lvl ~ ': ' ~ (i.headline or 'Unnamed incident')] -%}
+        {%- endfor -%}
+        {%- endfor -%}
+        {{ ns.lines }}
+      since: >-
+        {{ (as_timestamp(states[z].last_changed) | timestamp_custom('%-d %b %-I:%M %p')) if is_state(z, 'on') else '' }}
+      cover_head: >-
+        {{ ['The location checked at ' ~ when ~ ' is inside ' ~ ('an incident area:' if covering | count == 1 else covering | count ~ ' incident areas:')]
+           if complete and covering else
+           ['Since ' ~ since ~ ', the checked location has been reported inside an incident area:'] if covering else
+           ['The checked location is reported inside an incident area, but the details could not be read.'] if reported else [] }}
+      ongoing: "{{ [] if not reported or (complete and covering) else ['', 'Treat this as current until an official update says that it has ended.'] }}"
+      nothing: >-
+        {{ 'No bushfires listed for the location checked at ' ~ when ~ '. This does not confirm that you are safe.'
+           ~ ' If that location has changed, the new one has not been checked.' }}
+      s: "{{ 'sensor.' ~ e ~ 'bushfires' }}"
+      fires: >-
+        {%- set ns = namespace(lines=[]) -%}
+        {%- set items = (state_attr(s, 'incidents') or []) | select('mapping') | list -%}
+        {%- for i in (items | selectattr('contains_point', 'eq', true) | list) + (items | rejectattr('contains_point', 'eq', true) | list) -%}
+        {%- set lvl = i.official_warning_tier if i.official_warning_tier in ['Emergency Warning', 'Watch and Act', 'Advice'] else 'No official level confirmed' -%}
+        {%- set dist = "Inside this incident's area" if i.contains_point == true else (i.distance_km | round(1) ~ ' km ' ~ (i.direction or '')) | trim if i.distance_km is number else 'distance not known' -%}
+        {%- set ns.lines = ns.lines + ['- ' ~ (i.headline or 'Unnamed incident') ~ ' (' ~ dist ~ ') - ' ~ lvl] -%}
+        {%- endfor -%}
+        {{ ns.lines }}
+      lost: "{{ [lc, ws, z, s] | reject('in', expand([lc, ws, z, s]) | map(attribute='entity_id') | list) | list }}"
+      unknown: >-
+        {{ 'Status not known. This automation cannot find ' ~ lost | join(', ') ~ '. Check the e: line at the top of its variables, and that those entities are enabled.'
+           if lost else 'Status not known. ' ~ reason }}
+      official: "Check official warnings: https://www.abc.net.au/emergency"
   - service: notify.mobile_app_phone
     data:
-      title: "{{ states('sensor.abc_emergency_home_bushfires') }} Active Bushfires"
-      message: >
-        {% set fires = state_attr('sensor.abc_emergency_home_bushfires', 'incidents') %}
-        {% for fire in fires %}
-        - {{ fire.headline }} ({{ fire.distance_km }}km {{ fire.direction }}) - {{ fire.alert_level }}
-        {% endfor %}
+      title: "Bushfire check"
+      message: >-
+        {{ (cover_head + covering + ongoing
+             + ([unknown] if lost else [])
+             + ([] if lost and lost != [lc] else
+                (([] if complete else ['This list may be incomplete. ' ~ reason]) + fires) if fires else
+                ([] if complete else ['Other incidents may not be listed. ' ~ reason]) if reported else
+                [] if lost else [nothing] if clear and is_state(s, '0') else [unknown])
+             + [official]) | join('\n') }}
 ```
 
 ### Iterating Over All Nearby Incidents
 
 ```yaml
+# For Zone and Person entries. A State entry has no Warning State sensor:
+# this example then says that its sensors cannot be found.
+# Test each template in Developer Tools > Template before you rely on it:
+# a template error sends no notification.
 # Create a summary of all nearby incidents
 action:
+  - variables:
+      e: abc_emergency_home_  # the start of your ABC Emergency entity IDs; also change notify.mobile_app_phone below to your notify service
+      ws: "{{ 'sensor.' ~ e ~ 'warning_state' }}"
+      lc: "{{ 'sensor.' ~ e ~ 'last_successful_feed_check' }}"
+      z: "{{ 'binary_sensor.' ~ e ~ 'inside_emergency_zone' }}"
+      at: "{{ states(lc) | as_timestamp(0) }}"
+      when: >-
+        {{ at | timestamp_custom('%-I:%M %p' if at | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}
+      complete: >-
+        {{ at > 0 and -120 <= now().timestamp() - at < 600
+           and is_state_attr(ws, 'location_available', true)
+           and is_state_attr(ws, 'feed_complete', true) }}
+      reason: >-
+        {{ 'The last check time is ahead of the Home Assistant clock.' if at > 0 and now().timestamp() - at < -120
+           else 'No complete check since ' ~ when ~ '.' if at > 0 and now().timestamp() - at >= 600
+           else 'The last check is not confirmed complete.' }}
+      reported: "{{ is_state(ws, 'inside') or state_attr(ws, 'inside_count') | int(0) > 0 or is_state(z, 'on') }}"
+      clear: "{{ complete and is_state(z, 'off') and states(ws) in ['none', 'nearby'] }}"
+      covering: >-
+        {%- set ns = namespace(lines=[], ids=[]) -%}
+        {%- set items = (state_attr(z, 'incidents') or []) | select('mapping') | list if is_state(z, 'on') else [] -%}
+        {%- for k in ['Emergency Warning', 'Watch and Act', 'Advice', 'other'] -%}
+        {%- for i in items if (i.official_warning_tier if i.official_warning_tier in ['Emergency Warning', 'Watch and Act', 'Advice'] else 'other') == k and (not i.id or i.id not in ns.ids) -%}
+        {%- set ns.ids = ns.ids + [i.id] -%}
+        {%- set lvl = i.official_warning_tier if k != 'other' else 'No official level confirmed' -%}
+        {%- set ns.lines = ns.lines + ['- ' ~ lvl ~ ': ' ~ (i.headline or 'Unnamed incident')] -%}
+        {%- endfor -%}
+        {%- endfor -%}
+        {{ ns.lines }}
+      since: >-
+        {{ (as_timestamp(states[z].last_changed) | timestamp_custom('%-d %b %-I:%M %p')) if is_state(z, 'on') else '' }}
+      cover_head: >-
+        {{ ['The location checked at ' ~ when ~ ' is inside ' ~ ('an incident area:' if covering | count == 1 else covering | count ~ ' incident areas:')]
+           if complete and covering else
+           ['Since ' ~ since ~ ', the checked location has been reported inside an incident area:'] if covering else
+           ['The checked location is reported inside an incident area, but the details could not be read.'] if reported else [] }}
+      ongoing: "{{ [] if not reported or (complete and covering) else ['', 'Treat this as current until an official update says that it has ended.'] }}"
+      nothing: >-
+        {{ 'Nothing listed for the location checked at ' ~ when ~ '. This does not confirm that you are safe.'
+           ~ ' If that location has changed, the new one has not been checked.' }}
+      s: "{{ 'sensor.' ~ e ~ 'nearby_incidents' }}"
+      nearby: >-
+        {%- set ns = namespace(lines=[]) -%}
+        {%- set items = (state_attr(s, 'incidents') or []) | select('mapping') | list -%}
+        {%- for i in (items | selectattr('contains_point', 'eq', true) | list) + (items | rejectattr('contains_point', 'eq', true) | list) -%}
+        {%- set lvl = i.official_warning_tier if i.official_warning_tier in ['Emergency Warning', 'Watch and Act', 'Advice'] else 'No official level confirmed' -%}
+        {%- set dist = "Inside this incident's area" if i.contains_point == true else (i.distance_km | round(1) ~ ' km ' ~ (i.direction or '')) | trim if i.distance_km is number else 'distance not known' -%}
+        {%- set ns.lines = ns.lines + ['- ' ~ (i.event_type or 'Incident') ~ ': ' ~ (i.headline or 'Unnamed incident') ~ ' (' ~ dist ~ ') - ' ~ lvl] -%}
+        {%- endfor -%}
+        {{ ns.lines }}
+      lost: "{{ [lc, ws, z, s] | reject('in', expand([lc, ws, z, s]) | map(attribute='entity_id') | list) | list }}"
+      unknown: >-
+        {{ 'Status not known. This automation cannot find ' ~ lost | join(', ') ~ '. Check the e: line at the top of its variables, and that those entities are enabled.'
+           if lost else 'Status not known. ' ~ reason }}
+      official: "Check official warnings: https://www.abc.net.au/emergency"
   - service: notify.mobile_app_phone
     data:
       title: "Emergency Update"
-      message: >
-        {% set incidents = state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') %}
-        {{ incidents | length }} incidents nearby:
-        {% for inc in incidents %}
-        - {{ inc.event_type }}: {{ inc.headline }} ({{ inc.distance_km }}km)
-        {% endfor %}
+      message: >-
+        {{ (cover_head + covering + ongoing
+             + ([unknown] if lost else [])
+             + ([] if lost and lost != [lc] else
+                (([] if complete else ['This list may be incomplete. ' ~ reason]) + nearby) if nearby else
+                ([] if complete else ['Other incidents may not be listed. ' ~ reason]) if reported else
+                [] if lost else [nothing] if clear and is_state(s, '0') and is_state(ws, 'none') else [unknown])
+             + [official]) | join('\n') }}
 ```
 
 ---

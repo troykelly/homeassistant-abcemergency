@@ -1074,6 +1074,17 @@ async def test_new_consent_cannot_bind_a_superseded_poll(
         assert not handed_off
         assert grant is None
         assert coordinator.fixed_publication is None
+
+    request = coordinator._client.async_get_emergencies_by_state
+
+    async def fetch_state(state: str) -> object:
+        return (
+            request.return_value
+            if state == "nsw"
+            else _response() | {"stateName": state, "stateCount": 0}
+        )
+
+    request.side_effect = fetch_state
     assert await hass.config_entries.async_reload(zone.entry_id)
     await hass.async_block_till_done()
     assert qualified(hass, zone).publication is not previous.publication

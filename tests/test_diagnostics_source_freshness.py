@@ -829,6 +829,7 @@ async def test_known_states_in_any_case_are_binned_for_the_kept_records(
     stale = _dated("AUREMER-" + "b" * 32, _at(-timedelta(hours=8)))
     response = _response(current, stale)
     response["features"] = [_feature(current["id"], "NSW"), _feature(stale["id"], "vic")]
+    response["stateCount"] = 1
     fetch.return_value = response
     entry = _state_entry()
     await _load(hass, entry)

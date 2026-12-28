@@ -481,6 +481,11 @@ async def test_http_diagnostics_during_reconfiguration(
         ):
             assert report[key] is None
         assert fetch.await_count == requests
+
+    async def fetch_for_state(state: str) -> dict[str, object]:
+        return {**fetch.return_value, "stateName": state}
+
+    fetch.side_effect = fetch_for_state
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     recovered = (await (await client.get(url)).json())["data"]
@@ -863,7 +868,7 @@ async def test_source_conflict_reason_is_current_and_anonymous(
     await _refresh(hass, entry)
     assert coordinator.data.conflicting_source_ids == {advice["id"]}
     assert _coverage(await _report(hass, entry))[1] == "data_incomplete"
-    fetch.return_value = _response(advice, advice)
+    fetch.return_value = _response(advice, advice) | {"incidentsNumber": 1, "stateCount": 1}
     await _refresh(hass, entry)
     assert _coverage(await _report(hass, entry))[1] == "completeness_unverified"
 

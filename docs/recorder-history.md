@@ -13,6 +13,7 @@ ABC Emergency entities publish their full attributes in the live state, for map 
 | Person marker distance rows (entry and feed details) | `source`, `event_type`, `event_icon`, `status`, `size`, `updated`, `notice_effective`, `notice_sent` |
 | Person marker and nearest incident distance rows | `hazard_severity` |
 | Person sensors and binary sensors, including the `warning_activity` anchor | `friendly_name` |
+| Data Check sensor | `reason` (and `friendly_name` for a Person) |
 | Sensors | `incidents`, `notification_incident`, `warning_age_seconds`, `warning_age_text`; person-mode also excludes `direction`, `distance_km`, `nearest_distance_km`, `nearest_direction`, `entity_ids` |
 | Person nearest incident sensor (additional exclusions) | `headline`, `contains_point`, `event_type`, `area_description`, `summary`, `source_name`, `source_url`, `abc_radio_station`, `abc_radio_url` |
 | Binary sensors | `incidents` (including nested `instructions` and `warning_age_text`); person-mode also excludes `nearest_distance_km`, `nearest_direction`, `nearest_headline`, `headline`, `containing_entity_ids` |
@@ -69,6 +70,10 @@ recorder:
       - geo_location.abc_emergency_*
 ```
 This excludes history for all matching ABC Emergency markers, including state/zone markers, while leaving live marker entities available. Excluding a statistics-capable sensor may stop new statistics only if the installed Recorder version considers excluded entities ineligible; verify separately. Existing statistics require the explicit statistics-clear procedure above, and global Recorder retention purge is not a targeted substitute. If only person-associated markers are to be excluded, use the stable source-name slug in that installation's `geo_location.abc_emergency_<person-slug>_*` IDs; confirm the actual IDs in Developer Tools because renaming/configuration can affect them.
+
+### Data Check history of a Person
+
+The Data Check sensor records its state only when it changes. For a Person, `location_not_checked` in the history shows when the location was not checked. It does not say if the position was lost, had changed, or was outside the area: the `reason` attribute is live only. The name of the person is not recorded either. The existing `warning_state` history already shows more, because it records `location_available` and `feed_complete` separately. The [person exclusion recipe](activity-timeline.md#keep-a-persons-history-out-of-the-recorder) covers both sensors.
 
 ## Count remaining SQLite rows without printing locations
 

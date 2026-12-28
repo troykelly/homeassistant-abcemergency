@@ -20,7 +20,24 @@ for rev in d91fe4a fe91952 2bbeff5; do
 done
 ```
 
-Keep the archive labels: the refresh driver cannot get a Git revision from an archive. Compare `cases.1000.outputs` and `cases.1000.counts` in the refresh reports. In the lifecycle reports compare each phase's `outputs`, `map_links`, `events`, entry counts, listener counts and Recorder totals. These are single runs on a shared host, not a controlled timing series. Restart can vary the overlap of first requests. Do not require exact startup work counts or use these times as a performance claim.
+Keep the archive labels: the refresh driver cannot get a Git revision from an archive. Compare `cases.1000.outputs` and `cases.1000.counts` in the refresh reports. In the lifecycle reports compare each phase's `outputs`, `map_links`, `events`, entry counts, listener counts and Recorder totals. Restart can vary the overlap of first requests. Do not require exact startup work counts or use these times as a performance claim.
+
+I repeated the 1,000-incident process independently on both `d91fe4a` and `2bbeff5`. Each endpoint reproduced every phase count and all five output digest sequences exactly, with every internal `parity` flag true. The driver also repeats each workload internally with allocation tracing. To check independent runs, save the original reports outside the checkout, repeat the loop, and compare each revision to itself:
+
+```sh
+python - <<'PY'
+import json
+from pathlib import Path
+for rev in ('d91fe4a', '2bbeff5'):
+    first, second = [json.loads((folder / f'refresh-{rev}.json').read_text())
+                     for folder in (Path('../original-reports'), Path.cwd())]
+    assert all(first['parity'].values()) and all(second['parity'].values())
+    for key in ('counts', 'outputs'):
+        assert first['cases']['1000'][key] == second['cases']['1000'][key], (rev, key)
+PY
+```
+
+This checks repeatability of counts and outputs, not timing. The figures below use the first run on a shared host. Two processes per endpoint and two unchanged polls per process cannot establish quiet-host latency, memory savings, long-term database growth, or performance on a real household's feed mix.
 
 ## Refresh cost and output
 
@@ -52,4 +69,6 @@ The lifecycle driver builds a state, two Zones and a Person, with ten distinct s
 
 Counts are live coordinator subscriptions and Core's registered entry unload callbacks, not estimates of work per callback. The retired Person has zero of each on both revisions. The final release has extra Data Check listeners and teardown hooks; the within-revision counts return to their setup values, with no multiplication after reload or restart. Map link dictionaries agree at every lifecycle phase except partial outage. Containment digests agree throughout. Full event payload and state digests differ across the epic. All phase output digests, map links, entry counts and callback counts agree across #495 alone.
 
-After the first poll on the restarted Core, cumulative Recorder state rows joined to attributes are 741 → 794, attribute rows 607 → 187, and stored attribute bytes 944,355 → 52,282. This is not database file size. Recorder retains fewer changing attributes and still stores state rows, including coverage transitions. Live warning links and map attributes are not a promise that those details can be reconstructed from history; see [Recorder history](recorder-history.md).
+The ACT outage marks both Zones and the Person incomplete, but not NSW. After recovery none of the four snapshots is incomplete. A real GPS change while the Person is unloaded dispatches zero integration jobs via Core's `async_run_hass_job`, makes no requests, publishes no integration states or events and adds no benchmark Recorder rows. This checks one event-loop drain, not all possible delayed tasks. The probe restores the fix before reload. The first poll after restart keeps the warning, ordering and containment digests and map links. It fires two normal inside-polygon events, not a duplicate entry or escalation.
+
+After the first poll on the restarted Core, cumulative Recorder state rows joined to attributes are 741 → 794, attribute rows 607 → 187, and stored attribute bytes 944,355 → 52,282. On the final version, the row count increases from 594 at restart to 794 after this poll with no additional stored attribute bytes. This is not database file size. Recorder retains fewer changing attributes and still stores state rows, including coverage transitions. Live warning links and map attributes are not a promise that those details can be reconstructed from history; see [Recorder history](recorder-history.md).

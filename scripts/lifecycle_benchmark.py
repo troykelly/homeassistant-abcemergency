@@ -40,6 +40,9 @@ class Phase(TypedDict):
     listeners: dict[str, int]
     unload_callbacks: dict[str, int]
     successful: dict[str, bool]
+    feed_incomplete: dict[str, bool]
+    retired_callbacks: NotRequired[int]
+    gps_changes: NotRequired[int]
     containment: dict[str, list[str]]
     events: list[str]
     outputs: bench._Snapshot
@@ -141,6 +144,9 @@ async def _run(config_dir: str, observer: bench._Observer) -> dict[str, Phase]:
             "listeners": {key: len(coordinator._listeners) for key, coordinator in active.items()},
             "unload_callbacks": {entry.entry_id: len(entry._on_unload or ()) for entry in entries},
             "successful": {key: c.last_update_success for key, c in active.items()},
+            "feed_incomplete": {
+                key: c.data.feed_incomplete for key, c in active.items() if c.data is not None
+            },
             "containment": {
                 key: sorted(str(i.alert_level) for i in (c.data.containing_incidents or ()))
                 for key, c in active.items()
@@ -196,6 +202,30 @@ async def _run(config_dir: str, observer: bench._Observer) -> dict[str, Phase]:
             await capture("unloaded")
             phases["unloaded"]["retired_listeners"] = len(retired._listeners)
             phases["unloaded"]["retired_unload_callbacks"] = len(person._on_unload or ())
+
+            # Dispatch a real source change without refreshing any coordinator. Observe
+            # integration jobs rather than counting Core's own state/Recorder listeners.
+            begin()
+            previous_fix = hass.states.get(PERSON)
+            with patch.object(
+                HomeAssistant,
+                "async_run_hass_job",
+                autospec=True,
+                side_effect=HomeAssistant.async_run_hass_job,
+            ) as dispatched:
+                hass.states.async_set(PERSON, "away", HOME | {"longitude": 149.05})
+                await capture("gps_while_unloaded")
+            moved = phases["gps_while_unloaded"]
+            moved["retired_callbacks"] = sum(
+                getattr(inspect.unwrap(call.args[1].target), "__module__", "").startswith(
+                    "custom_components.abcemergency"
+                )
+                for call in dispatched.call_args_list
+                if len(call.args) > 1
+            )
+            moved["gps_changes"] = int(hass.states.get(PERSON) != previous_fix)
+            hass.states.async_set(PERSON, "home", HOME)
+            await hass.async_block_till_done()
 
             begin()
             if not await hass.config_entries.async_setup(PERSON_ENTRY):

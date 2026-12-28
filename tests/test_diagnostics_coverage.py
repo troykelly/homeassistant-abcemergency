@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import DEFAULT, AsyncMock, patch
 
 import pytest
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
 from homeassistant.core import HomeAssistant
@@ -1316,3 +1317,32 @@ async def test_earlier_warnings_stay_with_their_entry(
 
     assert (await _report(hass, zone))["total_count"] == 1
     assert (await _report(hass, person))["total_count"] is None
+
+
+async def test_automatic_setup_retry_preserves_zone_options(
+    hass: HomeAssistant, fetch: AsyncMock, freezer: FrozenDateTimeFactory
+) -> None:
+    """Core retries the original entry without a manual reload or a new setup."""
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    entry = _zone_entry()
+    entry.add_to_hass(hass)
+    options = {CONF_RADIUS_BUSHFIRE: 150}
+    hass.config_entries.async_update_entry(entry, options=options)
+    data = dict(entry.data)
+    fetch.side_effect = ABCEmergencyConnectionError(RAW_ERROR)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert entry.entry_id not in hass.data[DOMAIN]
+
+    fetch.side_effect = None
+    freezer.tick(30)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.config_entries.async_entries(DOMAIN) == [entry]
+    assert entry.unique_id == "zone-253"
+    assert data.items() <= entry.data.items()
+    assert entry.options == options
+    assert (await _report(hass, entry))["loaded"] is True

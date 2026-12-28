@@ -168,9 +168,11 @@ views:
           {%- set ws = 'sensor.' ~ e ~ 'warning_state' %}
           {%- set lc = 'sensor.' ~ e ~ 'last_successful_feed_check' %}
           {%- set inside = 'binary_sensor.' ~ e ~ 'inside_emergency_zone' %}
-          {#- A State entry has none of these four sensors, and its Total Incidents sensor has no containing_count. #}
-          {%- set whole_state = expand(lc) | count > 0 and expand([ws, inside, 'sensor.' ~ e ~ 'nearest_incident', 'sensor.' ~ e ~ 'nearby_incidents']) | count == 0
-                and state_attr('sensor.' ~ e ~ 'total_incidents', 'containing_count') is none %}
+          {#- State entries have no location sensors and publish a null containing_count. #}
+          {%- set total = 'sensor.' ~ e ~ 'total_incidents' %}
+          {%- set whole_state = expand([ws, inside, 'sensor.' ~ e ~ 'nearest_incident', 'sensor.' ~ e ~ 'nearby_incidents']) | count == 0
+                and (expand(lc) | count > 0 or (expand(total) | count > 0 and 'containing_count' in states[total].attributes))
+                and state_attr(total, 'containing_count') is none %}
           {%- set ns = namespace(lost=[], c=[], ids=[], s=[], l=[]) %}
           {%- macro hm(t) %}{{ t | timestamp_custom('%-I:%M %p' if t | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}{% endmacro %}
           {%- set at = states(lc) | as_timestamp(0) %}
@@ -275,9 +277,11 @@ views:
           {%- set ws = 'sensor.' ~ e ~ 'warning_state' %}
           {%- set lc = 'sensor.' ~ e ~ 'last_successful_feed_check' %}
           {%- set inside = 'binary_sensor.' ~ e ~ 'inside_emergency_zone' %}
-          {#- A State entry has none of these four sensors, and its Total Incidents sensor has no containing_count. #}
-          {%- set whole_state = expand(lc) | count > 0 and expand([ws, inside, 'sensor.' ~ e ~ 'nearest_incident', 'sensor.' ~ e ~ 'nearby_incidents']) | count == 0
-                and state_attr('sensor.' ~ e ~ 'total_incidents', 'containing_count') is none %}
+          {#- State entries have no location sensors and publish a null containing_count. #}
+          {%- set total = 'sensor.' ~ e ~ 'total_incidents' %}
+          {%- set whole_state = expand([ws, inside, 'sensor.' ~ e ~ 'nearest_incident', 'sensor.' ~ e ~ 'nearby_incidents']) | count == 0
+                and (expand(lc) | count > 0 or (expand(total) | count > 0 and 'containing_count' in states[total].attributes))
+                and state_attr(total, 'containing_count') is none %}
           {%- set ns = namespace(lost=[], c=[], ids=[], s=[], l=[]) %}
           {%- macro hm(t) %}{{ t | timestamp_custom('%-I:%M %p' if t | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}{% endmacro %}
           {%- set at = states(lc) | as_timestamp(0) %}
@@ -359,9 +363,11 @@ views:
           {%- set ws = 'sensor.' ~ e ~ 'warning_state' %}
           {%- set lc = 'sensor.' ~ e ~ 'last_successful_feed_check' %}
           {%- set inside = 'binary_sensor.' ~ e ~ 'inside_emergency_zone' %}
-          {#- A State entry has none of these four sensors, and its Total Incidents sensor has no containing_count. #}
-          {%- set whole_state = expand(lc) | count > 0 and expand([ws, inside, 'sensor.' ~ e ~ 'nearest_incident', 'sensor.' ~ e ~ 'nearby_incidents']) | count == 0
-                and state_attr('sensor.' ~ e ~ 'total_incidents', 'containing_count') is none %}
+          {#- State entries have no location sensors and publish a null containing_count. #}
+          {%- set total = 'sensor.' ~ e ~ 'total_incidents' %}
+          {%- set whole_state = expand([ws, inside, 'sensor.' ~ e ~ 'nearest_incident', 'sensor.' ~ e ~ 'nearby_incidents']) | count == 0
+                and (expand(lc) | count > 0 or (expand(total) | count > 0 and 'containing_count' in states[total].attributes))
+                and state_attr(total, 'containing_count') is none %}
           {%- set ns = namespace(lost=[], c=[], ids=[], s=[], l=[]) %}
           {%- macro hm(t) %}{{ t | timestamp_custom('%-I:%M %p' if t | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}{% endmacro %}
           {%- set at = states(lc) | as_timestamp(0) %}

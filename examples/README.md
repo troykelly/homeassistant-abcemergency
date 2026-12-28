@@ -57,7 +57,9 @@ danger. Check official warnings.
 
 Replace the list under `conditions: &incomplete` with the condition below.
 Keep `conditions: *incomplete` on the link row. Use the Data Check entity ID
-for your State entry. The card shows how long ago the last accepted check was
+for your State entry. Remove the `nearby_incidents` and `nearest_incident`
+rows; State entries do not have these entities.
+The card shows how long ago the last accepted check was
 in the separate **Complete check** row.
 
 ```yaml

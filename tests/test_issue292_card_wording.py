@@ -531,6 +531,30 @@ async def test_state_all_alerts_on_uses_data_check(
             assert "Status not known" in rendered["Active Bushfires"]
 
 
+@pytest.mark.parametrize("timestamp", ["missing", "unknown"])
+async def test_state_missing_timestamp_retains_warning(hass: HomeAssistant, timestamp: str) -> None:
+    """An absent timestamp must not make a State card require location entities."""
+    fire = {**_incident("STATE FIRE", False, km=None), "contains_point": None}
+    scene = _scene(state_entry=True, nearby=[fire])
+    key = f"sensor.{E}last_successful_feed_check"
+    if timestamp == "missing":
+        scene.pop(key)
+    else:
+        scene[key] = ("unknown", {})
+    _load(hass, scene)
+    rendered = _render_cards(hass)
+    _assert_never_reassuring(rendered)
+    assert (
+        "| Synthetic STATE FIRE | Emergency Warning | Not shown |" in rendered["Active Bushfires"]
+    )
+    assert "This list may be incomplete" in rendered["Active Bushfires"]
+    for title in ("Nearest Incident", "Nearby Incidents"):
+        assert "watches a whole state" in rendered[title]
+        assert "Status not known" in rendered[title]
+    for text in rendered.values():
+        assert OFFICIAL in text
+
+
 @pytest.mark.parametrize("check", [None, "incomplete", "stale", "unavailable", "failed"])
 async def test_state_off_is_not_proof_of_coverage(hass: HomeAssistant, check: str | None) -> None:
     """Older replies can give zero and all off despite missing State metadata."""

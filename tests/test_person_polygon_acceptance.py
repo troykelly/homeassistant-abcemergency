@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 from pytest_homeassistant_custom_component.common import async_capture_events
 
+from custom_components.abcemergency.diagnostics import async_get_config_entry_diagnostics
+
 from .test_diagnostics_coverage import MALFORMED
 from .test_light_and_all_clear_automations import (
     _FIX,
@@ -32,16 +34,16 @@ def test_entity_guide_explains_the_distant_centre_exception() -> None:
     assert "nearby" in hierarchy and "all four" not in hierarchy
 
 
-def _distant_cover() -> dict[str, object]:
-    """An untiered extreme area over the fix, with its centre outside the radius."""
-    cover = _emergency("cover", "Large area", "Flood", "extreme", "", -35.0)
+def _distant_cover(*, south: float = -38, tier: str = "") -> dict[str, object]:
+    """An extreme area over the fix, with its centre outside the radius."""
+    cover = _emergency("cover", "Large area", "Flood", "extreme", tier, -35.0)
     cover["geometry"] = {
         "type": "GeometryCollection",
         "geometries": [
             {"type": "Point", "coordinates": [144.1, -35.0]},
             {
                 "type": "Polygon",
-                "coordinates": [[[143, -38], [145, -38], [145, -34], [143, -34], [143, -38]]],
+                "coordinates": [[[143, south], [145, south], [145, -34], [143, -34], [143, south]]],
             },
         ],
     }
@@ -143,3 +145,53 @@ async def test_covering_extreme_is_not_hidden_by_a_report_with_the_same_id(
     (shown,) = data.containing_incidents
     assert shown.hazard_severity == "moderate" and shown.official_warning_tier == "Advice"
     assert scenario.state("sensor", "highest_hazard_severity") == "extreme"
+
+
+@pytest.mark.parametrize("tier", ["", "Emergency"], ids=["untiered", "official"])
+async def test_same_time_move_into_distant_extreme_requires_a_new_check(
+    scenario: _Scenario,
+    tier: str,
+) -> None:
+    """Reject the earlier polygon miss even when the GPS timestamps match (#281)."""
+    hass = scenario.hass
+    entry = hass.config_entries.async_get_entry(scenario.entry_id)
+    assert entry is not None
+    outside = {**_FIX, "latitude": _FIX["latitude"] - 0.0004}
+    hass.states.async_set(_PERSON, "home", outside)
+    original = hass.states.get(_PERSON)
+    assert original is not None
+
+    # Move about 44 m north across the southern edge, with no change to the feed.
+    response = _response(_distant_cover(south=_FIX["latitude"] - 0.0002, tier=tier))
+    await scenario.poll(response)
+    assert scenario.state("binary_sensor", "inside_polygon") == "off"
+    before = await async_get_config_entry_diagnostics(hass, entry)
+    assert before["coverage_status"] == "completeness_unverified"
+    assert before["inside_polygon"] is None
+    snapshot = scenario.coordinator.data
+
+    hass.states.async_set(
+        _PERSON,
+        "home",
+        _FIX,
+        context=original.context,
+        timestamp=original.last_updated.timestamp(),
+    )
+    moved = hass.states.get(_PERSON)
+    assert moved is not None and moved.last_updated == original.last_updated
+    assert moved.context.id == original.context.id
+    pending = await async_get_config_entry_diagnostics(hass, entry)
+    assert scenario.coordinator.data is snapshot
+    assert pending["coverage_status"] == "location_unverified"
+    assert pending["counts_basis"] == "earlier_check"
+    assert pending["inside_polygon"] is None
+
+    await scenario.poll(response)
+    checked = await async_get_config_entry_diagnostics(hass, entry)
+    assert checked["coverage_status"] == "completeness_unverified"
+    assert checked["counts_basis"] == "latest_check"
+    assert checked["inside_polygon"] is True
+    assert scenario.state("sensor", "incidents_nearby") == "0"
+    assert scenario.state("sensor", "highest_hazard_severity") == "extreme"
+    assert scenario.state("binary_sensor", "active_alert") == "on"
+    assert scenario.state("binary_sensor", "emergency_warning") == ("on" if tier else "off")

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 from itertools import chain
-from uuid import uuid4
 
 from .models import CoordinatorData, EmergencyIncident, NotificationIncident
 
@@ -89,7 +88,6 @@ class AnnouncedWarnings:
         self._known: dict[str, tuple[str, bool]] = {}
         self._count = 0
         self._secondary_count = 0
-        self._epoch = uuid4().hex
         self._active: dict[str, tuple[str, bool, int]] = {}
         # (source ID, number) while an announced warning stays selected
         self._selected: tuple[str, int] | None = None
@@ -151,7 +149,6 @@ class AnnouncedWarnings:
             handoff_id=handoff[2]
             if handoff and handoff[0] == selected.official_warning_tier
             else None,
-            handoff_epoch=self._epoch,
         )
 
     def _mark_selected(self, data: CoordinatorData) -> CoordinatorData:

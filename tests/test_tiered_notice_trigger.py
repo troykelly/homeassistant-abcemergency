@@ -204,6 +204,35 @@ async def test_second_automation_catches_up_without_repeating_first(
     assert not any("Fire A" in text for _, text in _messages(calls)[2:])
 
 
+async def test_handoff_retention_is_bounded_and_unknown_sensor_fails_open(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    sensor = _entity(hass, zone_entry, "sensor", "nearest_incident")
+
+    async def sent(number: int, acknowledge: bool, entity: str = sensor) -> bool:
+        result = await hass.services.async_call(
+            DOMAIN,
+            "tiered_handoff",
+            {
+                "sensor": entity,
+                "automation": "automation.first",
+                "number": str(number),
+                "acknowledge": acknowledge,
+            },
+            blocking=True,
+            return_response=True,
+        )
+        assert result is not None
+        return result["sent"] is True
+
+    assert not await sent(1, True, "sensor.absent")
+    for number in range(4097):
+        assert await sent(number, True)
+    assert not await sent(0, False)
+    assert await sent(4096, False)
+
+
 async def test_large_secondary_batch_cannot_block_primary(
     hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
 ) -> None:

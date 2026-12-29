@@ -27,6 +27,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import slugify
@@ -90,10 +91,14 @@ def _register_handoffs(hass: HomeAssistant) -> None:
     """Remember successful mobile action returns separately for each automation."""
     if hass.services.has_service(DOMAIN, "tiered_handoff"):
         return
-    delivered: OrderedDict[tuple[str, str, str], None] = OrderedDict()
+    delivered: OrderedDict[tuple[ABCEmergencyCoordinator, str, str], None] = OrderedDict()
 
     async def handoff(call: ServiceCall) -> ServiceResponse:
-        key = (call.data["sensor"], call.data["automation"], call.data["number"])
+        entity = er.async_get(hass).async_get(call.data["sensor"])
+        owner = hass.data[DOMAIN].get(entity.config_entry_id) if entity else None
+        if owner is None:
+            return {"sent": False}
+        key = (owner, call.data["automation"], call.data["number"])
         if call.data["acknowledge"]:
             delivered[key] = None
             if len(delivered) > 4096:

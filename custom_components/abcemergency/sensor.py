@@ -108,8 +108,7 @@ def _get_nearest_incident_attrs(data: CoordinatorData) -> dict[str, Any]:
         "notification_incident": _notification_incident_attr(data.notification_incident),
     }
     if data.handoff_id is not None:
-        attrs["handoff_id"] = f"{data.handoff_epoch}:{data.handoff_id}"
-        attrs["handoff_epoch"] = data.handoff_epoch
+        attrs["handoff_id"] = data.handoff_id
     if data.secondary_notices:
         attrs["secondary_notices"] = [
             _notification_incident_attr(record) for record in data.secondary_notices
@@ -541,7 +540,6 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
             "notification_incident",
             "secondary_notices",
             "handoff_id",
-            "handoff_epoch",
             "warning_age_seconds",
             "warning_age_text",
         }

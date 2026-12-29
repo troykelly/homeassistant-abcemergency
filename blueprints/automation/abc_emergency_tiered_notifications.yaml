@@ -93,10 +93,6 @@ variables:
   handoff: >-
     {{ state_attr(nearest_sensor, 'handoff_id') if trigger.id == 'start'
        else trigger.to_state.attributes.get('handoff_id') if trigger.to_state else none }}
-  epoch: >-
-    {{ state_attr(nearest_sensor, 'handoff_epoch') if trigger.id == 'start'
-       else trigger.to_state.attributes.get('handoff_epoch') if trigger.to_state else none }}
-
 condition:
   - condition: template
     value_template: >-
@@ -119,7 +115,7 @@ action:
               {%- endif -%}
             sequence:
               - variables:
-                  number: "{{ handoff if repeat.item == selected else epoch ~ ':' ~ repeat.item.get('notice_id') }}"
+                  number: "{{ handoff if repeat.item == selected else repeat.item.get('notice_id') }}"
               - if:
                   - condition: template
                     value_template: "{{ number is not none and handoff is not none }}"

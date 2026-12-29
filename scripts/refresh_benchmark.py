@@ -518,7 +518,7 @@ def _snapshot(
                 {
                     k: v
                     for k, v in state.attributes.items()
-                    if k not in {"secondary_notices", "handoff_id", "handoff_epoch"}
+                    if k not in {"secondary_notices", "handoff_id"}
                 }
             ),
         ]

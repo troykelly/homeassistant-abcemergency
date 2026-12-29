@@ -251,7 +251,6 @@ class CoordinatorData:
     highest_containing_alert_level: str = ""
     highest_containing_official_warning_tier: str = ""
     notification_incident: NotificationIncident | None = None
-    handoff_epoch: str | None = field(default=None, compare=False)
     handoff_id: int | None = None
     secondary_notices: tuple[NotificationIncident, ...] = ()
     last_successful_feed_check: datetime | None = None

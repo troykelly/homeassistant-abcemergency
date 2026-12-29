@@ -219,9 +219,10 @@ def _matches_state_request(response: object, state: str, feed: ValidatedFeed) ->
     }
     total = response.get("incidentsNumber")
     local = response.get("stateCount")
+    exact_local = type(local) is int and local == len(cards - outside)
     # ABC can send a zero search total with cards (#500). Waive that mismatch
-    # only when the state count can independently confirm non-empty local data.
-    advisory_zero = type(total) is int and total == 0 and type(local) is int and local > 0
+    # only when the state count confirms the number of local cards, even zero.
+    advisory_zero = type(total) is int and total == 0 and exact_local
     if (
         ("stateName" in response and (not isinstance(name, str) or name.lower() != scope))
         or (
@@ -229,7 +230,7 @@ def _matches_state_request(response: object, state: str, feed: ValidatedFeed) ->
             and not advisory_zero
             and (type(total) is not int or total != len(cards))
         )
-        or ("stateCount" in response and (type(local) is not int or local != len(cards - outside)))
+        or ("stateCount" in response and not exact_local)
     ):
         return False
     if name is None or total is None or local is None:

@@ -1368,3 +1368,29 @@ async def test_gaining_a_tier_is_a_new_revision(
     context.set(tiered)
     assert await journal.async_refresh()
     assert await journal.async_attempt(tiered, ALICE, CHANNEL, send())
+
+
+async def test_restart_preserves_cosmetic_watermark(hass: HomeAssistant) -> None:
+    """An older instruction change cannot supersede a newer cosmetic poll."""
+    ctx = Context()
+    store = await ctx.open(hass)
+    assert store is not None
+    ctx.set(NORTH)
+    assert await store.async_refresh()
+    assert await store.async_attempt(NORTH, ALICE, CHANNEL, send())
+    ctx.set(replace(NORTH, source_time=12))
+    assert await store.async_refresh()
+    await store.async_close()
+    restored = await ctx.open(hass, initialize=False)
+    assert restored is not None
+    stale = replace(NORTH, instructions="Synthetic change", source_time=11)
+    ctx.set(stale)
+    assert not await restored.async_refresh()
+    assert await restored.async_attempt(stale, ALICE, CHANNEL, send()) is None
+    current = replace(stale, source_time=13)
+    ctx.set(current)
+    assert await restored.async_refresh()
+    assert await restored.async_attempt(current, ALICE, CHANNEL, send())
+    (row,) = await restored.async_list(ALICE)
+    assert row.revision == 2
+    await restored.async_close()

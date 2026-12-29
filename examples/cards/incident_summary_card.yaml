@@ -12,9 +12,8 @@ entities:
   # check with no known gap), or, for Zone and Person entries, when
   # warning_state reads nearby/none or has feed_complete and
   # location_available both true (so a complete Emergency Warning check
-  # hides it). State entries have no warning_state, so these rows never
-  # show for them; to use them with a State entry, delete the last two
-  # conditions (the rows then show whenever no alert sensor reads "off").
+  # hides it). For State entries, replace this list of conditions with
+  # the Data Check condition in the examples README.
   - type: conditional
     conditions: &incomplete
       - condition: state

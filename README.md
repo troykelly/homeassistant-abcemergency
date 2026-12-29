@@ -195,6 +195,7 @@ setting up alerts, read the [notification limits](docs/automations.md#tiered-not
 | [**Containment Safety Guide**](docs/containment-safety.md) | **Critical:** Alerts when inside emergency zones |
 | [**Activity Timeline**](docs/activity-timeline.md) | Warning entry, level changes and exit in Home Assistant Activity |
 | [Dashboard Walkthrough](docs/dashboard-walkthrough.md) | No-custom-card warning-state dashboard view |
+| [Official Warning Counts](docs/warning-distribution.md) | Built-in Distribution card with a Data Check guard |
 | [Events](docs/automations.md#event-based-automations) | Event-based per-incident alerting |
 | [Notifications](docs/notifications.md) | Mobile alerts, critical notifications, TTS |
 | [Scripts](docs/scripts.md) | **Do not use Emergency Briefing.** It can give a false all-clear. |

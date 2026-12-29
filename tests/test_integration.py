@@ -205,7 +205,7 @@ def api_response_polygon_not_containing_sydney() -> dict[str, Any]:
         ],
         "features": [],
         "mapBound": [[144.0, -38.0], [146.0, -36.5]],
-        "stateName": "vic",
+        "stateName": "nsw",
         "incidentsNumber": 1,
         "stateCount": 1,
     }
@@ -552,11 +552,20 @@ class TestIntegrationPersonMode:
 
         person_config_entry.add_to_hass(hass)
 
+        async def fetch_state(state: str) -> dict[str, Any]:
+            if state == "nsw":
+                return api_response_polygon_containing_sydney
+            return {
+                "emergencies": [],
+                "features": [],
+                "stateName": state,
+                "incidentsNumber": 0,
+                "stateCount": 0,
+            }
+
         with patch("custom_components.abcemergency.ABCEmergencyClient") as mock_client_class:
             mock_client = mock_client_class.return_value
-            mock_client.async_get_emergencies_by_state = AsyncMock(
-                return_value=api_response_polygon_containing_sydney
-            )
+            mock_client.async_get_emergencies_by_state = AsyncMock(side_effect=fetch_state)
 
             await hass.config_entries.async_setup(person_config_entry.entry_id)
             await hass.async_block_till_done()

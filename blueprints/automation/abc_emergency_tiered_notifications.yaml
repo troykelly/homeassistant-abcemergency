@@ -110,26 +110,32 @@ action:
               {%- else -%}
                 {%- set current = state_attr(nearest_sensor, 'secondary_notices') if trigger.id == 'start'
                   else trigger.to_state.attributes.get('secondary_notices', []) -%}
-                {%- set batch = (current or [])[:10] -%}
-                {{ batch if batch | string | length <= 32000 else [] }}
+                {%- set page = namespace(records=[]) -%}
+                {%- for item in (current or [])[:10] -%}
+                  {%- if item | string | length <= 3000 -%}
+                    {%- set page.records = page.records + [item] -%}
+                  {%- endif -%}
+                {%- endfor -%}
+                {{ page.records }}
               {%- endif -%}
             sequence:
               - variables:
+                  receipt: {}
                   number: "{{ handoff if repeat.item == selected else repeat.item.get('notice_id') }}"
               - if:
                   - condition: template
                     value_template: "{{ number is not none and handoff is not none }}"
                 then:
                   - service: abcemergency.tiered_handoff
+                    continue_on_error: true
                     data:
                       sensor: !input nearest_incident_sensor
-                      automation: "{{ this.entity_id }}"
                       number: "{{ number }}"
                       acknowledge: false
                     response_variable: receipt
               - if:
                   - condition: template
-                    value_template: "{{ receipt is not defined or not receipt.sent }}"
+                    value_template: "{{ not receipt.get('sent', false) }}"
                 then:
                   - variables:
                       incident: "{{ repeat.item }}"
@@ -147,54 +153,55 @@ action:
                       warning_url: "{{ incident.get('warning_url') }}"
                       warning_action: >-
                         {{ [{'action': 'URI', 'title': 'Open ABC warning', 'uri': warning_url}] if warning_url else [] }}
-                  - choose:
-                      - conditions:
+                  - sequence:
+                      - choose:
+                          - conditions:
+                              - condition: template
+                                value_template: "{{ tier == 'Emergency Warning' }}"
+                            sequence:
+                              - device_id: !input notify_device
+                                domain: mobile_app
+                                type: notify
+                                title: "EMERGENCY WARNING"
+                                message: "ACT IMMEDIATELY! {{ summary }}"
+                                data:
+                                  actions: "{{ warning_action }}"
+                                  priority: critical
+                                  ttl: 0
+                                  channel: alarm_stream
+                          - conditions:
+                              - condition: template
+                                value_template: "{{ tier == 'Watch and Act' }}"
+                            sequence:
+                              - device_id: !input notify_device
+                                domain: mobile_app
+                                type: notify
+                                title: "WATCH AND ACT"
+                                message: "Take action now! {{ summary }}"
+                                data:
+                                  actions: "{{ warning_action }}"
+                                  priority: high
+                                  ttl: 0
+                                  channel: alerts
+                          - conditions:
+                              - condition: template
+                                value_template: "{{ tier == 'Advice' }}"
+                            sequence:
+                              - device_id: !input notify_device
+                                domain: mobile_app
+                                type: notify
+                                title: "Emergency Advice"
+                                message: "{{ summary }}"
+                                data:
+                                  actions: "{{ warning_action }}"
+                      - if:
                           - condition: template
-                            value_template: "{{ tier == 'Emergency Warning' }}"
-                        sequence:
-                          - device_id: !input notify_device
-                            domain: mobile_app
-                            type: notify
-                            title: "EMERGENCY WARNING"
-                            message: "ACT IMMEDIATELY! {{ summary }}"
+                            value_template: "{{ number is not none and handoff is not none }}"
+                        then:
+                          - service: abcemergency.tiered_handoff
                             data:
-                              actions: "{{ warning_action }}"
-                              priority: critical
-                              ttl: 0
-                              channel: alarm_stream
-                      - conditions:
-                          - condition: template
-                            value_template: "{{ tier == 'Watch and Act' }}"
-                        sequence:
-                          - device_id: !input notify_device
-                            domain: mobile_app
-                            type: notify
-                            title: "WATCH AND ACT"
-                            message: "Take action now! {{ summary }}"
-                            data:
-                              actions: "{{ warning_action }}"
-                              priority: high
-                              ttl: 0
-                              channel: alerts
-                      - conditions:
-                          - condition: template
-                            value_template: "{{ tier == 'Advice' }}"
-                        sequence:
-                          - device_id: !input notify_device
-                            domain: mobile_app
-                            type: notify
-                            title: "Emergency Advice"
-                            message: "{{ summary }}"
-                            data:
-                              actions: "{{ warning_action }}"
-                  - if:
-                      - condition: template
-                        value_template: "{{ number is not none and handoff is not none }}"
-                    then:
-                      - service: abcemergency.tiered_handoff
-                        data:
-                          sensor: !input nearest_incident_sensor
-                          automation: "{{ this.entity_id }}"
-                          number: "{{ number }}"
-                          acknowledge: true
-                        response_variable: acknowledged
+                              sensor: !input nearest_incident_sensor
+                              number: "{{ number }}"
+                              acknowledge: true
+                            response_variable: acknowledged
+                    continue_on_error: true

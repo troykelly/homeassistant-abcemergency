@@ -12,7 +12,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from homeassistant.core import CoreState, HomeAssistant, ServiceCall
+from homeassistant.core import Context, CoreState, Event, HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 from homeassistant.util import yaml as yaml_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
@@ -210,6 +211,9 @@ async def test_handoff_retention_is_bounded_and_unknown_sensor_fails_open(
     await _start(hass, zone_entry, client, _response())
     sensor = _entity(hass, zone_entry, "sensor", "nearest_incident")
 
+    context = Context()
+    Event("automation_triggered", {"entity_id": "automation.first"}, context=context)
+
     async def sent(number: int, acknowledge: bool, entity: str = sensor) -> bool:
         result = await hass.services.async_call(
             DOMAIN,
@@ -220,6 +224,7 @@ async def test_handoff_retention_is_bounded_and_unknown_sensor_fails_open(
                 "number": str(number),
                 "acknowledge": acknowledge,
             },
+            context=context,
             blocking=True,
             return_response=True,
         )
@@ -231,6 +236,130 @@ async def test_handoff_retention_is_bounded_and_unknown_sensor_fails_open(
         assert await sent(number, True)
     assert not await sent(0, False)
     assert await sent(4096, False)
+
+
+async def test_direct_service_call_cannot_forge_receipt(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    sensor = _entity(hass, zone_entry, "sensor", "nearest_incident")
+    result = await hass.services.async_call(
+        DOMAIN,
+        "tiered_handoff",
+        {"sensor": sensor, "automation": "automation.first", "number": "1", "acknowledge": True},
+        blocking=True,
+        return_response=True,
+    )
+    assert result == {"sent": False}
+
+
+@pytest.mark.parametrize(
+    "fields, user_id",
+    [
+        ({"number": -1}, None),
+        ({"sensor": "invalid"}, None),
+        ({"acknowledge": "true"}, None),
+        ({}, "direct-user"),
+    ],
+)
+async def test_invalid_or_user_origin_cannot_acknowledge(
+    hass: HomeAssistant,
+    zone_entry: MockConfigEntry,
+    client: MagicMock,
+    fields: dict[str, object],
+    user_id: str | None,
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    sensor = _entity(hass, zone_entry, "sensor", "nearest_incident")
+    context = Context(user_id=user_id)
+    Event("automation_triggered", {"entity_id": "automation.first"}, context=context)
+    result = await hass.services.async_call(
+        DOMAIN,
+        "tiered_handoff",
+        {"sensor": sensor, "number": 1, "acknowledge": True, **fields},
+        context=context,
+        blocking=True,
+        return_response=True,
+    )
+    assert result == {"sent": False}
+
+
+def test_handoff_metadata_exposes_only_blueprint_inputs() -> None:
+    service = yaml_util.load_yaml_dict(
+        BLUEPRINTS.parents[1] / "custom_components" / DOMAIN / "services.yaml"
+    )["tiered_handoff"]
+    assert set(service["fields"]) == {"sensor", "number", "acknowledge"}
+    assert all(field["required"] for field in service["fields"].values())
+
+
+async def test_notify_context_identifies_real_automation(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    calls = await _setup_tiered(hass, zone_entry, None)
+    await _poll(hass, zone_entry, A_COVERING)
+    origin = calls[0].context.origin_event
+    assert origin is not None and origin.event_type == "automation_triggered"
+    assert origin.data["entity_id"].startswith("automation.")
+    assert origin.context is calls[0].context
+
+
+async def test_new_lower_tier_progresses_past_sent_front_page(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    calls = await _setup_tiered(hass, zone_entry, None)
+    front = [
+        _emergency(f"B-{i}", f"Fire {i}", "Bushfire", "severe", "Watch and Act", FIRE_LAT)
+        for i in range(10)
+    ]
+    await _poll(hass, zone_entry, A_COVERING, *front)
+    assert len(calls) == 11
+    low = _emergency("Z", "Late fire", "Bushfire", "moderate", "Advice", FIRE_LAT)
+    for _ in range(3):
+        await _poll(hass, zone_entry, A_COVERING, *front, low)
+    assert len(calls) == 12 and "Late fire" in _messages(calls)[-1][1]
+
+
+async def test_giant_secondary_does_not_hide_sibling(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    calls = await _setup_tiered(hass, zone_entry, None)
+    huge = _emergency("B-0", "X" * 40000, "Bushfire", "severe", "Watch and Act", FIRE_LAT)
+    await _poll(hass, zone_entry, A_COVERING, huge, B_WATCH)
+    assert any("Fire B" in text for _, text in _messages(calls))
+
+
+@pytest.mark.parametrize("failure", [0, 1])
+async def test_notify_error_is_local_and_only_success_is_recorded(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock, failure: int
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    await _setup_tiered(hass, zone_entry, None)
+    seen: list[ServiceCall] = []
+
+    async def notify(call: ServiceCall) -> None:
+        seen.append(call)
+        if len(seen) == failure + 1:
+            raise HomeAssistantError("synthetic failure")
+
+    hass.services.async_register("test", "notify", notify)
+    third = _emergency("Z", "Late fire", "Bushfire", "moderate", "Advice", FIRE_LAT)
+    await _poll(hass, zone_entry, A_COVERING, B_WATCH, third)
+    assert len(seen) == 3
+    await _poll(hass, zone_entry, {**A_COVERING, "headline": "Fire A update"}, B_WATCH, third)
+    assert len(seen) == 4 and _messages(seen)[-1][0] == _messages(seen)[failure][0]
+
+
+async def test_no_receipt_service_still_sends_primary(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    calls = await _setup_tiered(hass, zone_entry, None)
+    hass.services.async_remove(DOMAIN, "tiered_handoff")
+    await _poll(hass, zone_entry, A_COVERING, B_WATCH)
+    assert calls and "Fire A" in _messages(calls)[0][1]
 
 
 async def test_large_secondary_batch_cannot_block_primary(

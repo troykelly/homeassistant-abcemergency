@@ -18,15 +18,21 @@ from collections import OrderedDict
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
-import voluptuous as vol
 from homeassistant.const import (
     CONF_LATITUDE,
     CONF_LONGITUDE,
     Platform,
 )
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.core import (
+    Event,
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+    callback,
+    valid_entity_id,
+)
 from homeassistant.exceptions import ConfigEntryNotReady
-from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -93,33 +99,57 @@ def _register_handoffs(hass: HomeAssistant) -> None:
         return
     delivered: OrderedDict[tuple[ABCEmergencyCoordinator, str, str], None] = OrderedDict()
 
+    @callback
+    def observe_automation_start(event: Event) -> None:
+        """Ensure an automation start event exists even without Recorder."""
+        # Ensure Core materializes the event and records it as context.origin_event
+        # even when neither Recorder nor a user listens for automation starts.
+
+    hass.bus.async_listen("automation_triggered", observe_automation_start)
+
     async def handoff(call: ServiceCall) -> ServiceResponse:
-        entity = er.async_get(hass).async_get(call.data["sensor"])
-        owner = hass.data[DOMAIN].get(entity.config_entry_id) if entity else None
-        if owner is None:
+        origin = call.context.origin_event
+        if (
+            call.context.user_id is not None
+            or origin is None
+            or origin.event_type != "automation_triggered"
+        ):
             return {"sent": False}
-        key = (owner, call.data["automation"], call.data["number"])
-        if call.data["acknowledge"]:
+        automation = origin.data.get("entity_id")
+        sensor = call.data.get("sensor")
+        raw_number = call.data.get("number")
+        number = str(raw_number)
+        acknowledge = call.data.get("acknowledge")
+        if (
+            not isinstance(automation, str)
+            or not automation.startswith("automation.")
+            or not isinstance(sensor, str)
+            or not sensor.startswith("sensor.")
+            or not valid_entity_id(sensor)
+            or not number.isascii()
+            or not number.isdecimal()
+            or len(number) > 20
+            or not isinstance(acknowledge, bool)
+        ):
+            return {"sent": False}
+        entity = er.async_get(hass).async_get(sensor)
+        owner = hass.data[DOMAIN].get(entity.config_entry_id) if entity else None
+        if (
+            owner is None
+            or entity is None
+            or entity.unique_id != f"{entity.config_entry_id}_nearest_incident"
+        ):
+            return {"sent": False}
+        key = (owner, automation, number)
+        if acknowledge:
             delivered[key] = None
+            delivered.move_to_end(key)
             if len(delivered) > 4096:
                 delivered.popitem(last=False)
-        if key in delivered:
-            delivered.move_to_end(key)
         return {"sent": key in delivered}
 
     hass.services.async_register(
-        DOMAIN,
-        "tiered_handoff",
-        handoff,
-        schema=vol.Schema(
-            {
-                vol.Required("sensor"): cv.entity_id,
-                vol.Required("automation"): cv.entity_id,
-                vol.Required("number"): cv.string,
-                vol.Required("acknowledge"): cv.boolean,
-            }
-        ),
-        supports_response=SupportsResponse.ONLY,
+        DOMAIN, "tiered_handoff", handoff, supports_response=SupportsResponse.ONLY
     )
 
 

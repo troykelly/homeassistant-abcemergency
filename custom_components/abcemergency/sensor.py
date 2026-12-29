@@ -635,6 +635,11 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
             ):
                 return dashboard_state_unknown_attributes()
             attrs = self.entity_description.attr_fn(self.data)
+            if "handoff_id" in attrs and not self.hass.services.has_service(
+                DOMAIN, "tiered_handoff"
+            ):
+                attrs.pop("handoff_id")
+                attrs.pop("secondary_notices", None)
             # Add entity_ids for any sensor that has an incidents list
             if "incidents" in attrs:
                 attrs["entity_ids"] = self._marker_entity_ids(attrs["incidents"])

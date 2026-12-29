@@ -889,3 +889,54 @@ async def test_trace_control_keeps_the_same_person_alert(
     steps = json.loads(json.dumps(record["trace"], cls=ExtendedJSONEncoder))
     state = steps["trigger/0"][0]["changed_variables"]["trigger"]["to_state"]
     assert state["attributes"]["notification_incident"]["distance_km"] > 0
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        None,
+        "https://example.org/emergency/warning/other",
+        "/emergency/warning/undefined",
+        "/emergency/warning/../other",
+    ],
+)
+async def test_containment_unlinked_warning_remains_critical(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, path: str | None
+) -> None:
+    """Never invent a destination for a warning without a safe route."""
+    red = _with_instructions(CONTAINING_RED, "Synthetic source instructions.")
+    red["to"] = path
+    messages, calls = await _containment_message(hass, zone_entry, red)
+    assert len(messages) == 1
+    assert "Blue Mountains fire (AUREMER-RED)" in messages[0][1]
+    assert "Synthetic source instructions." in messages[0][1]
+    assert calls[0].data["priority"] == "critical"
+    assert calls[0].data["actions"] == []
+
+
+async def test_containment_binds_each_warning_to_its_supplied_route(
+    hass: HomeAssistant, zone_entry: MockConfigEntry
+) -> None:
+    """A simultaneous second record must not supply the first warning's link."""
+    first = dict(CONTAINING_RED, to="/emergency/warning/source-one")
+    second = _emergency(
+        "AUREMER-SECOND",
+        "Synthetic second fire",
+        "Bushfire",
+        "extreme",
+        "Emergency",
+        RED_LAT,
+        polygon_half_size=0.1,
+    )
+    second["to"] = "/emergency/warning/source-two"
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client_class:
+        feed = await _start(hass, zone_entry, client_class.return_value, _response())
+        calls = await _setup_containment(hass, zone_entry)
+        await feed.poll(_response(first, second))
+        assert len(calls) == 2
+        assert {
+            call.data["message"].split(" (")[0]: call.data["actions"][0]["uri"] for call in calls
+        } == {
+            "Emergency Warning: Blue Mountains fire": _warning_url(first),
+            "Emergency Warning: Synthetic second fire": _warning_url(second),
+        }

@@ -33,33 +33,35 @@ trigger:
 variables:
   sensor_entity: !input inside_emergency_warning_sensor
   incidents: "{{ state_attr(sensor_entity, 'incidents') or [] }}"
-  warning_headline: "{{ incidents[0].headline if incidents else 'Emergency Warning' }}"
-  warning_id: "{{ incidents[0].id if incidents else 'unknown' }}"
-  warning_url: >-
-    {{ incidents[0].warning_url or ('https://www.abc.net.au/emergency/warning/' ~ incidents[0].id)
-       if incidents else 'https://www.abc.net.au/emergency' }}
-  warning_instructions: "{{ incidents[0].instructions if incidents and incidents[0].instructions else '' }}"
 
 action:
-  # Critical notification
-  - device_id: !input notify_device
-    domain: mobile_app
-    type: notify
-    title: "Emergency Warning"
-    message: >
-      Emergency Warning: {{ warning_headline }} ({{ warning_id }}).
-      {{ warning_instructions if warning_instructions else
-         'Check the official ABC Emergency warning for protective actions.' }}
-    data:
-      actions:
-        - action: URI
-          title: Open official ABC warning
-          uri: "{{ warning_url }}"
-      priority: critical
-      ttl: 0
-      channel: alarm_stream
-      push:
-        sound:
-          name: default
-          critical: 1
-          volume: 1.0
+  - repeat:
+      # Keep the generic critical alert if the sensor has no detail records.
+      for_each: "{{ incidents or [{}] }}"
+      sequence:
+        - variables:
+            warning_headline: "{{ repeat.item.get('headline', 'Emergency Warning') }}"
+            warning_id: "{{ repeat.item.get('id', 'unknown') }}"
+            warning_instructions: "{{ repeat.item.get('instructions') }}"
+            # The integration validates the source route. Never derive one from the ID.
+            warning_url: "{{ repeat.item.get('warning_url') }}"
+        - device_id: !input notify_device
+          domain: mobile_app
+          type: notify
+          title: "Emergency Warning"
+          message: >
+            Emergency Warning: {{ warning_headline }} ({{ warning_id }}).
+            {{ warning_instructions if warning_instructions else
+               'Check the official ABC Emergency warning for protective actions.' }}
+          data:
+            actions: >-
+              {{ [{'action': 'URI', 'title': 'Open official ABC warning', 'uri': warning_url}]
+                 if warning_url else [] }}
+            priority: critical
+            ttl: 0
+            channel: alarm_stream
+            push:
+              sound:
+                name: default
+                critical: 1
+                volume: 1.0

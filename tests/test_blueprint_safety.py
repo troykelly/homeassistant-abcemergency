@@ -12,30 +12,21 @@ BLUEPRINT = (
 )
 
 
-def render_notification(incidents: list[dict[str, str]]) -> tuple[str, str]:
+def render_notification(incidents: list[dict[str, str]]) -> str:
     """Render blueprint variables and the message with a source fixture."""
     document = yaml.load(BLUEPRINT.read_text(), Loader=yaml.BaseLoader)
     environment = Environment()
-    variables = document["variables"]
-    warning_headline = environment.from_string(variables["warning_headline"]).render(
-        incidents=incidents
+    sequence = document["action"][0]["repeat"]["sequence"]
+    variables = sequence[0]["variables"]
+    context = {"repeat": {"item": incidents[0] if incidents else {}}}
+    return environment.from_string(sequence[1]["message"]).render(
+        {key: environment.from_string(value).render(context) for key, value in variables.items()}
     )
-    warning_id = environment.from_string(variables["warning_id"]).render(incidents=incidents)
-    warning_url = environment.from_string(variables["warning_url"]).render(incidents=incidents)
-    warning_instructions = environment.from_string(variables["warning_instructions"]).render(
-        incidents=incidents
-    )
-    message = environment.from_string(document["action"][0]["message"]).render(
-        warning_headline=warning_headline,
-        warning_id=warning_id,
-        warning_instructions=warning_instructions,
-    )
-    return message, warning_url
 
 
 def test_blueprint_relays_evacuation_and_shelter_source_actions() -> None:
     """Keep source-specific evacuation and shelter instructions intact."""
-    evacuation, _ = render_notification(
+    evacuation = render_notification(
         [
             {
                 "id": "AUREMER-evacuation",
@@ -45,7 +36,7 @@ def test_blueprint_relays_evacuation_and_shelter_source_actions() -> None:
             }
         ]
     )
-    shelter, _ = render_notification(
+    shelter = render_notification(
         [
             {
                 "id": "AUREMER-shelter",
@@ -64,7 +55,7 @@ def test_blueprint_relays_evacuation_and_shelter_source_actions() -> None:
 
 def test_missing_instructions_use_official_source_fallback() -> None:
     """Direct to ABC Emergency when the source has no instructions."""
-    message, _ = render_notification(
+    message = render_notification(
         [
             {
                 "id": "AUREMER-no-instructions",
@@ -80,34 +71,6 @@ def test_missing_instructions_use_official_source_fallback() -> None:
     assert "Check the official ABC Emergency warning for protective actions." in message
 
 
-def test_warning_action_uses_specific_url_with_generic_fallback() -> None:
-    """Use source URL, derived ID URL, or the generic official page in that order."""
-    document = yaml.load(BLUEPRINT.read_text(), Loader=yaml.BaseLoader)
-    specific, specific_url = render_notification(
-        [
-            {
-                "id": "AUREMER-123",
-                "headline": "Warning",
-                "instructions": "",
-                "warning_url": "https://abc.example/warning/123",
-            }
-        ]
-    )
-    derived, derived_url = render_notification(
-        [{"id": "AUREMER-123", "headline": "Warning", "instructions": "", "warning_url": ""}]
-    )
-    generic, generic_url = render_notification([])
-
-    assert "Warning" in specific and specific_url == "https://abc.example/warning/123"
-    assert "AUREMER-123" in derived
-    assert derived_url == "https://www.abc.net.au/emergency/warning/AUREMER-123"
-    assert "Emergency Warning" in generic
-    assert generic_url == "https://www.abc.net.au/emergency"
-    uri = document["action"][0]["data"]["actions"][0]["uri"]
-    assert uri == "{{ warning_url }}"
-    assert "https://www.abc.net.au" not in uri
-
-
 def test_documented_containment_examples_do_not_prefix_absolute_warning_urls() -> None:
     """Do not prepend the ABC host to an already absolute warning URL."""
     for path in (
@@ -121,7 +84,7 @@ def test_documented_containment_examples_do_not_prefix_absolute_warning_urls() -
 def test_warning_identity_and_critical_delivery_are_preserved() -> None:
     """Keep incident identity and urgent delivery settings in the alert."""
     document = yaml.load(BLUEPRINT.read_text(), Loader=yaml.BaseLoader)
-    action = document["action"][0]
+    action = document["action"][0]["repeat"]["sequence"][1]
 
     assert "warning_headline" in action["message"]
     assert "warning_id" in action["message"]

@@ -7,6 +7,7 @@ reads one coherent record instead of re-deriving tiers from separate sensors.
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import chain
 
 from .models import CoordinatorData, EmergencyIncident, NotificationIncident
 
@@ -61,6 +62,8 @@ def select_notification_incident(
         event_type=winner.event_type,
         hazard_severity=winner.hazard_severity,
         warning_url=winner.warning_url,
+        notice_effective=winner.notice_effective,
+        notice_sent=winner.notice_sent,
     )
 
 
@@ -89,6 +92,15 @@ class AnnouncedWarnings:
         A number repeated on recovery would then look new to an automation.
         """
         self._selected = None
+
+    def reserve_published_numbers(self, candidate: AnnouncedWarnings) -> None:
+        """Do not reuse a visible number when rejecting its candidate selection."""
+        self._count = candidate._count
+
+    def record_delivered_exit(self, incident_id: str) -> None:
+        """Allow a new coverage notice without forgetting the announced tier."""
+        if known := self._known.get(incident_id):
+            self._known[incident_id] = (known[0], False)
 
     def mark(self, data: CoordinatorData) -> CoordinatorData:
         """Return the snapshot with ``notice_id`` set on its selected record."""
@@ -119,13 +131,17 @@ class AnnouncedWarnings:
 
     def _forget_ended(self, data: CoordinatorData) -> None:
         """Drop warnings a complete snapshot no longer shows at the same level."""
-        current = [*data.incidents, *data.containing_incidents]
-        for incident_id, (tier, covered) in list(self._known.items()):
-            matches = [
-                i for i in current if i.id == incident_id and i.official_warning_tier == tier
-            ]
-            if matches:
-                still_covered = covered and any(i.contains_point for i in matches)
-                self._known[incident_id] = (tier, still_covered)
+        if not self._known:
+            return
+        remaining: dict[str, tuple[str, bool]] = {}
+        for report in chain(data.incidents, data.containing_incidents):
+            known = self._known.get(report.id)
+            if known is None or report.official_warning_tier != known[0]:
+                continue
+            # A nearby copy must not undo a same-tier covering match. Only
+            # selection, not this cleanup, can start a coverage notice.
+            if known[1] and report.contains_point:
+                remaining[report.id] = known
             else:
-                del self._known[incident_id]
+                remaining.setdefault(report.id, (known[0], False))
+        self._known = remaining

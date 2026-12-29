@@ -60,7 +60,7 @@ async def test_repeated_full_outages_log_once_then_recovery_resets(
         assert "private detail" not in caplog.text
 
         coordinator._client.async_get_emergencies_by_state = healthy
-        assert await coordinator._fetch_states_filtered(states) == ([], [], True)
+        assert await coordinator._fetch_states_filtered(states) == ([], True)
         coordinator._client.async_get_emergencies_by_state = failed
         with pytest.raises(UpdateFailed):
             await coordinator._fetch_states_filtered(states)
@@ -101,7 +101,7 @@ async def test_mixed_api_error_statuses_keep_healthy_state_data(
     with caplog.at_level("WARNING"):
         result = await coordinator._fetch_states_filtered(["nsw", "vic", "qld"])
 
-    assert result == ([], [], False)
+    assert result == ([], False)
     assert coordinator._last_feed_incomplete
     records = [r for r in caplog.records if r.name.endswith("coordinator")]
     assert len(records) == 1
@@ -160,7 +160,7 @@ async def test_partial_failure_signature_stays_suppressed_until_recovered(
     coordinator._client.async_get_emergencies_by_state = AsyncMock(side_effect=fetch)
     with caplog.at_level("WARNING"):
         for _ in range(3):
-            assert (await coordinator._fetch_states_filtered(["nsw", "vic"])) == ([], [], False)
+            assert (await coordinator._fetch_states_filtered(["nsw", "vic"])) == ([], False)
 
     records = [r for r in caplog.records if r.name.endswith("coordinator")]
     assert len(records) == 1

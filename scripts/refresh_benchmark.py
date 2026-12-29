@@ -157,6 +157,8 @@ class Timing(TypedDict):
     """Machine-specific timings, kept apart per phase."""
 
     setup_ms: float
+    setup_entry_ms: dict[str, float]
+    setup_event_loop_delay_ms: Distribution
     unchanged_refresh_ms: Distribution
     unchanged_update_ms: Distribution
     unchanged_publish_ms: Distribution
@@ -170,6 +172,7 @@ class CaseResult(TypedDict):
 
     incidents: int
     entities: int
+    data_check_entities: int
     counts: dict[str, PhaseCounts]
     outputs: Outputs
     entries: dict[str, EntryOutput]
@@ -185,6 +188,7 @@ class BenchmarkResult(TypedDict):
     environment: dict[str, str]
     recorder_measurement: str
     repeats: int
+    fixture: str
     cases: dict[str, CaseResult]
     parity: dict[str, bool]
 
@@ -281,20 +285,22 @@ def _response(cards: list[tuple[int, str]], *, escalated: bool) -> bytes:
     ).encode()
 
 
-def _feeds(size: int, *, escalated: bool) -> dict[str, bytes]:
+def _feeds(size: int, *, escalated: bool, unique_ids: bool = False) -> dict[str, bytes]:
     """Split ``size`` distinct incidents between the NSW and ACT responses.
 
-    Every fifth incident belongs to the ACT. Incident 0 is also returned by the
-    ACT query tagged ``act`` (a border duplicate which the integration merges by
-    ID), and the NSW response also carries one ACT-tagged incident (which the
-    NSW state filter drops).
+    Every fifth incident belongs to the ACT. By default incident 0 is also returned by the
+    ACT query tagged ``act``. This conflicts with the NSW state tag, so it
+    supplies a second observation for the same legacy marker ID. The NSW
+    response also carries one ACT-tagged incident (which the NSW filter drops).
     """
     act = [index for index in range(size) if index % 5 == 4]
     if not act and size > 1:
         act = [size - 1]
     nsw_cards = [(index, "nsw") for index in range(size) if index not in act]
-    nsw_cards += [(index, "act") for index in act[:1]]
-    act_cards = [(0, "act"), *((index, "act") for index in act)]
+    act_cards = [(index, "act") for index in act]
+    if not unique_ids:
+        nsw_cards += [(index, "act") for index in act[:1]]
+        act_cards.insert(0, (0, "act"))
     return {
         "nsw": _response(nsw_cards, escalated=escalated),
         "act": _response(act_cards, escalated=escalated),
@@ -308,6 +314,7 @@ def _feeds(size: int, *, escalated: bool) -> dict[str, bytes]:
 class _Observer:
     """Counts the work the running integration really performs."""
 
+    unique_ids: bool = False
     counts: Counter[str] = field(default_factory=Counter)
     events: list[tuple[str, dict[str, object]]] = field(default_factory=list)
     update_started: float | None = None
@@ -352,6 +359,11 @@ class _Observer:
 
 def _is_benchmark_entity(entity_id: str) -> bool:
     return entity_id.split(".", 1)[1].startswith("abc_emergency_")
+
+
+def _is_data_check_entity(entity_id: str) -> bool:
+    """Tell the Data Check sensors from the other benchmark entities."""
+    return _is_benchmark_entity(entity_id) and entity_id.endswith("_data_check")
 
 
 @ha_callback
@@ -541,6 +553,7 @@ def _entry_output(data: CoordinatorData) -> EntryOutput:
 
 class _CaseRun(TypedDict):
     entities: int
+    data_check_entities: int
     counts: dict[str, PhaseCounts]
     snapshots: list[_Snapshot]
     entries: dict[str, EntryOutput]
@@ -587,6 +600,7 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
     phase_events: dict[str, Counter[str]] = {}
     totals: Counter[str] = Counter()
     snapshots: list[_Snapshot] = []
+    setup_entry_ms: dict[str, float] = {}
     refresh_ms: dict[str, list[float]] = {"initial": [], "unchanged": [], "changed": []}
     update_ms: list[float] = []
     publish_ms: list[float] = []
@@ -595,7 +609,7 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
     recorder = get_instance(hass)
 
     for phase in ("initial", *["unchanged"] * repeats, "changed"):
-        observer.feeds = _feeds(size, escalated=phase == "changed")
+        observer.feeds = _feeds(size, escalated=phase == "changed", unique_ids=observer.unique_ids)
         observer.counts.clear()
         observer.reported_writes = 0
         observer.events.clear()
@@ -612,7 +626,11 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
             # timing, so their counts would not repeat between runs.
             for name in _ENTRY_NAMES:
                 entry = _entry(name)
+                entry_started = time.perf_counter()
                 await hass.config_entries.async_add(entry)
+                setup_entry_ms[entry.entry_id] = round(
+                    (time.perf_counter() - entry_started) * 1000, 3
+                )
                 if entry.state is not ConfigEntryState.LOADED:
                     raise RuntimeError(f"Benchmark entry {name} failed to load: {entry.reason}")
         else:
@@ -650,10 +668,10 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
         totals.update(counts)
         snapshots.append(_snapshot(hass, observer, list(observer.events)))
 
+    entity_ids = hass.states.async_entity_ids()
     return {
-        "entities": sum(
-            _is_benchmark_entity(entity_id) for entity_id in hass.states.async_entity_ids()
-        ),
+        "entities": sum(_is_benchmark_entity(entity_id) for entity_id in entity_ids),
+        "data_check_entities": sum(_is_data_check_entity(entity_id) for entity_id in entity_ids),
         "counts": {
             phase: _phase_counts(
                 phase_polls[phase], phase_peaks[phase], phase_counts[phase], phase_events[phase]
@@ -667,6 +685,8 @@ async def _drive(hass: HomeAssistant, observer: _Observer, size: int, repeats: i
         },
         "timing": {
             "setup_ms": round(refresh_ms["initial"][0], 3),
+            "setup_entry_ms": setup_entry_ms,
+            "setup_event_loop_delay_ms": _distribution(loop_delays["initial"]),
             "unchanged_refresh_ms": _distribution(refresh_ms["unchanged"]),
             "unchanged_update_ms": _distribution(update_ms),
             "unchanged_publish_ms": _distribution(publish_ms),
@@ -699,9 +719,9 @@ async def _run_in_home_assistant(
         await hass.async_stop(force=True)
 
 
-def _run_case(size: int, repeats: int) -> _CaseRun:
+def _run_case(size: int, repeats: int, *, unique_ids: bool) -> _CaseRun:
     """Run one case with the transport faked and the costly calls counted."""
-    observer = _Observer()
+    observer = _Observer(unique_ids=unique_ids)
 
     async def fake_request(
         _client: ABCEmergencyClient, _endpoint: str, params: dict[str, str] | None = None
@@ -791,7 +811,9 @@ def _environment() -> dict[str, str]:
     }
 
 
-def run_benchmark(*, sizes: Sequence[int] = (10, 1000), repeats: int = 5) -> BenchmarkResult:
+def run_benchmark(
+    *, sizes: Sequence[int] = (10, 1000), repeats: int = 5, unique_ids: bool = False
+) -> BenchmarkResult:
     """Run every size twice: once for timing, once for memory and repeat parity."""
     if not sizes or any(size <= 0 for size in sizes) or repeats <= 0:
         raise ValueError("sizes and repeats must be positive")
@@ -800,11 +822,11 @@ def run_benchmark(*, sizes: Sequence[int] = (10, 1000), repeats: int = 5) -> Ben
     unchanged = dict.fromkeys(("warnings", "containment", "ordering", "events", "states"), True)
     escalation_seen = True
     for size in sizes:
-        timed = _run_case(size, repeats)
+        timed = _run_case(size, repeats, unique_ids=unique_ids)
         # Tracing slows Python down, so memory is measured apart from timing.
         tracemalloc.start()
         try:
-            traced = _run_case(size, repeats)
+            traced = _run_case(size, repeats, unique_ids=unique_ids)
             _, peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()
@@ -827,6 +849,7 @@ def run_benchmark(*, sizes: Sequence[int] = (10, 1000), repeats: int = 5) -> Ben
         cases[str(size)] = {
             "incidents": size,
             "entities": timed["entities"],
+            "data_check_entities": timed["data_check_entities"],
             "counts": timed["counts"],
             "outputs": {
                 "warnings": [snapshot["warnings"] for snapshot in snapshots],
@@ -847,6 +870,7 @@ def run_benchmark(*, sizes: Sequence[int] = (10, 1000), repeats: int = 5) -> Ben
         "environment": _environment(),
         "recorder_measurement": "local_sqlite_recorder",
         "repeats": repeats,
+        "fixture": "unique_ids" if unique_ids else "border_conflict",
         "cases": cases,
         "parity": {
             "repeat_runs": repeat_runs,
@@ -861,11 +885,18 @@ def main(argv: Sequence[str] | None = None) -> str:
     parser = argparse.ArgumentParser(description="Offline ABC Emergency refresh benchmark")
     parser.add_argument("--sizes", type=int, nargs="+", default=[10, 1000])
     parser.add_argument("--repeats", type=int, default=5, help="unchanged polls per case")
+    parser.add_argument(
+        "--unique-ids",
+        action="store_true",
+        help="omit cross-state duplicate cards to measure full geometry reuse",
+    )
     args = parser.parse_args(argv)
     # Keep stdout to the JSON report. Oversized attributes are counted, not logged.
     logging.basicConfig(level=logging.ERROR)
     report = json.dumps(
-        run_benchmark(sizes=args.sizes, repeats=args.repeats), indent=2, sort_keys=True
+        run_benchmark(sizes=args.sizes, repeats=args.repeats, unique_ids=args.unique_ids),
+        indent=2,
+        sort_keys=True,
     )
     print(report)
     return report

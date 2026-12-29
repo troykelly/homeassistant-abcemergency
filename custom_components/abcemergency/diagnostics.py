@@ -15,8 +15,8 @@ names only on a Core that reads it. It never removes the entry ID.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Final, get_args
+from datetime import datetime
+from typing import TYPE_CHECKING, Final
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
@@ -25,13 +25,14 @@ from homeassistant.util import slugify
 
 from .const import (
     DOMAIN,
+    INSTANCE_TYPE_PERSON,
     INSTANCE_TYPE_STATE,
     SETUP_FAILURES,
     SOURCE,
-    EventLabelLiteral,
 )
-from .coverage_status import assess_coverage
-from .entity import entity_source_for_entry
+from .coverage_status import Coverage, assess_coverage
+from .entity import entity_source_for_entry, scoped_marker_entity_id, scoped_marker_prefix
+from .models import DiagnosticCounts
 from .warning_levels import MAX_FUTURE_SKEW, warning_freshness
 
 if TYPE_CHECKING:
@@ -45,8 +46,6 @@ if TYPE_CHECKING:
 # that it adds to the file. The stored repair does not change. Core 2026.12.2 and
 # earlier releases do not read it (#288). List each placeholder in strings.json.
 ISSUE_KEYS_TO_REDACT: Final[tuple[str, ...]] = ("restore",)
-
-_EVENT_TYPES: frozenset[str] = frozenset(get_args(EventLabelLiteral))
 
 # Snapshot fields whose empty value would read as "no warnings".
 _NEGATIVE_UNPROVEN_KEYS = (
@@ -63,16 +62,7 @@ _NEGATIVE_UNPROVEN_KEYS = (
 _ASSISTANTS = frozenset({"conversation", "cloud.alexa", "cloud.google_assistant"})
 
 
-def _known_types(counts: dict[str, int]) -> dict[str, int]:
-    """Count by known event type, so that no upstream text reaches the file."""
-    known: dict[str, int] = {}
-    for label, count in counts.items():
-        key = label if label in _EVENT_TYPES else "unrecognised"
-        known[key] = known.get(key, 0) + count
-    return known
-
-
-def _freshness_counts(data: CoordinatorData) -> dict[str, int] | None:
+def _freshness_counts(data: CoordinatorData, now: datetime | None) -> dict[str, int] | None:
     """Count the warnings listed for a state by source age at this report.
 
     Only state entries use this: the feed is public and not tied to a place. A
@@ -85,11 +75,15 @@ def _freshness_counts(data: CoordinatorData) -> dict[str, int] | None:
     """
     if data.ambiguous_ids:
         return None
-    now = datetime.now(UTC)
     counts: dict[str, int] = {}
     for incident in data.incidents:
         updated = incident.updated
-        if updated is None or updated.tzinfo is None or updated - now > MAX_FUTURE_SKEW:
+        if (
+            now is None
+            or updated is None
+            or updated.tzinfo is None
+            or updated - now > MAX_FUTURE_SKEW
+        ):
             key = "unknown"
         else:
             key, _ = warning_freshness(updated, now)
@@ -97,13 +91,27 @@ def _freshness_counts(data: CoordinatorData) -> dict[str, int] | None:
     return counts
 
 
-def _is_customised(row: er.RegistryEntry) -> bool:
+def _marker_defaults(row: er.RegistryEntry, scoped: str, source_prefix: str) -> set[str]:
+    """Recognise the generated object ID, not just the collision suffix."""
+    if not row.unique_id.startswith(scoped):
+        # Releases before 0.4.4 could build the ID from the headline.
+        return {slugify(row.unique_id), slugify(row.original_name or row.unique_id)}
+    encoded = row.unique_id.removeprefix(scoped)
+    try:
+        incident_id = bytes.fromhex(encoded).decode()
+    except ValueError:
+        return set()
+    if not incident_id or incident_id.encode().hex() != encoded:
+        return set()
+    requested = f"geo_location.{slugify(source_prefix + incident_id)}"
+    return {scoped_marker_entity_id(requested, row.unique_id).partition(".")[2]}
+
+
+def _is_customised(row: er.RegistryEntry, default_ids: set[str]) -> bool:
     """Return whether a marker row differs from what Home Assistant creates."""
     # Newer Core gives every row a "computed name" alias; older Core gives none.
     computed_name = getattr(er, "COMPUTED_NAME", None)
     default_aliases = [] if computed_name is None else [computed_name]
-    # Releases before 0.4.4 let Home Assistant build the ID from the headline.
-    default_ids = {slugify(row.unique_id), slugify(row.original_name or row.unique_id)}
     object_id = row.entity_id.partition(".")[2]
     return bool(
         row.name is not None
@@ -148,9 +156,10 @@ def _marker_registry_report(
         return report
 
     # SOURCE is the unique ID prefix that v0.1.0 used for every entry.
-    prefixes = (f"{entity_source_for_entry(entry)}_", f"{SOURCE}_")
+    scoped = scoped_marker_prefix(entry.entry_id)
+    prefixes = (f"{entity_source_for_entry(entry)}_", f"{SOURCE}_", scoped)
     current_ids = {
-        f"{prefix}{incident.id}"
+        prefix + (incident.id.encode().hex() if prefix == scoped else incident.id)
         for prefix in prefixes
         for incident in data.incidents + data.containing_incidents
     }
@@ -169,7 +178,9 @@ def _marker_registry_report(
         state = hass.states.get(row.entity_id)
         if row.unique_id in current_ids:
             bucket = "current"
-        elif _is_customised(row) or any(
+        elif not (defaults := _marker_defaults(row, scoped, prefixes[0])):
+            bucket = "unrecognised"
+        elif _is_customised(row, defaults) or any(
             domain not in _ASSISTANTS or set(options) != {"should_expose"}
             for domain, options in row.options.items()
         ):
@@ -217,13 +228,15 @@ async def async_get_config_entry_diagnostics(
         "nearby_count": None,
         "containing_count": None,
         "inside_polygon": None,
+        "rejected_polygon_count": None,
         "incidents_by_type": None,
         "source_freshness": None,
         "source_freshness_population": None,
-        "marker_registry": _marker_registry_report(hass, entry, coordinator),
+        "marker_registry": None,
     }
 
     if coordinator is None:
+        diagnostics["marker_registry"] = _marker_registry_report(hass, entry, None)
         # A disabled or unloaded entry is not retrying, whatever failed before
         failure: str | None = (
             None
@@ -234,6 +247,14 @@ async def async_get_config_entry_diagnostics(
         diagnostics["coverage_reason"] = failure or "not_loaded"
         return diagnostics
 
+    if not coordinator.coverage_config_current:
+        # The coordinator may still describe a different person, area or radius.
+        diagnostics["coverage_status"] = "no_data"
+        diagnostics["coverage_reason"] = "configuration_changed"
+        diagnostics["feed_incomplete"] = True
+        diagnostics["marker_registry"] = _marker_registry_report(hass, entry, None)
+        return diagnostics
+
     data = coordinator.data
     diagnostics["instance_type"] = coordinator.instance_type
     diagnostics["selected_state"] = (
@@ -241,6 +262,26 @@ async def async_get_config_entry_diagnostics(
     )
     diagnostics["last_refresh_succeeded"] = coordinator.last_update_success
     coverage = assess_coverage(coordinator)
+    live_available: bool | None = None
+    marker_coordinator: ABCEmergencyCoordinator | None = coordinator
+    if coverage.counts_basis == "latest_check" and (gap := coordinator.diagnostics_publication_gap):
+        # Keep published positives. Do not inspect the uncommitted candidate.
+        coverage = Coverage("incomplete", gap, "earlier_check")
+        marker_coordinator = None
+    if coordinator.instance_type == INSTANCE_TYPE_PERSON:
+        live_available, matches = coordinator.person_diagnostics_location()
+        if not matches:
+            # This is a download-time location observation, not a refresh.
+            # Keep the recorded cause of an actual failed refresh intact.
+            if (
+                coordinator.last_update_success
+                and data is not None
+                and (data.location_available or live_available)
+            ):
+                code = "location_unverified" if live_available else "location_unavailable"
+                coverage = Coverage(code, code, "earlier_check")
+            marker_coordinator = None
+    diagnostics["marker_registry"] = _marker_registry_report(hass, entry, marker_coordinator)
     diagnostics["coverage_status"] = coverage.status
     diagnostics["coverage_reason"] = coverage.reason
     # Never False: completeness cannot be proven while #282 is open
@@ -248,16 +289,27 @@ async def async_get_config_entry_diagnostics(
 
     basis = coverage.counts_basis
     if data is not None:
-        diagnostics["location_available"] = data.location_available
+        diagnostics["location_available"] = (
+            live_available if live_available is not None else data.location_available
+        )
         seen = coordinator.seen_snapshot
         if seen is not None and not (data.total_count or data.containing_incidents):
             # This snapshot lists none: keep reporting the earlier warnings
-            data, basis = seen, "earlier_check"
-        diagnostics["total_count"] = data.total_count
-        diagnostics["nearby_count"] = data.nearby_count
-        diagnostics["containing_count"] = len(data.containing_incidents)
-        diagnostics["inside_polygon"] = data.inside_polygon
-        diagnostics["incidents_by_type"] = _known_types(data.incidents_by_type)
+            summary, basis = seen, "earlier_check"
+        else:
+            summary = DiagnosticCounts.from_data(data)
+        diagnostics["total_count"] = summary.total_count
+        diagnostics["nearby_count"] = summary.nearby_count
+        diagnostics["containing_count"] = summary.containing_count
+        diagnostics["inside_polygon"] = summary.inside_polygon
+        diagnostics["incidents_by_type"] = dict(summary.incidents_by_type)
+        if (
+            coordinator.instance_type != INSTANCE_TYPE_STATE
+            and basis in ("latest_check", "unconfirmed")
+            and data.location_available
+        ):
+            # All fetched states, wherever the boundary is. Never which or where.
+            diagnostics["rejected_polygon_count"] = data.rejected_polygon_count
         # Only the latest successful check has tracked provenance. A retained,
         # merged or earlier snapshot, or one with a gap, is withheld.
         if (
@@ -265,7 +317,7 @@ async def async_get_config_entry_diagnostics(
             and basis == "latest_check"
             and coordinator.instance_type == INSTANCE_TYPE_STATE
         ):
-            counts = _freshness_counts(data)
+            counts = _freshness_counts(data, coordinator.source_age_clock())
             if counts:
                 diagnostics["source_freshness"] = counts
                 diagnostics["source_freshness_population"] = "listed_records_after_state_filter"

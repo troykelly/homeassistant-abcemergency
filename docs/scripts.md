@@ -1,6 +1,6 @@
 # Scripts Guide
 
-Ready-to-use Home Assistant scripts for emergency response with ABC Emergency.
+Home Assistant script examples for ABC Emergency. **Do not use Emergency Briefing.**
 
 Scripts are reusable sequences of actions that can be triggered by automations, buttons, voice commands, or the UI.
 
@@ -8,366 +8,70 @@ Scripts are reusable sequences of actions that can be triggered by automations, 
 
 ## Emergency Briefing Script
 
-Get a spoken summary of current emergency conditions.
+> [!WARNING]
+> **Do not use Emergency Briefing.** Check official warnings and follow your
+> local emergency services' instructions. The script can say “No active
+> emergencies” even when a hazard covers a zone or person. The incident centre
+> can be outside the search radius. Incomplete data can also hide a hazard.
 
-```yaml
-script:
-  emergency_briefing:
-    alias: "Emergency Briefing"
-    description: "Announce current emergency status"
-    sequence:
-      - choose:
-          # Emergency Warning active
-          - conditions:
-              - condition: state
-                entity_id: binary_sensor.abc_emergency_home_emergency_warning
-                state: "on"
-            sequence:
-              - service: tts.google_translate_say
-                target:
-                  entity_id: media_player.living_room_speaker
-                data:
-                  message: >
-                    Emergency Warning in effect.
-                    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-                    at {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-                    is {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres
-                    to the {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}.
-                    Total incidents nearby: {{ states('sensor.abc_emergency_home_nearby_incidents') }}.
-                    You may need to act immediately.
+If you copied this example, stop calling it from automations, voice routines
+and dashboard buttons. Check for renamed copies too. Keep other warning
+channels active. Updating the integration does not change your copies.
+Track the [briefing fix](https://github.com/troykelly/homeassistant-abcemergency/issues/281).
 
-          # Watch and Act active. Name notification_incident (official tier
-          # first), never nearest_incident directly: the nearest incident of
-          # any severity can be an untiered hazard, not the tiered one that
-          # triggered this branch (issue #193).
-          - conditions:
-              - condition: state
-                entity_id: binary_sensor.abc_emergency_home_watch_and_act
-                state: "on"
-            sequence:
-              - service: tts.google_translate_say
-                target:
-                  entity_id: media_player.living_room_speaker
-                data:
-                  message: >
-                    {% set i = state_attr('sensor.abc_emergency_home_nearest_incident', 'notification_incident') or {} %}
-                    Watch and Act warning in effect.
-                    {{ i.get('event_type') }}
-                    is {{ i.get('distance_km') }} kilometres away.
-                    Stay alert and prepare to take action.
-                    Total incidents nearby: {{ states('sensor.abc_emergency_home_nearby_incidents') }}.
-
-          # Untiered extreme hazard: a nearby incident is extreme with no official AWS tier.
-          # Never announce "no active emergencies" here (issue #171).
-          # Runs before Advice so a separate Advice incident cannot mask it with
-          # "Stay informed". An extreme incident with an official tier, such as
-          # Advice, does not match and keeps its own announcement below.
-          - conditions:
-              - condition: state
-                entity_id: binary_sensor.abc_emergency_home_active_alert
-                state: "on"
-              - condition: state
-                entity_id: sensor.abc_emergency_home_highest_hazard_severity
-                state: "extreme"
-              - condition: template
-                value_template: >-
-                  {{ (state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') or [])
-                     | selectattr('hazard_severity', 'eq', 'extreme')
-                     | rejectattr('official_warning_tier') | list | count > 0 }}
-            sequence:
-              - service: tts.google_translate_say
-                target:
-                  entity_id: media_player.living_room_speaker
-                data:
-                  message: >
-                    Urgent: an extreme hazard is active near your location, but no official
-                    warning level has been confirmed. Check the source instructions now
-                    and follow official advice from the issuing authority.
-
-          # Advice active
-          - conditions:
-              - condition: state
-                entity_id: binary_sensor.abc_emergency_home_advice
-                state: "on"
-            sequence:
-              - service: tts.google_translate_say
-                target:
-                  entity_id: media_player.living_room_speaker
-                data:
-                  message: >
-                    Emergency Advice in effect.
-                    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-                    is {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres away.
-                    Stay informed and monitor conditions.
-
-          # Alert sensor unavailable: the state is unknown, never "no emergencies" (issue #190).
-          - conditions:
-              - condition: state
-                entity_id: binary_sensor.abc_emergency_home_active_alert
-                state:
-                  - "unavailable"
-                  - "unknown"
-            sequence:
-              - service: tts.google_translate_say
-                target:
-                  entity_id: media_player.living_room_speaker
-                data:
-                  message: >
-                    Emergency status is unknown. The alert sensor is unavailable.
-                    Check the ABC Emergency integration and official sources now.
-
-        # No active alerts (alert sensor is off)
-        default:
-          - service: tts.google_translate_say
-            target:
-              entity_id: media_player.living_room_speaker
-            data:
-              message: >
-                No active emergencies near your location.
-                {{ states('sensor.abc_emergency_nsw_incidents_total') }} incidents are
-                currently active across New South Wales.
-```
+The example has been withdrawn. To find copies, search your scripts for
+`script.emergency_briefing`, the alias `Emergency Briefing` or the spoken line
+“No active emergencies near your location.” A renamed or edited copy may not
+match those words. Check what your routines actually call. Do not run the
+script to test it.
 
 ---
 
 ## Evacuation Checklist Trigger
 
-Activate a checklist and notification sequence when evacuation might be needed.
+**Do not use Evacuation Checklist or copies.** Check official warnings and
+follow your local emergency services’ instructions. You can be inside an
+Emergency Warning polygon while the script says the emergency is hundreds
+of kilometres away. Nearest Incident measures distance to an incident centre,
+not the warning boundary. It may even refer to a different incident.
 
-```yaml
-script:
-  evacuation_checklist:
-    alias: "Evacuation Checklist"
-    description: "Trigger evacuation preparation checklist"
-    sequence:
-      # Turn on bright lights throughout the house
-      - service: light.turn_on
-        target:
-          entity_id:
-            - light.living_room
-            - light.bedroom
-            - light.hallway
-            - light.garage
-        data:
-          brightness: 255
-          color_temp_kelvin: 6500
-
-      # Announce the checklist
-      - service: tts.google_translate_say
-        target:
-          entity_id: media_player.living_room_speaker
-        data:
-          message: >
-            Attention. Evacuation may be required.
-            Emergency is {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres away.
-            Beginning evacuation checklist.
-
-      - delay: "00:00:05"
-
-      # Send detailed checklist to phones
-      - service: notify.family_group
-        data:
-          title: "EVACUATION CHECKLIST"
-          message: |
-            Emergency is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away.
-
-            Immediate actions:
-            [ ] Close all windows and doors
-            [ ] Move cars to driveway, facing out
-            [ ] Fill bathtubs and sinks with water
-            [ ] Locate important documents
-
-            Grab:
-            [ ] Medications
-            [ ] Phone chargers
-            [ ] Cash/cards
-            [ ] Pet supplies
-            [ ] Emergency kit
-
-            Before leaving:
-            [ ] Turn off gas
-            [ ] Unlock gates
-            [ ] Inform neighbors
-          data:
-            priority: high
-
-      - delay: "00:00:02"
-
-      # Announce key items
-      - service: tts.google_translate_say
-        target:
-          entity_id: media_player.living_room_speaker
-        data:
-          message: >
-            Step 1. Close all windows and doors.
-            Step 2. Move cars to driveway, facing out for quick exit.
-            Step 3. Fill bathtubs with water.
-            Step 4. Gather medications, documents, and emergency kit.
-            Step 5. Put pets in carriers.
-            Monitor ABC Emergency for updates.
-```
+Disable the automation that calls `script.evacuation_checklist`. Check for
+renamed copies, voice routines and the **Evacuate** button. The script gives
+the same checklist regardless of the authority’s instructions. Do not run it
+to test it. Keep other warning channels active. Updating the integration does
+not change your copies.
 
 ---
 
 ## Family Location Check
 
-Check and announce the status of all family members.
+**Do not use Family Location Check or copies.** The withdrawn script can send
+“Clear” to the group while a person is inside a warning polygon. Person Active
+Alert can be `off` when the incident centre is outside the configured radius.
 
-```yaml
-script:
-  family_location_check:
-    alias: "Family Location Check"
-    description: "Check emergency status for all family members"
-    sequence:
-      - service: notify.family_group
-        data:
-          title: "Family Emergency Check"
-          message: |
-            Current emergency status for family:
-
-            🏠 Home: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') else ('Clear' if is_state('binary_sensor.abc_emergency_home_active_alert', 'off') else 'Unknown') }}
-            {% if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') %}
-            Nearest: {{ states('sensor.abc_emergency_home_nearest_incident') }}km
-            {% endif %}
-
-            👨 Dad: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') else ('Clear' if is_state('binary_sensor.abc_emergency_dad_active_alert', 'off') else 'Unknown') }}
-            {% if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') %}
-            Nearest: {{ states('sensor.abc_emergency_dad_nearest_incident') }}km
-            {% endif %}
-
-            👩 Mum: {{ 'ALERT' if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') else ('Clear' if is_state('binary_sensor.abc_emergency_mum_active_alert', 'off') else 'Unknown') }}
-            {% if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') %}
-            Nearest: {{ states('sensor.abc_emergency_mum_nearest_incident') }}km
-            {% endif %}
-
-            Reply with your status.
-```
+Check for `family_location_check`, the notification title “Family Emergency Check”
+and renamed copies. Stop calling this example from automations and dashboards.
+Updating the integration does not change your copies. Check current warnings
+from your emergency authority. See also the [withdrawn family sensor](advanced.md#family-safety-status-sensor).
 
 ---
 
 ## Emergency Mode Activation
 
-Activate a house-wide "emergency mode" with multiple actions.
+**Disable copies of Emergency Mode On and Emergency Mode Off.** Check official warnings
+and follow your local emergency services’ instructions. These scripts change
+household settings, not the status of a warning.
 
-```yaml
-script:
-  emergency_mode_on:
-    alias: "Emergency Mode On"
-    description: "Activate emergency mode for the house"
-    sequence:
-      # Set an input boolean to track mode
-      - service: input_boolean.turn_on
-        target:
-          entity_id: input_boolean.emergency_mode
+- `script.emergency_mode_on` uses Nearest Incident. Even inside a warning
+  polygon, it can announce a distance of hundreds of kilometres or send
+  details of a different incident.
+- `script.emergency_mode_off` restores lighting and announces a return to
+  normal operations without checking for warnings. The old **All Clear**
+  button calls this script. It cannot tell you whether the danger has passed.
 
-      # Flash exterior lights to alert neighbors
-      - repeat:
-          count: 3
-          sequence:
-            - service: light.turn_on
-              target:
-                entity_id: light.front_porch
-              data:
-                color_name: red
-                brightness: 255
-            - delay: "00:00:01"
-            - service: light.turn_off
-              target:
-                entity_id: light.front_porch
-            - delay: "00:00:01"
-
-      # Leave exterior lights on red
-      - service: light.turn_on
-        target:
-          entity_id:
-            - light.front_porch
-            - light.back_porch
-        data:
-          color_name: red
-          brightness: 255
-
-      # Interior lights bright white
-      - service: light.turn_on
-        target:
-          entity_id:
-            - light.living_room
-            - light.kitchen
-            - light.hallway
-        data:
-          brightness: 255
-          color_temp_kelvin: 6500
-
-      # Turn on all TVs to ABC
-      - service: media_player.turn_on
-        target:
-          entity_id: media_player.living_room_tv
-
-      # Announce
-      - service: tts.google_translate_say
-        target:
-          entity_id: media_player.living_room_speaker
-        data:
-          message: >
-            Emergency mode activated.
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-            detected {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres away.
-            Check TV for updates.
-
-      # Notify everyone
-      - service: notify.family_group
-        data:
-          title: "EMERGENCY MODE ACTIVATED"
-          message: >
-            Home is now in emergency mode.
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away.
-          data:
-            priority: critical
-
-  emergency_mode_off:
-    alias: "Emergency Mode Off"
-    description: "Deactivate emergency mode"
-    sequence:
-      - service: input_boolean.turn_off
-        target:
-          entity_id: input_boolean.emergency_mode
-
-      # Restore normal lighting
-      - service: light.turn_on
-        target:
-          entity_id:
-            - light.front_porch
-            - light.back_porch
-        data:
-          color_temp_kelvin: 3000
-          brightness: 128
-
-      - service: scene.turn_on
-        target:
-          entity_id: scene.evening_lighting
-
-      # Announce all clear
-      - service: tts.google_translate_say
-        target:
-          entity_id: media_player.living_room_speaker
-        data:
-          message: >
-            Emergency mode deactivated. Returning to normal operations.
-
-      - service: notify.family_group
-        data:
-          title: "Emergency Mode Off"
-          message: "Home has returned to normal mode. Stay safe."
-```
-
-**Supporting input_boolean:**
-
-```yaml
-input_boolean:
-  emergency_mode:
-    name: Emergency Mode
-    icon: mdi:alert-circle
-```
+Remove calls from automations, dashboard buttons and voice routines. Check for
+renamed copies too. Keep other warning channels active. Updating the integration
+does not change your copies.
 
 ---
 
@@ -427,56 +131,13 @@ script:
 
 ## Emergency Info Summary
 
-Generate a comprehensive emergency summary for sharing.
-
-```yaml
-script:
-  emergency_summary:
-    alias: "Generate Emergency Summary"
-    description: "Create a text summary of current emergency conditions"
-    fields:
-      notify_target:
-        description: "Notification service to send summary to"
-        example: "notify.mobile_app_your_phone"
-    sequence:
-      - service: "{{ notify_target }}"
-        data:
-          title: "Emergency Summary - {{ now().strftime('%H:%M %d/%m') }}"
-          message: |
-            === ABC EMERGENCY SUMMARY ===
-
-            🏠 HOME STATUS
-            {% if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') %}
-            ⚠️ ACTIVE ALERT
-            Nearest: {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            Distance: {{ states('sensor.abc_emergency_home_nearest_incident') }}km {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
-            Level: {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'alert_level') }}
-            Type: {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-            {% elif is_state('binary_sensor.abc_emergency_home_active_alert', 'off') %}
-            ✅ No active alerts near home
-            {% else %}
-            ❔ Alert status unknown: the alert sensor is unavailable (issue #190)
-            {% endif %}
-
-            📊 STATE OVERVIEW (NSW)
-            Total Incidents: {{ states('sensor.abc_emergency_nsw_incidents_total') }}
-            Bushfires: {{ states('sensor.abc_emergency_nsw_bushfires') }}
-            Floods: {{ states('sensor.abc_emergency_nsw_floods') }}
-            Storms: {{ states('sensor.abc_emergency_nsw_storms') }}
-            Highest Level: {{ states('sensor.abc_emergency_nsw_highest_alert_level') }}
-
-            🔗 More info: abc.net.au/emergency
-
-            Generated: {{ now().strftime('%Y-%m-%d %H:%M:%S') }}
-```
-
-**Usage:**
-
-```yaml
-service: script.emergency_summary
-data:
-  notify_target: notify.mobile_app_your_phone
-```
+**Do not use Generate Emergency Summary** (`script.emergency_summary`).
+Check official warnings. If you adapted this script to a Person entry, it
+can send “No active alerts near home” while the person is inside a warning
+polygon. With a Zone or Person entry, the nearest incident in the message
+may not be the warning covering that location. Stop calling copies and
+check automations that send or share these summaries. Integration updates
+do not change copied scripts.
 
 ---
 
@@ -598,19 +259,10 @@ script:
 
 ## Using Scripts in Automations
 
-Trigger scripts from automations:
-
-```yaml
-automation:
-  - id: abc_emergency_trigger_evacuation
-    alias: "Trigger Evacuation Checklist on Emergency"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        to: "on"
-    action:
-      - service: script.evacuation_checklist
-```
+**Disable Trigger Evacuation Checklist on Emergency**
+(`abc_emergency_trigger_evacuation`). It calls the withdrawn
+[Evacuation Checklist](#evacuation-checklist-trigger) when Emergency Warning
+turns on. Check for renamed automations that call the script.
 
 ---
 
@@ -618,76 +270,28 @@ automation:
 
 ### Google Assistant / Alexa
 
-Create a routine that calls your script:
+**Do not use Emergency Briefing.** It can give a false all-clear.
+Remove this call from existing routines. [Read the warning](#emergency-briefing-script).
 
-```yaml
-# In configuration.yaml, expose the script:
-homeassistant:
-  customize:
-    script.emergency_briefing:
-      google_assistant_type: script
-      google_assistant_name: Emergency Briefing
-```
-
-Then say: "Hey Google, activate Emergency Briefing"
+Check for scripts exposed to Google Assistant or Alexa under a different name.
 
 ### With Assist
 
-```yaml
-intent_script:
-  EmergencyBriefing:
-    speech:
-      text: "Getting emergency briefing"
-    action:
-      - service: script.emergency_briefing
-```
+**Do not use Emergency Briefing.** Remove this call from existing intents.
+
+Check for the `EmergencyBriefing` intent and any aliases.
 
 ---
 
 ## Script Dashboard Card
 
-Create a dashboard card with emergency scripts:
+**Do not use Emergency Briefing.** It can give a false all-clear.
+Remove the Briefing button from existing cards. [Read the warning](#emergency-briefing-script).
 
-```yaml
-type: vertical-stack
-cards:
-  - type: markdown
-    content: |
-      ## Emergency Scripts
-      Tap to activate emergency procedures
-  - type: horizontal-stack
-    cards:
-      - type: button
-        entity: script.emergency_briefing
-        name: Briefing
-        icon: mdi:bullhorn
-        tap_action:
-          action: call-service
-          service: script.emergency_briefing
-      - type: button
-        entity: script.evacuation_checklist
-        name: Evacuate
-        icon: mdi:exit-run
-        tap_action:
-          action: call-service
-          service: script.evacuation_checklist
-  - type: horizontal-stack
-    cards:
-      - type: button
-        entity: script.emergency_mode_on
-        name: Emergency On
-        icon: mdi:alert
-        tap_action:
-          action: call-service
-          service: script.emergency_mode_on
-      - type: button
-        entity: script.emergency_mode_off
-        name: All Clear
-        icon: mdi:check-circle
-        tap_action:
-          action: call-service
-          service: script.emergency_mode_off
-```
+Remove the **Evacuate** button that runs the withdrawn
+[Evacuation Checklist](#evacuation-checklist-trigger). The old **All Clear**
+button only runs `script.emergency_mode_off`. It does not check whether a
+warning has ended. Remove that button and check official warnings.
 
 ---
 

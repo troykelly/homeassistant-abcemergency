@@ -5,10 +5,9 @@ ideal for automations and notifications.
 
 Binary sensors are created for all instance types (state, zone, person).
 For state instances, the sensors indicate if any alert is active in the state.
-For zone instances, active_alert is on when the monitored point is inside an
-incident polygon or an incident centroid is within configured radii. For person
-instances, active_alert follows the configured radii only; warning-level sensors
-also account for polygon containment.
+For zone and person instances, active_alert is on when the monitored point is
+inside an incident polygon or an incident centroid is within configured radii.
+Warning-level sensors also account for polygon containment.
 """
 
 from __future__ import annotations
@@ -28,7 +27,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import DOMAIN, INSTANCE_TYPE_PERSON, INSTANCE_TYPE_STATE, INSTANCE_TYPE_ZONE, AlertLevel
 from .coordinator import ABCEmergencyCoordinator
 from .entity import ABCEmergencyEntity, entity_source_for_entry
-from .models import CoordinatorData, EmergencyIncident
+from .models import CoordinatorData, EmergencyIncident, notice_time_attributes
 from .warning_levels import format_warning_age, warning_status_label
 
 if TYPE_CHECKING:
@@ -93,6 +92,7 @@ def _binary_incident_groups(data: CoordinatorData) -> _BinaryIncidentGroups:
                     "event_type": incident.event_type,
                     "instructions": incident.instructions,
                     "warning_url": incident.warning_url,
+                    **notice_time_attributes(incident),
                 },
             )
         )
@@ -113,6 +113,7 @@ def _binary_incident_groups(data: CoordinatorData) -> _BinaryIncidentGroups:
                 "warning_status": warning_status_label(incident.warning_freshness),
                 "instructions": incident.instructions,
                 "warning_url": incident.warning_url,
+                **notice_time_attributes(incident),
             }
         )
     combined_ordered = (*data.incidents, *data.containing_incidents)
@@ -244,18 +245,14 @@ def _is_active_alert(data: CoordinatorData) -> bool:
     """Check if there's an active alert in the monitored area.
 
     State mode: any incident in the state.
-    Zone mode (issue #177): the monitored point is inside any incident polygon
-    (containing_count > 0) or any incident centroid is within its radius
-    (nearby_count > 0).
-    Person mode: active_alert follows the configured radius only; warning-level
-    binaries include an incident whose polygon contains the monitored point.
+    Zone and Person mode (issues #177, #278): the monitored point is inside any
+    incident polygon (containing_count > 0) or any incident centroid is within
+    its radius (nearby_count > 0).
     """
     if data.instance_type == INSTANCE_TYPE_STATE:
         return data.total_count > 0
     nearby = data.nearby_count is not None and data.nearby_count > 0
-    if data.instance_type == INSTANCE_TYPE_ZONE:
-        return nearby or bool(data.containing_incidents)
-    return nearby
+    return nearby or bool(data.containing_incidents)
 
 
 # Sensors for all instance types (based on highest_alert_level which works for all)
@@ -471,16 +468,31 @@ class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
             attrs = self.entity_description.attr_fn(self.data)
             # Add containing_entity_ids for any sensor with an incidents list
             if "incidents" in attrs:
-                attrs["containing_entity_ids"] = self._marker_entity_ids(attrs["incidents"])
+                # An unmatched marker shows the nearby observation, not proof of
+                # containment. Keep the sensor and incident attributes positive.
+                attrs["containing_entity_ids"] = self._marker_entity_ids(
+                    [
+                        incident
+                        for incident in attrs["incidents"]
+                        if incident["id"] not in self.data.unmatched_containment_marker_ids
+                    ]
+                )
             return attrs
         return None
 
 
 class ABCEmergencyPersonBinarySensor(ABCEmergencyBinarySensor):
-    """Person-mode binary sensor with distance attributes excluded from Recorder."""
+    """Keep Person proximity and incident references live but out of Recorder attributes."""
 
     _unrecorded_attributes = ABCEmergencyBinarySensor._unrecorded_attributes | frozenset(
-        {"nearest_distance_km", "nearest_direction"}
+        {
+            "friendly_name",
+            "nearest_distance_km",
+            "nearest_direction",
+            "nearest_headline",
+            "headline",
+            "containing_entity_ids",
+        }
     )
 
 

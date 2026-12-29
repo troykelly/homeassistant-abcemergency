@@ -7,6 +7,27 @@ from pathlib import Path
 DOCS = Path(__file__).parents[1] / "docs"
 
 
+def test_containment_imports_distinguish_the_blueprint_from_the_yaml_example() -> None:
+    """Warn before either import; the example alone omits the fallback action."""
+    for guide, heading in (
+        ("automations.md", "### Critical Alert: Inside Emergency Warning Zone"),
+        ("containment-safety.md", "### Maximum Urgency: Inside Emergency Warning Zone"),
+    ):
+        text = (DOCS / guide).read_text(encoding="utf-8")
+        before_import, badge, _ = text.partition("abc_emergency_inside_emergency_warning.yaml)")
+        assert badge
+        advice = before_import.split("| Blueprint | Description | Import |")[-2][-850:]
+        assert "Inside Emergency Warning" in advice
+        assert "incident ID" in advice
+        assert "official warnings" in advice
+        example = text.split(heading, 1)[1].split("```yaml", 1)[0]
+        assert "imported blueprint" in example
+        assert "omits the button" in example
+        assert "warning_url" in example
+    guide = (DOCS / "automations.md").read_text(encoding="utf-8")
+    assert "does not verify that the page matches the incident" in guide
+
+
 def test_notification_guide_has_companion_manual_setup_without_a_test_send() -> None:
     """Manual setup steps configure Companion, but never send a notification."""
     text = (DOCS / "notifications.md").read_text(encoding="utf-8")

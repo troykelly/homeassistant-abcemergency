@@ -102,9 +102,38 @@ If **Settings → Marketplace** is missing, check that you are an administrator 
 
 ## Entity Issues
 
+### Warning age unknown after a clock correction
+
+Check the host clock and time synchronisation. If the clock moves behind a
+previous age check, `warning_freshness` can be `unknown` even with an `updated`
+timestamp. Newly processed reports and State diagnostics resume age estimates
+when the clock catches up. If the clock was a day ahead, this can take a day.
+The last check time is held in memory per entry and resets on reload or restart.
+Reports retained during incomplete checks can still show their earlier age and
+label. Neither an unknown age nor a retained label confirms safety. Check official warnings.
+
+### What Data Check tells you
+
+Each entry has a **Data Check** sensor. Open **Settings → Devices & services → ABC Emergency**, open the device, and look under **Diagnostic**. It says if the last check read all the data. It does not say if you are in danger.
+
+| Data Check | What to do |
+|---|---|
+| First check running | Wait a minute. If it does not change, look in **Settings → System → Logs**. |
+| All data read | Nothing to repair. There can still be warnings: read them as usual. |
+| Feed check incomplete | Check your local emergency service. The next check, usually within 5 minutes, can repair this. If it stays, [download diagnostics](#download-diagnostics) and look up the [coverage code](#coverage-codes). |
+| Check failed | Check your local emergency service. Check that Home Assistant has internet access and can open `www.abc.net.au`. The integration tries again by itself. |
+| No recent check | Check your local emergency service. Other entities can show old values. Reload the entry. If it comes back, open the entry menu, **System options**, and see if polling for changes is switched off. |
+| Location not checked: No position | Check that the person has a device that shares its position. If you deleted the person, reconfigure the entry. |
+| Location not checked: Position changed, waiting for the next check | Wait for the next check. This is normal for a person who is moving. |
+| Location not checked: Outside the area that ABC Emergency reports on | Use a local warning service. Nothing is checked until the person comes back. |
+
+If the first check has not succeeded, Data Check is the only sensor with a result. For full details, see [data_check](entities.md#data_check).
+
 ### Entities Show "Unknown" or "Unavailable"
 
 **Symptom:** Sensors show `unknown` or `unavailable` instead of values.
+
+Look at [Data Check](#what-data-check-tells-you) first. It gives the reason.
 
 [![Open Developer Tools States](https://my.home-assistant.io/badges/developer_states.svg)](https://my.home-assistant.io/redirect/developer_states/)
 
@@ -257,13 +286,75 @@ The ABC Emergency API doesn't appear to have strict rate limits, but:
 **Example with error handling:**
 
 ```yaml
-message: >
-  {% if states('sensor.abc_emergency_home_nearest_incident') not in ['unknown', 'unavailable'] %}
-    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-    is {{ states('sensor.abc_emergency_home_nearest_incident') }}km away
-  {% else %}
-    No active incidents
-  {% endif %}
+# For Zone and Person entries. A State entry has no Warning State sensor:
+# this example then says that its sensors cannot be found.
+# Test each template in Developer Tools > Template before you rely on it:
+# a template error sends no notification.
+action:
+  - variables:
+      e: abc_emergency_home_  # the start of your ABC Emergency entity IDs; also change notify.mobile_app_phone below to your notify service
+      ws: "{{ 'sensor.' ~ e ~ 'warning_state' }}"
+      lc: "{{ 'sensor.' ~ e ~ 'last_successful_feed_check' }}"
+      z: "{{ 'binary_sensor.' ~ e ~ 'inside_emergency_zone' }}"
+      at: "{{ states(lc) | as_timestamp(0) }}"
+      when: >-
+        {{ at | timestamp_custom('%-I:%M %p' if at | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}
+      complete: >-
+        {{ at > 0 and -120 <= now().timestamp() - at < 600
+           and is_state_attr(ws, 'location_available', true)
+           and is_state_attr(ws, 'feed_complete', true) }}
+      reason: >-
+        {{ 'The last check time is ahead of the Home Assistant clock.' if at > 0 and now().timestamp() - at < -120
+           else 'No complete check since ' ~ when ~ '.' if at > 0 and now().timestamp() - at >= 600
+           else 'The last check is not confirmed complete.' }}
+      reported: "{{ is_state(ws, 'inside') or state_attr(ws, 'inside_count') | int(0) > 0 or is_state(z, 'on') }}"
+      clear: "{{ complete and is_state(z, 'off') and states(ws) in ['none', 'nearby'] }}"
+      covering: >-
+        {%- set ns = namespace(lines=[], ids=[]) -%}
+        {%- set items = (state_attr(z, 'incidents') or []) | select('mapping') | list if is_state(z, 'on') else [] -%}
+        {%- for k in ['Emergency Warning', 'Watch and Act', 'Advice', 'other'] -%}
+        {%- for i in items if (i.official_warning_tier if i.official_warning_tier in ['Emergency Warning', 'Watch and Act', 'Advice'] else 'other') == k and (not i.id or i.id not in ns.ids) -%}
+        {%- set ns.ids = ns.ids + [i.id] -%}
+        {%- set lvl = i.official_warning_tier if k != 'other' else 'No official level confirmed' -%}
+        {%- set ns.lines = ns.lines + ['- ' ~ lvl ~ ': ' ~ (i.headline or 'Unnamed incident')] -%}
+        {%- endfor -%}
+        {%- endfor -%}
+        {{ ns.lines }}
+      since: >-
+        {{ (as_timestamp(states[z].last_changed) | timestamp_custom('%-d %b %-I:%M %p')) if is_state(z, 'on') else '' }}
+      cover_head: >-
+        {{ ['The location checked at ' ~ when ~ ' is inside ' ~ ('an incident area:' if covering | count == 1 else covering | count ~ ' incident areas:')]
+           if complete and covering else
+           ['Since ' ~ since ~ ', the checked location has been reported inside an incident area:'] if covering else
+           ['The checked location is reported inside an incident area, but the details could not be read.'] if reported else [] }}
+      ongoing: "{{ [] if not reported or (complete and covering) else ['', 'Treat this as current until an official update says that it has ended.'] }}"
+      nothing: >-
+        {{ 'Nothing listed for the location checked at ' ~ when ~ '. This does not confirm that you are safe.'
+           ~ ' If that location has changed, the new one has not been checked.' }}
+      s: "{{ 'sensor.' ~ e ~ 'nearest_incident' }}"
+      covers: "{{ state_attr(s, 'contains_point') == true }}"
+      closest: >-
+        {%- set dist = "Inside this incident's area" if covers else (states(s) | float(0) | round(1) ~ ' km ' ~ (state_attr(s, 'direction') or '')) | trim -%}
+        {{ ('Closest incident: ' if complete else 'Closest incident in this list: ') ~ (state_attr(s, 'headline') or 'Unnamed incident') ~ ' (' ~ dist ~ ') - ' ~ (state_attr(s, 'official_warning_tier') if state_attr(s, 'official_warning_tier') in ['Emergency Warning', 'Watch and Act', 'Advice'] else 'No official level confirmed') ~ '.' }}
+      lost: "{{ [lc, ws, z, s] | reject('in', expand([lc, ws, z, s]) | map(attribute='entity_id') | list) | list }}"
+      unknown: >-
+        {{ 'Status not known. This automation cannot find ' ~ lost | join(', ') ~ '. Check the e: line at the top of its variables, and that those entities are enabled.'
+           if lost else 'Status not known. ' ~ reason }}
+      official: "Check official warnings: https://www.abc.net.au/emergency"
+  - service: notify.mobile_app_phone
+    data:
+      title: Nearest incident
+      message: >-
+        {{ (cover_head + covering + ongoing
+             + ([unknown] if lost else [])
+             + ([] if lost and lost != [lc] else
+                (([] if complete else ['This may not be the nearest incident. ' ~ reason])
+                 + (['The incident below does not cover the checked location.'] if reported and not covers else [])
+                 + [closest]
+                 + ([] if reported or covers else ['A more serious one may be further away.'])) if states(s) | is_number else
+                ([] if complete else ['Other incidents may not be listed. ' ~ reason]) if reported else
+                [] if lost else [nothing] if clear and is_state(s, 'unknown') and is_state(ws, 'none') else [unknown])
+             + [official]) | join('\n') }}
 ```
 
 ---
@@ -366,11 +457,21 @@ The `data` section of this file contains only status information:
 
 The `data` section does not contain coordinates, zone or person names, person entity IDs, incident IDs, headlines, or raw upstream data.
 
-**The statements above are about the `data` section only, not the whole file. Share only the `data` section.** Home Assistant adds other sections. On some versions, an `issues` section holds every ABC Emergency repair in the file of every entry. A "setup needs restoring" repair there can name the areas of another entry and holds its entry ID ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288)).
+**Do not share the original download.** The statements above are about the `data` section only. Home Assistant adds other sections. On some versions, an `issues` section holds every ABC Emergency repair in the file of every entry. A "setup needs restoring" repair there can name the areas of another entry and holds its entry ID ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288)).
 
 This integration asks Home Assistant to redact the area names in that section. Home Assistant 2026.12.2 and earlier releases ignore the request. The change that reads it is in the Home Assistant development code ([home-assistant/core#196585](https://github.com/home-assistant/core/pull/196585)). The entry ID stays in the section even then.
 
-Before you share anything from a diagnostics file, delete everything except the `data` section. Your repair in Home Assistant does not change.
+### Create an offline summary for sharing
+
+If you choose to share diagnostics, use the standalone script from this repository. Download the ABC Emergency diagnostics file and keep it private. On your computer, with Python 3 installed, run this in a shell from the repository directory (replace the input path with your download):
+
+```sh
+python3 -I scripts/diagnostics_summary.py < "path/to/diagnostics.json"
+```
+
+The script prints only the coverage status and reason codes, `loaded`, and the `last_refresh_succeeded` and `feed_incomplete` flags when known. It omits `selected_state`, incident counts, and marker registry details. It does not upload anything, write files, or modify the download or any Home Assistant repair. It accepts UTF-8 downloads up to 1 MiB with a recognized structure and coverage codes, but cannot verify where a file came from. If it reports an error, keep the original private.
+
+Review the printed JSON before sharing it. This is an optional local summary of the `data` section. It does not fix the upstream Home Assistant download or make the original file safe to share.
 
 ### Coverage codes
 
@@ -380,14 +481,20 @@ Before you share anything from a diagnostics file, delete everything except the 
 |---|---|---|
 | `completeness_unverified` | `completeness_unverified` | Nothing to repair. Still follow official warnings. |
 | `incomplete` | `data_incomplete` | A state request or some records could not be read. Check your local emergency service. |
+| `incomplete` | `publication_pending` | A newer Zone, Person or State check is not published yet. A location check can still be waiting for other states or preparing polygons. Counts and refresh success still describe the earlier check. State source freshness is withheld. Check official warnings and download again after the refresh finishes. An existing feed failure or partial report keeps its own reason. Older offline summary scripts may reject this code. |
+| `incomplete` | `publication_cancelled` | A Zone, Person or State check was cancelled before publication. Older Home Assistant versions can still report success for the previous check. Counts are from that earlier check. Follow official warnings and download again after the next successful refresh. A reported refresh failure or a change to the tracked location takes precedence. Use the current offline summary script. |
+| `incomplete` | `source_conflict` | Multiple records shared an ID and could not be reconciled on this check. One displayed report can hide another hazard. The records may be far away. Check official warnings for your area. Other gaps can coexist; a rejected boundary takes precedence. Use the current offline summary script; older copies may reject this reason. |
+| `incomplete` | `polygon_rejected` | This Zone or Person check could not use at least one warning boundary for containment. A self-intersecting boundary more than 10 km away no longer causes this, unless that warning last covered this location, including before a restart. In that case it can last until the warning is withdrawn or sends a usable boundary. After an upgrade it can still appear until one complete check. Other unusable boundaries can still be far away. Other gaps can coexist. Do not assume you are outside the warning area. Check your local emergency service. |
 | `failed`, `setup_failed` | `connection_failed` | Check the internet connection of Home Assistant. Check your local emergency service until it recovers. |
 | `failed`, `setup_failed` | `api_error` | ABC Emergency returned an error. Check your local emergency service until it recovers. |
 | `failed`, `setup_failed` | `rate_limited` | ABC Emergency asked for fewer requests. Wait. Do not reload repeatedly. |
-| `failed`, `setup_failed` | `processing_error`, `update_failed` | Check your local emergency service. If it continues, report it with the `data` section of this file only. |
+| `failed`, `setup_failed` | `processing_error`, `update_failed` | Check your local emergency service. If it continues, you can include a [reviewed offline summary](#create-an-offline-summary-for-sharing) of the `data` section in your report. |
 | `failed`, `setup_failed` | `location_source_missing` | The configured person entity is missing. Restore it or reconfigure the entry. |
-| `location_unavailable` | `location_unavailable` | The person has no GPS position. Turn on location for that person. |
-| `outside_coverage` | `outside_supported_area` | The person is outside Australia. Use a local warning service. |
+| `location_unavailable` | `location_unavailable` | Home Assistant has no usable location for the person. Check whether the person entity exists and has a valid GPS fix. |
+| `location_unverified` | `location_unverified` | There is a usable location now, but the integration cannot match it to its last check. Wait for a refresh. |
+| `outside_coverage` | `outside_supported_area` | The person is outside Australia. Nothing was checked: the Person count sensors show `unknown`, not `0` ([#287](https://github.com/troykelly/homeassistant-abcemergency/issues/287)). Use a local warning service. See [Counts for a Person outside Australia](entities.md#counts-for-a-person-outside-australia). |
 | `no_data` | `no_data` | The entry has no result. Reload it. |
+| `no_data` | `configuration_changed` | The loaded coordinator cannot confirm coverage for the current settings. The download omits the old check and its warning counts, even after an undo. This does not mean warnings have ended. Check official warnings and download again after the entry reloads. |
 | `not_loaded` | `not_loaded` | The entry is disabled or not loaded. |
 
 `feed_incomplete` is `true` when a gap or failure is known, and `null` when completeness is unknown or the entry is not loaded. It is never `false`. `counts_basis` says what the reported counts stand for:
@@ -395,15 +502,25 @@ Before you share anything from a diagnostics file, delete everything except the 
 | `counts_basis` | Meaning |
 |---|---|
 | `latest_check` | From the latest check. Completeness is not verified. |
-| `unconfirmed` | Warnings seen or retained. There can be more, and a retained one may no longer be active. |
-| `earlier_check` | From an earlier check: the latest one failed or lists none here. Kept until a later check without a gap lists none, or a restart. |
+| `unconfirmed` | Warnings seen or retained in the latest snapshot despite a known gap, such as a refresh without a usable GPS fix. There can be more, and a retained warning may no longer be active. |
+| `earlier_check` | Counts from a previous check, not verified for the current location. For example, the latest check failed, the live person fix changed after the poll, or the latest snapshot lists no warnings and diagnostics report previously seen warnings instead. |
 | `null` | No data. |
 
 A zero or "not inside" value is always reported as `null`, because it proves nothing. Event types that the integration does not know are counted as `unrecognised`.
 
+In person mode, `last_refresh_succeeded` describes the last refresh, not the current location. Downloading diagnostics does not start a refresh. If a usable fix is lost or changes after a successful poll, the counts from that poll are marked as `earlier_check`. If a subsequent refresh without a fix retains those warnings in its snapshot, the counts are marked `unconfirmed`. If that snapshot lists no warnings but diagnostics still report previously seen warnings, those counts are `earlier_check` instead. None of these counts establish what is happening at the person's current location.
+
+| Person diagnostics example | `counts_basis` |
+|---|---|
+| GPS loss: before the next refresh | `earlier_check` |
+| GPS loss: after a refresh retains the warning without a fix | `unconfirmed` |
+| The person or location source changes at the same coordinates before the next refresh | `earlier_check` |
+
+Diagnostics compare the person and location source as well as the coordinates and Home Assistant state revision. This is a best-effort check: an attribute change unrelated to location can make the location unverified, and a change and return to the same fix and revision may go undetected. `latest_check` describes the last successful poll, not continuous coverage between polls.
+
 ### Marker registry counts
 
-`marker_registry` counts the `geo_location` registry rows that belong to this entry. It is read-only and removes nothing.
+`marker_registry` counts the `geo_location` registry rows that belong to this entry. The report itself is read-only. Unchanged markers whose incident no complete check listed for 30 days are deleted automatically; see [Old markers are deleted after 30 days](dashboard-maps.md#old-markers-are-deleted-after-30-days).
 
 | Key | Meaning |
 |-----|---------|
@@ -415,11 +532,11 @@ A zero or "not inside" value is always reported as `null`, because it proves not
 | `unrecognised` | The unique ID does not match a format that this entry uses |
 | `unmatched_restored` | An unchanged, restored row with no matching incident |
 
-Only `total` appears when the entry is not loaded, the last refresh failed, the feed was incomplete, or a person's location is unknown.
+Only `total` appears when the entry is not loaded, the last refresh failed, the feed was incomplete, or the person's current location is unavailable or does not match the last check.
 
 `unmatched_restored` does not mean that an incident has ended. The incident can be outside your radius, or ABC can omit it from a response. Check official emergency sources.
 
-**When you report an issue, include this as part of the `data` section. Do not share the whole file.**
+Use these counts only for local troubleshooting. The [offline summary](#create-an-offline-summary-for-sharing) omits them; do not paste the marker registry or the raw `data` section into a report.
 
 ---
 
@@ -456,7 +573,7 @@ If you can't resolve an issue:
    - Home Assistant version
    - Integration version
    - Debug logs
-   - The `data` section of the diagnostics download only. Do not attach the whole file ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288))
+   - If you choose to include diagnostics, [create and review an offline summary](#create-an-offline-summary-for-sharing) of the `data` section. Do not attach the original file ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288)).
    - Steps to reproduce
 
 3. **Create New Issue**
@@ -503,6 +620,8 @@ During calm periods, there may be few or no emergency incidents. Check the ABC E
 ### Q: Does this work outside Australia?
 
 No. The ABC Emergency service only covers Australia. The integration requires Australian coordinates to be configured.
+
+A Person entry for someone travelling overseas shows `unknown` counts while they are away, because nothing is checked. See [Counts for a Person outside Australia](entities.md#counts-for-a-person-outside-australia).
 
 ### Q: Is my data sent anywhere?
 

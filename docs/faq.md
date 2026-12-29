@@ -37,6 +37,8 @@ The interval cannot be changed - this ensures consistent, responsible behavior a
 
 No. ABC Emergency only covers Australia. The data comes from Australian state and territory emergency services and is aggregated by the ABC.
 
+A Person entry keeps working when the person travels overseas, but nothing is checked while they are away. Its count sensors show `unknown`, not `0`, until the first complete check after they return. See [Counts for a Person outside Australia](entities.md#counts-for-a-person-outside-australia).
+
 ### What's the difference between Zone and Person mode?
 
 | Mode | Location Source | Best For |
@@ -72,6 +74,7 @@ Sensors show `unknown` when:
 1. Data hasn't been fetched yet (wait 5 minutes after setup)
 2. There's no data available (e.g., no nearest incident when none exist)
 3. There's a connection problem with the ABC Emergency API
+4. A count sensor would read `0` after an incomplete check. `unknown` means the `0` is not confirmed, not that there are no warnings. See [When a count reads unknown](entities.md#when-a-count-reads-unknown)
 
 ### How do I know which entity to use in automations?
 

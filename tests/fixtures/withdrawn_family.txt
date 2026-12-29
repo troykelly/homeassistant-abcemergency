@@ -1,0 +1,34 @@
+UNSAFE historical test fixture only (#278). Do not install.
+> template:
+>   - sensor:
+>       - name: "Family Emergency Status"
+>         unique_id: family_emergency_status
+>         state: >
+>           {% set alerts = namespace(count=0) %}
+>           {% set unknown = namespace(count=0) %}
+>           {% for entity in ['binary_sensor.abc_emergency_mum_active_alert',
+>                              'binary_sensor.abc_emergency_dad_active_alert',
+>                              'binary_sensor.abc_emergency_child_active_alert'] %}
+>             {% if is_state(entity, 'on') %}
+>               {% set alerts.count = alerts.count + 1 %}
+>             {% elif not is_state(entity, 'off') %}
+>               {% set unknown.count = unknown.count + 1 %}
+>             {% endif %}
+>           {% endfor %}
+>
+>           {% if unknown.count > 0 %}
+>             Unknown: {{ unknown.count }} alert sensor(s) unavailable (issue #178)
+>           {% elif alerts.count == 0 %}
+>             All Clear
+>           {% elif alerts.count == 1 %}
+>             1 Member in Alert Zone
+>           {% else %}
+>             {{ alerts.count }} Members in Alert Zones
+>           {% endif %}
+>         attributes:
+>           mum_status: >
+>             {{ 'Alert' if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') else 'Clear' }}
+>           dad_status: >
+>             {{ 'Alert' if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') else 'Clear' }}
+>           child_status: >
+>             {{ 'Alert' if is_state('binary_sensor.abc_emergency_child_active_alert', 'on') else 'Clear' }}

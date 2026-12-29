@@ -63,6 +63,18 @@ def test_ci_uses_matrix_specific_locks_without_fallback() -> None:
     assert (ROOT / "requirements_test-3.14.lock").is_file()
 
 
+def test_ci_typechecks_offline_summary_with_developer_scripts() -> None:
+    """Keep the standalone diagnostics command under both CI typecheck lanes."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/test.yml").read_text())
+    step = next(
+        step
+        for step in workflow["jobs"]["test"]["steps"]
+        if step.get("name") == "Run mypy on developer scripts"
+    )
+    assert "scripts/refresh_benchmark.py" in step["run"]
+    assert "scripts/diagnostics_summary.py" in step["run"]
+
+
 def test_python_314_lock_does_not_replace_stable_lock() -> None:
     """Retain the existing Python 3.13 lock while testing newer Core support."""
     stable = (ROOT / "requirements_test.lock").read_text()

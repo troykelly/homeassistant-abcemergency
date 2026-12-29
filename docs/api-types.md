@@ -488,8 +488,8 @@ class FeatureProperties(TypedDict, total=False):
     certainty: str
 
     # Timestamps
-    sent: str
-    effective: str | None
+    sent: str  # When the source sent the notice
+    effective: str | None  # When the notice takes effect; NOT a hazard start (#479)
     systemCreatedTime: str
     systemUpdatedTime: str
     systemArchivedTime: str | None
@@ -532,6 +532,14 @@ class Feature(TypedDict):
     geometry: FeatureGeometry
     properties: FeatureProperties
 ```
+
+### Notice times: `effective` and `sent`
+
+The integration publishes these as `notice_effective` and `notice_sent` ([#479](https://github.com/troykelly/homeassistant-abcemergency/issues/479)). In the public feed on 24 December 2026, `effective` was within 10 minutes of `sent` in most records, 14 to 19 hours later in Bureau wind and surf warnings, earlier in some, and missing in some.
+
+`notice_effective` is when the notice takes effect according to the source. It is **not** when the hazard starts, and the feed has no start or expiry time. A severe weather warning for winds expected on a later morning can have a `notice_effective` time seconds before it was sent, and a Bureau warning can have one 14 to 19 hours ahead. Do not delay, hold back or silence a warning because of this time, and never treat a warning as inactive or less urgent while it is in the future. The integration does not: no state, count, alert, event, trigger or selection depends on it. Read the warning text for when the hazard is expected and follow official advice ([#479](https://github.com/troykelly/homeassistant-abcemergency/issues/479)).
+
+Both are parsed with the strict ISO 8601 grammar used for `updated`. Values without a time zone, date-only values and other malformed values are absent. A future `effective` time is kept; a `sent` time beyond the clock-skew limit for `updated` is absent. If two reports of one ID disagree on a time, that time is not published. If a map Point and its area layer disagree on it, neither layer is used and the check is incomplete, as for any other shared field (#298).
 
 ---
 

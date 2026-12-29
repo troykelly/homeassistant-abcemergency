@@ -26,7 +26,7 @@ Welcome to the ABC Emergency for Home Assistant documentation.
 | [Containment Safety Guide](containment-safety.md) | **Critical:** Alerts when you're inside emergency zones |
 | [Activity Timeline](activity-timeline.md) | Warning entry, level changes and exit in Home Assistant Activity |
 | [Notifications](notifications.md) | Mobile alerts, critical notifications, TTS |
-| [Scripts](scripts.md) | Emergency briefings and scripts |
+| [Scripts](scripts.md) | **Do not use Emergency Briefing.** It can give a false all-clear. |
 | [Dashboard Maps](dashboard-maps.md) | Map card configuration |
 
 ### Advanced & Troubleshooting

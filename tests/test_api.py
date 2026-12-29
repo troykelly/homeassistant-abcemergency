@@ -250,7 +250,20 @@ class TestIssue247RateLimit:
 
     @pytest.mark.parametrize(
         ("header", "delay"),
-        [("12", 12), ("Sun, 06 Nov 2094 08:49:37 GMT", 86_400), (None, 300), ("bad", 300)],
+        [
+            ("12", 12),
+            ("Sun, 06 Nov 2094 08:49:37 GMT", 86_400),
+            (None, 300),
+            ("bad", 300),
+            ("-1", 300),
+            ("+3", 300),
+            ("1_2", 300),
+            ("\uff10\uff11", 300),
+            (" 000012\t", 12),
+            pytest.param("9" * 4500, 86400, id="large-delay"),
+            pytest.param("0" * 4500 + "17", 17, id="leading-zeros"),
+            ("0", 1),
+        ],
     )
     def test_retry_after_parsing(self, header: str | None, delay: int) -> None:
         """Seconds parse directly; invalid values use a five-minute fallback."""
@@ -319,6 +332,42 @@ class TestIssue247RateLimit:
         other_session.get = MagicMock(return_value=AsyncContextManager(successful))
         assert await other._async_request("probe") == {}
         assert api_module._RATE_LIMIT_UNTIL is None
+
+    async def test_date_cooldown_does_not_admit_peer_early(
+        self, api_client: ABCEmergencyClient, mock_session: MagicMock, freezer
+    ) -> None:
+        """A peer cannot start a read in the final fraction of a shared cooldown."""
+        freezer.move_to("2026-12-13T00:00:00.750000+00:00")
+        response = AsyncMock()
+        response.raise_for_status = MagicMock(
+            side_effect=ClientResponseError(
+                request_info=MagicMock(),
+                history=(),
+                status=429,
+                headers={"Retry-After": "Sun, 13 Dec 2026 00:00:30 GMT"},
+            )
+        )
+        mock_session.get = MagicMock(return_value=AsyncContextManager(response))
+        with pytest.raises(ABCEmergencyRateLimitError):
+            await api_client.async_get_emergencies_by_state("nsw")
+        peer = MagicMock(spec=aiohttp.ClientSession)
+        success = AsyncMock()
+        success.raise_for_status = MagicMock()
+        success.json = AsyncMock(return_value={})
+        peer.get = MagicMock(return_value=AsyncContextManager(success))
+        other = ABCEmergencyClient(peer)
+        freezer.move_to("2026-12-13T00:00:01.250000+00:00")
+        with pytest.raises(ABCEmergencyRateLimitError) as blocked:
+            await other._async_request("probe")
+        # The rounded deadline is 30.750; report the remaining 29.5 s conservatively.
+        assert blocked.value.retry_after == "30"
+        freezer.move_to("2026-12-13T00:00:29.999999+00:00")
+        with pytest.raises(ABCEmergencyRateLimitError):
+            await other._async_request("probe")
+        peer.get.assert_not_called()
+        freezer.move_to("2026-12-13T00:00:30.750000+00:00")
+        assert await other._async_request("probe") == {}
+        peer.get.assert_called_once()
 
     async def test_429_cooldown_is_shared_between_client_instances(
         self, api_client: ABCEmergencyClient, mock_session: MagicMock

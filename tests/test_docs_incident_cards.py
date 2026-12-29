@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 import yaml
 from homeassistant.util import slugify
 from jinja2 import Environment
@@ -19,6 +20,8 @@ from custom_components.abcemergency.sensor import (
     LOCATION_SENSOR_DESCRIPTIONS,
     ABCEmergencySensor,
 )
+
+from .withdrawn_briefing import historical_briefing
 
 DOCS = Path(__file__).parents[1] / "docs"
 
@@ -116,7 +119,7 @@ def test_scripts_default_branch_is_only_reached_without_untiered_extreme() -> No
     hazard that line must never be reached, so the guard branch must come
     first and must match active_alert ON with hazard severity 'extreme'.
     """
-    text = (DOCS / "scripts.md").read_text()
+    text = historical_briefing()
     default_index = text.index("# No active alerts")
     guard_index = text.index("Untiered extreme hazard")
     assert guard_index < default_index
@@ -133,6 +136,12 @@ def _automation_section(heading: str) -> str:
     return text.split(heading, 1)[1].split("\n## ", 1)[0]
 
 
+def _historical_untiered() -> str:
+    """Recover only the withdrawn example for its historical regression tests."""
+    path = Path(__file__).parent / "fixtures/withdrawn_untiered.txt"
+    return "\n".join(line[2:] for line in path.read_text().splitlines()[1:])
+
+
 def _yaml_blocks(section: str) -> str:
     """Return the concatenated YAML code blocks of a section (what users copy)."""
     return "\n".join(part.split("```", 1)[0] for part in section.split("```yaml")[1:])
@@ -140,7 +149,7 @@ def _yaml_blocks(section: str) -> str:
 
 def test_automations_untiered_extreme_automation_has_no_emergency_warning_wording() -> None:
     """The untiered extreme automation gives source instructions, not an official tier."""
-    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    yaml_text = _yaml_blocks(_historical_untiered())
     assert "highest_hazard_severity" in yaml_text
     assert '"extreme"' in yaml_text
     assert "priority: high" in yaml_text
@@ -218,9 +227,8 @@ def _assert_urgent_untiered_message(message: str) -> None:
 
 
 def _briefing_branches() -> list[dict[str, object]]:
-    """Return the parsed choose branches of the documented briefing script."""
-    text = (DOCS / "scripts.md").read_text()
-    section = text.split("## Emergency Briefing Script", 1)[1].split("\n## ", 1)[0]
+    """Return the parsed choose branches of the withdrawn briefing script."""
+    section = historical_briefing()
     parsed = yaml.safe_load(_yaml_blocks(section))
     sequence = parsed["script"]["emergency_briefing"]["sequence"]
     branches: list[dict[str, object]] = sequence[0]["choose"]
@@ -281,14 +289,14 @@ def test_scripts_untiered_extreme_guard_runs_before_advice_branch() -> None:
 
 def test_scripts_cite_issue_171_not_175() -> None:
     """The in-file issue reference must point at the existing issue #171."""
-    text = (DOCS / "scripts.md").read_text()
+    text = historical_briefing()
     assert "#175" not in text
     assert "#171" in text
 
 
 def test_automations_untiered_extreme_reads_hazard_sensor_with_urgent_wording() -> None:
     """The untiered automation triggers on the hazard sensor and gives source instructions."""
-    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    yaml_text = _yaml_blocks(_historical_untiered())
     automation = yaml.safe_load(yaml_text)["automation"][0]
     assert [trigger["platform"] for trigger in automation["trigger"]] == ["template"]
     assert [
@@ -336,14 +344,14 @@ def test_automations_untiered_message_reads_real_nearby_incidents_entity() -> No
     """The documented entity id must be the one HA actually creates."""
     entity_id = _nearby_incidents_entity_id()
     assert entity_id == "sensor.abc_emergency_home_nearby_incidents"
-    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    yaml_text = _yaml_blocks(_historical_untiered())
     assert f"state_attr('{entity_id}', 'incidents')" in yaml_text
     assert "_incidents_nearby'" not in yaml_text
 
 
 def _render_untiered_message(incidents: list[dict[str, object]] | None) -> str:
     """Render the untiered automation message with a stub incidents_nearby list."""
-    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    yaml_text = _yaml_blocks(_historical_untiered())
     automation = yaml.safe_load(yaml_text)["automation"][0]
     template = automation["action"][0]["data"]["message"]
     env = Environment(autoescape=False)
@@ -358,7 +366,7 @@ def _render_untiered_message(incidents: list[dict[str, object]] | None) -> str:
 
 def test_automations_untiered_message_names_the_extreme_incident() -> None:
     """The message names the incident carrying the extreme hazard, not nearest_incident."""
-    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    yaml_text = _yaml_blocks(_historical_untiered())
     assert "nearest_incident" not in yaml_text
     rendered = _render_untiered_message(
         [
@@ -440,7 +448,7 @@ def test_automations_untiered_message_skips_extreme_incident_with_official_tier(
 
 def _untiered_trigger_template() -> str:
     """Return the single template trigger of the untiered automation."""
-    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    yaml_text = _yaml_blocks(_historical_untiered())
     automation = yaml.safe_load(yaml_text)["automation"][0]
     triggers = automation["trigger"]
     assert len(triggers) == 1
@@ -525,7 +533,7 @@ def test_automations_untiered_lone_advice_extreme_does_not_fire() -> None:
     """
     quiet = {_HAZARD_SENSOR: "severe", _ACTIVE: "on", _EMERGENCY: "off", _WATCH: "off"}
     assert _trigger_rising_edges([quiet, {_HAZARD_SENSOR: "extreme"}], _ADVICE_EXTREME) == 0
-    yaml_text = _yaml_blocks(_automation_section("## Severe Hazard With No Official Tier"))
+    yaml_text = _yaml_blocks(_historical_untiered())
     automation = yaml.safe_load(yaml_text)["automation"][0]
     templates = [
         str(condition["value_template"])
@@ -883,6 +891,40 @@ def test_alert_status_card_untiered_extreme_outranks_separate_advice() -> None:
     assert "## ADVICE" in advice_only
 
 
+@pytest.mark.parametrize("dashboard", [False, True])
+@pytest.mark.parametrize("tier", ["Advice", "Watch and Act", None])
+def test_status_reads_the_tier_of_a_distant_covering_hazard(
+    dashboard: bool, tier: str | None
+) -> None:
+    """Severity counts covering hazards, so the card must read their tier too (#278)."""
+    inside = f"binary_sensor.{_TH}_inside_emergency_zone"
+    covering = [{"hazard_severity": "extreme", "official_warning_tier": tier}]
+    keys = {"Advice": ("advice",), "Watch and Act": ("watch_and_act", "advice"), None: ()}[tier]
+    states = {**_TH_UNTIERED, **{f"binary_sensor.{_TH}_{key}": "on" for key in keys}}
+    template = (
+        _dashboard_status_template()
+        if dashboard
+        else yaml.safe_load(_CARD.read_text())["cards"][0]["content"]
+    )
+    # The nearby list holds a separate incident with a tier, or nothing at all.
+    for nearby in ([], _ADVICE_EXTREME):
+        lists = {_TH_INCIDENTS: nearby, inside: covering}
+        rendered = (
+            Environment(autoescape=False)
+            .from_string(template)
+            .render(
+                is_state=lambda entity, value: states.get(entity) == value,
+                states=lambda entity: states.get(entity, "unknown"),
+                state_attr=lambda entity, name, lists=lists: (
+                    lists.get(entity) if name == "incidents" else None
+                ),
+            )
+        )
+        heading = f"## {tier.upper()}" if tier else "## URGENT: EXTREME HAZARD"
+        assert heading in rendered
+        assert ("no official warning level" in rendered) is (tier is None)
+
+
 def test_alert_status_card_quiet_state_does_not_say_all_clear() -> None:
     """With nothing active the card says there are no active alerts, never all clear."""
     rendered = _render_alert_status_card(_TH_QUIET, [])
@@ -908,11 +950,11 @@ class _AppDaemonStub:
     def turn_on(self, *args: object, **kwargs: object) -> None:
         self.services.append(("light/turn_on", {"args": args, **kwargs}))
 
-    def turn_off(self, *_args: object, **_kwargs: object) -> None:
-        return None
+    def turn_off(self, *args: object, **kwargs: object) -> None:
+        self.services.append(("light/turn_off", {"args": args, **kwargs}))
 
-    def run_in(self, *_args: object, **_kwargs: object) -> None:
-        return None
+    def run_in(self, *args: object, **kwargs: object) -> None:
+        self.services.append(("timer", {"args": args, **kwargs}))
 
     def log(self, *_args: object, **_kwargs: object) -> None:
         return None
@@ -921,8 +963,8 @@ class _AppDaemonStub:
         return None
 
 
-def _run_appdaemon_withdrawal(states: dict[str, object]) -> list[tuple[str, dict[str, object]]]:
-    """Run the documented AppDaemon app through an Emergency Warning withdrawal."""
+def _load_appdaemon(states: dict[str, object]) -> _AppDaemonStub:
+    """Load the documented app without an AppDaemon installation or real devices."""
     import sys
     import types
 
@@ -948,10 +990,32 @@ def _run_appdaemon_withdrawal(states: dict[str, object]) -> list[tuple[str, dict
                 sys.modules[name] = module
     app_class = namespace["EmergencyMonitor"]
     assert isinstance(app_class, type)
-    app = app_class(states)
+    return app_class(states)
+
+
+def _run_appdaemon_withdrawal(states: dict[str, object]) -> list[tuple[str, dict[str, object]]]:
+    """Run the documented AppDaemon app through an Emergency Warning withdrawal."""
+    app = _load_appdaemon(states)
     app.emergency_warning_changed(_EMERGENCY, "state", "on", "off", {})
     services: list[tuple[str, dict[str, object]]] = app.services
     return services
+
+
+def test_appdaemon_porch_stays_lit_until_manual_reset() -> None:
+    """Neither an interrupted run nor an old timer may turn the warning lamp off."""
+    states: dict[str, object] = {_EMERGENCY: "on", _ACTIVE: "on", _HAZARD_SENSOR: "extreme"}
+    app = _load_appdaemon(states)
+    app.emergency_warning_changed(_EMERGENCY, "state", "off", "on", {})
+    for old, new in [("on", "unavailable"), ("unavailable", "on"), ("on", "off")]:
+        states[_EMERGENCY] = new
+        app.emergency_warning_changed(_EMERGENCY, "state", old, new, {})
+    assert not any(service in {"light/turn_off", "timer"} for service, _ in app.services)
+    assert [data for service, data in app.services if service == "light/turn_on"] == [
+        {"args": (entity,), "brightness": 255, "color_name": "red"}
+        for _ in range(2)
+        for entity in ("light.living_room", "light.front_porch")
+    ]
+    assert len(_notifications(app.services)) == 3
 
 
 def _notifications(services: list[tuple[str, dict[str, object]]]) -> list[dict[str, object]]:
@@ -1156,6 +1220,19 @@ def test_docs_use_real_nearby_incidents_entity_name() -> None:
     assert offenders == []
 
 
+def test_no_untiered_recipe_that_can_miss_a_covering_polygon() -> None:
+    """Keep the warning where users previously copied the example (#278)."""
+    section = _automation_section("## Severe Hazard With No Official Tier")
+    assert not _yaml_blocks(section)
+    assert "abc_emergency_untiered_extreme" in section
+    for text in (section, (DOCS.parent / "CHANGELOG.md").read_text().split("### Added", 1)[0]):
+        assert "Severe Hazard, No Official Tier" in text
+        assert "Disable copies" in text
+        assert "Check official warnings" in text
+    assert "polygon" in section and "Emergency Warning" in section
+    assert "Extreme hazard nearby - check source" not in (DOCS / "automations.md").read_text()
+
+
 def test_automations_untiered_coverage_is_qualified() -> None:
     """The untiered section must not state coverage as unconditional (issue #175).
 
@@ -1163,7 +1240,7 @@ def test_automations_untiered_coverage_is_qualified() -> None:
     present does not fire it, and another incident holding Watch and Act or
     Emergency Warning delays it. The text must say so.
     """
-    section = _automation_section("## Severe Hazard With No Official Tier")
+    section = _historical_untiered()
     assert "That covers a new untiered extreme hazard" not in section
     assert "already present" in section
     assert "delayed" in section
@@ -1204,10 +1281,9 @@ _FAMILY_SENSORS = {
 
 
 def _family_location_check_message_template() -> str:
-    """Return the Jinja message template of the documented family check script."""
-    text = (DOCS / "scripts.md").read_text()
-    section = text.split("## Family Location Check", 1)[1].split("\n## ", 1)[0]
-    parsed = yaml.safe_load(_yaml_blocks(section))
+    """Retain #192 coverage on the historical script withdrawn for #278."""
+    fixture = Path(__file__).parent / "fixtures/withdrawn_family_check.txt"
+    parsed = yaml.safe_load("\n".join(line[2:] for line in fixture.read_text().splitlines()[1:]))
     return str(parsed["script"]["family_location_check"]["sequence"][0]["data"]["message"])
 
 

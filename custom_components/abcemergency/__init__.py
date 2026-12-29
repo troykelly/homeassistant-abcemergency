@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import partial
 from typing import TYPE_CHECKING, cast
 
 from homeassistant.const import (
@@ -28,6 +29,8 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.util import slugify
 
+from ._attempt_lifecycle import async_withdraw_attempt_owner
+from ._attempts import async_close_entry_journal, async_remove_entry_journal
 from .activity_anchor import async_setup_warning_activity_anchor
 from .api import ABCEmergencyClient
 from .const import (
@@ -51,6 +54,8 @@ from .const import (
 )
 from .coordinator import ABCEmergencyCoordinator
 from .coverage_status import failure_reason
+from .data_check import FAILED, EarlyDataCheck, first_check_failure
+from .marker_retirement import async_stop_marker_retirement
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
@@ -193,14 +198,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER.error("Unknown ABC Emergency instance type")
         return False
 
-    # Restore incident history before the first refresh so that incidents
-    # already announced before a restart are not announced again.
-    await coordinator.async_load_seen_incidents()
-    # A failed first check leaves no coordinator, so keep its code for diagnostics
+    # Entities exist only after a first good check. Show this one from the start.
+    data_check = EarlyDataCheck(hass, entry)
     try:
+        # Restore incident history before the first refresh so that incidents
+        # already announced before a restart are not announced again.
+        await coordinator.async_load_seen_incidents()
         await coordinator.async_config_entry_first_refresh()
     except ConfigEntryNotReady:
+        # A failed first check leaves no coordinator, so keep its code for diagnostics
         failures[entry.entry_id] = failure_reason(coordinator)
+        data_check.async_set(first_check_failure(coordinator))
+        raise
+    except BaseException:
+        # Nothing runs any more, so the status must not say that a check does.
+        data_check.async_set(FAILED)
         raise
 
     coordinators[entry.entry_id] = coordinator
@@ -212,6 +224,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             coordinator,
             hass.config_entries.async_forward_entry_setups(entry, [Platform.GEO_LOCATION]),
         )
+        data_check.async_hand_over()
         await _async_forward_setup(
             hass,
             coordinator,
@@ -225,6 +238,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # A refresh still running after unload must not write history or fire events
     entry.async_on_unload(coordinator.async_retire_history)
+
+    coordinator.async_register_history_stop()
+    entry.async_on_unload(partial(async_close_entry_journal, hass, entry))
 
     # Register update listener for options
     entry.async_on_unload(entry.add_update_listener(async_update_options))
@@ -243,6 +259,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         True if unload was successful.
     """
     coordinator: ABCEmergencyCoordinator | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    # First, before any await: no late caller may resolve a private grant (#304).
+    await async_withdraw_attempt_owner(hass, entry)
+    # No marker may be deleted while its platform unloads (#124).
+    await async_stop_marker_retirement(hass, entry.entry_id)
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         if coordinator is not None:
             coordinator.async_invalidate_geometry_cache()
@@ -252,15 +272,33 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Clear the entry's incident history when the entry is permanently removed.
+    """Clear the entry's private journal and history when permanently removed.
 
     Args:
         hass: Home Assistant instance.
         entry: Config entry being removed.
     """
     hass.data.get(SETUP_FAILURES, {}).pop(entry.entry_id, None)
-    await ABCEmergencyCoordinator.async_remove_entry_storage(hass, entry.entry_id)
+
     hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+
+    async def remove_storage() -> None:
+        await async_remove_entry_journal(hass, entry)
+        await ABCEmergencyCoordinator.async_remove_entry_storage(hass, entry.entry_id)
+
+    # HA can cancel the removal caller after registry deletion. Keep both cleanups
+    # together so cancellation while draining the journal cannot strand history.
+    cleanup = hass.async_create_task(remove_storage())
+    try:
+        await asyncio.shield(cleanup)
+    except asyncio.CancelledError:
+
+        def report_failure(done: asyncio.Task[None]) -> None:
+            if not done.cancelled() and done.exception() is not None:
+                _LOGGER.error("Could not finish ABC Emergency storage removal")
+
+        cleanup.add_done_callback(report_failure)
+        raise
 
 
 async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:

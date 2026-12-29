@@ -1,0 +1,29 @@
+# Historical porch actions only from c9e8966, withdrawn under #278.
+# Flash exterior lights to alert neighbors
+- repeat:
+    count: 3
+    sequence:
+      - service: light.turn_on
+        target:
+          entity_id: light.front_porch
+        data:
+          color_name: red
+          brightness: 255
+      - delay: "00:00:01"
+      - service: light.turn_on
+        target:
+          entity_id: light.front_porch
+        data:
+          color_name: red
+          brightness: 128
+      - delay: "00:00:01"
+
+# Leave exterior lights on red
+- service: light.turn_on
+  target:
+    entity_id:
+      - light.front_porch
+      - light.back_porch
+  data:
+    color_name: red
+    brightness: 255

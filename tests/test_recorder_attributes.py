@@ -9,18 +9,23 @@ integration's Recorder exclusions switched off ("before") and once as shipped
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import sqlite3
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Protocol
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import yaml
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant import loader
 from homeassistant.components.recorder import Recorder, get_instance, history
 from homeassistant.components.recorder.db_schema import (
+    EventData,
+    Events,
+    EventTypes,
     StateAttributes,
     States,
     StatesMeta,
@@ -28,6 +33,7 @@ from homeassistant.components.recorder.db_schema import (
     StatisticsMeta,
     StatisticsShortTerm,
 )
+from homeassistant.components.recorder.statistics import compile_statistics
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import (
@@ -40,14 +46,23 @@ from custom_components.abcemergency.binary_sensor import (
     ABCEmergencyBinarySensor,
     ABCEmergencyPersonBinarySensor,
 )
-from custom_components.abcemergency.const import CONF_ENTITY_SOURCE, CONF_PERSON_NAME, DOMAIN
+from custom_components.abcemergency.const import (
+    CONF_ENTITY_SOURCE,
+    CONF_PERSON_ENTITY_ID,
+    CONF_PERSON_NAME,
+    DOMAIN,
+)
 from custom_components.abcemergency.geo_location import (
     ABCEmergencyGeolocationEvent,
     ABCEmergencyPersonGeolocationEvent,
 )
 from custom_components.abcemergency.sensor import ABCEmergencyPersonSensor, ABCEmergencySensor
 
-RecorderContext = Callable[[HomeAssistant], AbstractAsyncContextManager[Recorder]]
+
+class RecorderContext(Protocol):
+    def __call__(
+        self, hass: HomeAssistant, config: dict[str, object] | None = None
+    ) -> AbstractAsyncContextManager[Recorder]: ...
 
 
 def test_person_recorder_documentation_matches_exclusions_and_remaining_risk() -> None:
@@ -58,6 +73,9 @@ def test_person_recorder_documentation_matches_exclusions_and_remaining_risk() -
     configuration = (docs / "configuration.md").read_text()
 
     assert "Person-only direction and nearest-distance attributes" in recorder
+    assert "Person nearest incident history" in recorder
+    assert "Person marker links" in recorder
+    assert "`headline`, `contains_point`" in recorder
     assert "native marker states and nearest-distance sensor states remain recorded" in recorder
     assert "preserves the `warning_activity` anchor" in recorder
     assert "omits direction and nearest-distance attributes" in activity
@@ -225,6 +243,129 @@ async def _history(
     }
 
 
+def test_audit_requires_exact_id_and_does_not_guess_ownership(tmp_path: Path) -> None:
+    """An absent or malformed anchor is not a match, even if it contains the ID."""
+    path = tmp_path / "copy.db"
+    anchor = "sensor.alex_warning_activity"
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE events(event_type_id, data_id);
+        CREATE TABLE event_types(event_type_id, event_type);
+        CREATE TABLE event_data(data_id, shared_data);
+        CREATE TABLE states(metadata_id);
+        CREATE TABLE states_meta(metadata_id, entity_id);
+        CREATE TABLE statistics(metadata_id);
+        CREATE TABLE statistics_short_term(metadata_id);
+        CREATE TABLE statistics_meta(id, statistic_id);
+        INSERT INTO event_types VALUES (1, 'abc_emergency_new_bushfire'), (2, 'abcXemergency_new');
+        INSERT INTO event_types VALUES (3, 'entity_registry_updated');
+        INSERT INTO events VALUES (3,1),(3,2),(3,3),(3,4),(3,5),(3,6),(3,7),(3,8),(3,9);
+        INSERT INTO events VALUES (1,1),(1,2),(1,3),(1,4),(1,5),(1,6),(2,1),(1,7),(1,1);
+    """)
+    payloads = [anchor, [anchor], f" {anchor}", "sensor.someone_else", None]
+    db.executemany(
+        "INSERT INTO event_data VALUES (?, ?)",
+        [(i, json.dumps({"entity_id": item})) for i, item in enumerate(payloads, 1)]
+        + [
+            (6, "invalid"),
+            (8, json.dumps({"entity_id": "sensor.new", "old_entity_id": anchor})),
+            (9, json.dumps({"entity_id": anchor, "old_entity_id": anchor})),
+        ],
+    )
+    db.commit()
+    db.close()
+    before = path.read_bytes()
+    sql = (Path(__file__).parents[1] / "scripts" / "recorder_counts.sql").read_text()
+    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    try:
+        for invalid in (None, "", "sensor.*", ".bad", "sensor.a.b", "sensor.alex or 1=1"):
+            assert db.execute(sql, {"entity_id": invalid}).fetchall() == []
+        assert db.execute(sql, {"entity_id": anchor}).fetchall() == [(0, 0, 0, 2, 5, 3)]
+    finally:
+        db.close()
+    assert path.read_bytes() == before
+
+
+def _audit_rows(hass: HomeAssistant, entity_id: str) -> dict[str, int]:
+    """Run the published audit with an exact ID against Recorder's SQLite tables."""
+    sql = (Path(__file__).parents[1] / "scripts" / "recorder_counts.sql").read_text()
+    with get_instance(hass).get_session() as session:
+        result = session.connection().exec_driver_sql(sql, {"entity_id": entity_id})
+        row = dict(result.mappings().one())
+    assert set(row) == {
+        "state_rows",
+        "short_term_rows",
+        "long_term_rows",
+        "linked_abc_events",
+        "unresolved_abc_events_all_entries",
+        "linked_registry_events",
+    }
+    assert all(type(value) is int and value >= 0 for value in row.values())
+    return row
+
+
+async def test_excluded_distance_can_still_reach_hourly_statistics(
+    async_test_recorder: RecorderContext, hass: HomeAssistant
+) -> None:
+    """A retained pre-filter measurement can still become long-term data."""
+    sensor = "sensor.abc_emergency_alex_nearest_incident"
+    start = datetime.now(UTC).replace(minute=55, second=0, microsecond=0) + timedelta(hours=1)
+    async with async_test_recorder(hass, {"exclude": {"entities": [sensor]}}):
+        recorder = get_instance(hass)
+        hass.states.async_set(
+            sensor, "19.7", {"unit_of_measurement": "km", "state_class": "measurement"}
+        )
+        await _commit(hass)
+        assert recorder.entity_filter and not recorder.entity_filter(sensor)
+
+        def seed_previous_measurement() -> None:
+            with recorder.get_session() as session:
+                meta = StatisticsMeta(
+                    statistic_id=sensor,
+                    source="recorder",
+                    unit_of_measurement="km",
+                    has_mean=True,
+                    has_sum=False,
+                )
+                if hasattr(StatisticsMeta, "mean_type"):
+                    from homeassistant.components.recorder.models import StatisticMeanType
+
+                    meta.mean_type = StatisticMeanType.ARITHMETIC
+                session.add(meta)
+                session.flush()
+                session.add(
+                    StatisticsShortTerm(
+                        metadata_id=meta.id,
+                        start_ts=(start - timedelta(minutes=5)).timestamp(),
+                        mean=3.5,
+                        min=3.5,
+                        max=3.5,
+                    )
+                )
+                session.commit()
+
+        await hass.async_add_executor_job(seed_previous_measurement)
+        before = await hass.async_add_executor_job(_audit_rows, hass, sensor)
+        assert before["state_rows"] == before["long_term_rows"] == 0
+        assert before["short_term_rows"] == 1
+        assert await hass.async_add_executor_job(compile_statistics, recorder, start, False)
+        after = await hass.async_add_executor_job(_audit_rows, hass, sensor)
+        assert after == {**before, "long_term_rows": 1}
+
+        def read_mean() -> float:
+            with recorder.get_session() as session:
+                return session.execute(
+                    select(Statistics.mean)
+                    .join(StatisticsMeta)
+                    .where(StatisticsMeta.statistic_id == sensor)
+                ).scalar_one()
+
+        assert await hass.async_add_executor_job(read_mean) == 3.5
+        guidance = (Path(__file__).parents[1] / "docs" / "recorder-history.md").read_text()
+        assert "Excluding an entity prevents new statistics" not in guidance
+        assert "hourly" in guidance and "five-minute" in guidance
+
+
 async def test_recorder_clear_statistics_removes_matching_metadata_and_rows(
     async_test_recorder: RecorderContext,
     hass: HomeAssistant,
@@ -276,6 +417,8 @@ async def test_recorder_clear_statistics_removes_matching_metadata_and_rows(
             short_before,
         ) = await hass.async_add_executor_job(seed)
         assert (long_before, short_before) == (2, 2)
+        before = await hass.async_add_executor_job(_audit_rows, hass, statistic_id)
+        assert before["long_term_rows"] == before["short_term_rows"] == 1
         await hass.async_add_executor_job(
             recorder.async_clear_statistics,
             [statistic_id],
@@ -309,18 +452,27 @@ async def test_recorder_clear_statistics_removes_matching_metadata_and_rows(
         # targeted cleanup for both storage models, not retention-based expiry.
         assert (long_after, short_after) == (1, 1)
         assert selected_meta_id != preserve_meta_id
+        after = await hass.async_add_executor_job(_audit_rows, hass, statistic_id)
+        assert after["long_term_rows"] == after["short_term_rows"] == 0
+        assert await hass.async_add_executor_job(_audit_rows, hass, preserve_id) == before
 
 
+@pytest.mark.parametrize("legacy_links", [True, False], ids=["previous-links", "private-links"])
 async def test_person_mode_recorder_exposes_location_derived_states(
     async_test_recorder: RecorderContext,
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
     monkeypatch: pytest.MonkeyPatch,
     mock_config_entry_data_person: dict[str, object],
+    legacy_links: bool,
 ) -> None:
     """Record synthetic two-position samples and characterize retained exposure."""
-    from custom_components.abcemergency.const import CONF_PERSON_ENTITY_ID
-
+    links = {"nearest_headline", "headline", "containing_entity_ids", "entity_ids"}
+    if legacy_links:
+        for cls in (ABCEmergencyPersonSensor, ABCEmergencyPersonBinarySensor):
+            field = "_Entity__combined_unrecorded_attributes"
+            restored = {"entity_ids"} if cls is ABCEmergencyPersonSensor else links - {"entity_ids"}
+            monkeypatch.setattr(cls, field, getattr(cls, field) - restored)
     freezer.move_to("2026-01-10 00:00:00+00:00")
     start = datetime.now(UTC)
     sample_times = (start, start + timedelta(minutes=5))
@@ -407,9 +559,26 @@ async def test_person_mode_recorder_exposes_location_derived_states(
             assert hass.states.get(marker_id) is not None
             assert hass.states.get(inside_state_id) is not None
             assert "nearest_distance_km" in hass.states.get(binary_state_id).attributes
-            assert "containing_entity_ids" in hass.states.get(inside_state_id).attributes
+            assert hass.states.get(binary_state_id).attributes["nearest_headline"]
+            assert marker_id in hass.states.get(inside_state_id).attributes["containing_entity_ids"]
+            assert any(
+                marker_id in state.attributes.get("entity_ids", [])
+                for state in hass.states.async_all("sensor")
+            )
+            after = await get_instance(hass).async_add_executor_job(
+                _stored_states, hass, person_entities
+            )
             assert "direction" in hass.states.get(person_state_id).attributes
             assert "direction" in hass.states.get(marker_id).attributes
+            renamed = "geo_location.synthetic_renamed"
+            before_rename = await hass.async_add_executor_job(_audit_rows, hass, marker_id)
+            assert before_rename["linked_registry_events"] >= 1
+            registry.async_update_entity(marker_id, new_entity_id=renamed)
+            await _commit(hass)
+            old = await hass.async_add_executor_job(_audit_rows, hass, marker_id)
+            new = await hass.async_add_executor_job(_audit_rows, hass, renamed)
+            assert old["linked_registry_events"] > before_rename["linked_registry_events"]
+            assert new["linked_registry_events"] >= 1
             assert await hass.config_entries.async_unload(entry.entry_id)
             await _commit(hass)
 
@@ -451,11 +620,29 @@ async def test_person_mode_recorder_exposes_location_derived_states(
     warning_state_rows = recorded["sensor.abc_emergency_john_warning_state"]
     assert any("inside_count" in attrs for _, attrs in warning_state_rows)
     assert any("nearby_count" in attrs for _, attrs in warning_state_rows)
-    assert "nearest_headline" in recorded[binary_state_id][0][1]
     assert any(
-        "containing_entity_ids" in attrs
-        for _, attrs in recorded["binary_sensor.abc_emergency_john_inside_emergency_warning_zone"]
+        value == "on" and attrs.get("count") == 1 for value, attrs in recorded[inside_state_id]
     )
+    for snapshot in (recorded, after):
+        if legacy_links:
+            assert snapshot[binary_state_id][0][1]["nearest_headline"]
+            assert any(
+                marker_id in attrs.get("containing_entity_ids", [])
+                for _, attrs in snapshot[inside_state_id]
+            )
+            assert any(
+                marker_id in attrs.get("entity_ids", [])
+                for key, states in snapshot.items()
+                if key.startswith("sensor.")
+                for _, attrs in states
+            )
+        else:
+            assert all(
+                links.isdisjoint(attrs)
+                for key, states in snapshot.items()
+                if key.startswith(("binary_sensor.", "sensor."))
+                for _, attrs in states
+            )
     for entity_id, live_marker_attrs in (
         (marker_id, live_marker_attributes),
         (large_marker_id, live_large_marker_attributes),
@@ -464,11 +651,394 @@ async def test_person_mode_recorder_exposes_location_derived_states(
         assert len(marker_rows) >= 2
         assert all("direction" not in attrs for _, attrs in marker_rows)
         assert "direction" in live_marker_attrs
+        # A single history row must not pair the person's distance with
+        # the public incident point. Keep coordinates on the live map.
+        assert {"latitude", "longitude"} <= live_marker_attrs.keys()
+        assert all({"latitude", "longitude"}.isdisjoint(attrs) for _, attrs in marker_rows)
+        assert any("alert_level" in attrs for _, attrs in marker_rows)
         assert all(
             float(state) == round(float(state), 1)
             for state, _ in marker_rows
             if state not in {"unknown", "unavailable"}
         )
+
+
+@pytest.mark.parametrize("severity", ["extreme", "Synthetic ridge sector 43"])
+async def test_nearest_distance_history_does_not_name_person_incident(
+    async_test_recorder: RecorderContext,
+    hass: HomeAssistant,
+    hass_storage: dict[str, object],
+    freezer: FrozenDateTimeFactory,
+    mock_config_entry_data_person: dict[str, object],
+    mock_config_entry_data_zone: dict[str, object],
+    severity: str,
+) -> None:
+    """Do not save a direct location reference beside the exact Person distance (#276)."""
+    protected = {"latitude", "longitude", "direction", "geometry_type", "has_polygon", "geojson"}
+    freezer.move_to("2026-01-10 00:00:00+00:00")
+    person = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            **mock_config_entry_data_person,
+            CONF_PERSON_ENTITY_ID: "person.synthetic",
+            CONF_PERSON_NAME: "Alex",
+            CONF_ENTITY_SOURCE: "abc_emergency_alex",
+        },
+        title="Alex",
+        unique_id="nearest-person",
+        version=3,
+    )
+    zone = MockConfigEntry(
+        domain=DOMAIN,
+        data={**mock_config_entry_data_zone, CONF_ENTITY_SOURCE: SOURCE},
+        title="Home",
+        unique_id="nearest-zone",
+        version=3,
+    )
+    original = "sensor.abc_emergency_alex_nearest_incident"
+    renamed = "sensor.renamed_private_distance"
+    fixed = "sensor.abc_emergency_home_nearest_incident"
+    marker = "geo_location.abc_emergency_alex_synthetic_small"
+    renamed_marker = "geo_location.renamed_private_marker"
+    fixed_marker = "geo_location.abc_emergency_home_synthetic_small"
+    marker_details = {
+        "source",
+        "event_type",
+        "event_icon",
+        "status",
+        "size",
+        "updated",
+        "friendly_name",
+        "warning_url",
+        "agency",
+        "has_polygon",
+        "geometry_type",
+        "area_description",
+        "summary",
+        "source_name",
+        "source_url",
+        "abc_radio_station",
+        "abc_radio_url",
+    }
+    details = {
+        "headline",
+        "event_type",
+        "contains_point",
+        "has_polygon",
+        "area_description",
+        "summary",
+        "source_name",
+        "source_url",
+        "abc_radio_station",
+        "abc_radio_url",
+    }
+    stamp = "2026-01-09T23:59:57.314159+00:00"
+    feed = _feed(stamp, "extreme")
+    card = _emergency(SMALL_ID, 360, "extreme", stamp)
+    card["alertLevelInfoPrepared"]["level"] = severity
+    card["eventLabelPrepared"] = {"icon": "district-icon", "labelText": "Synthetic ridge"}
+    card["cardBody"] = {
+        "status": "Fire at Synthetic pass",
+        "size": "Synthetic valley: 42 ha",
+        "source": "Synthetic service",
+    }
+    feed["emergencies"] = [card, _emergency(LARGE_ID, 1200, "severe", stamp)]
+    feed["features"] = [
+        {
+            "id": key,
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [151.2093, -33.8688]},
+            "properties": {
+                "id": key,
+                "areaDesc": "Synthetic district",
+                "textSummary": "Synthetic local detail",
+                "orgName": "Synthetic service",
+                "orgWeb": "https://example.org/synthetic",
+                "affectedAbcRegion": {"region": "sydney", "brandName": "Synthetic station"},
+            },
+        }
+        for key in (SMALL_ID, LARGE_ID)
+    ]
+    async with async_test_recorder(hass):
+        with patch("custom_components.abcemergency.ABCEmergencyClient") as client:
+            client.return_value.async_get_emergencies_by_state = AsyncMock(return_value=feed)
+            hass.states.async_set(
+                "person.synthetic", "home", {"latitude": -33.9, "longitude": 151.25}
+            )
+            for entry in (zone, person):
+                entry.add_to_hass(hass)
+                assert await hass.config_entries.async_setup(entry.entry_id)
+            await _commit(hass)
+            for entity_id in (original, fixed):
+                assert details <= hass.states.get(entity_id).attributes.keys()
+            er.async_get(hass).async_update_entity(original, new_entity_id=renamed)
+            for entity_id in (marker, fixed_marker):
+                assert all(hass.states.get(entity_id).attributes[k] for k in marker_details)
+            er.async_get(hass).async_update_entity(marker, new_entity_id=renamed_marker)
+            await _commit(hass)
+            freezer.tick(timedelta(minutes=5))
+            hass.states.async_set(
+                "person.synthetic", "not_home", {"latitude": -33.91, "longitude": 151.26}
+            )
+            assert await hass.config_entries.async_reload(person.entry_id)
+            await _commit(hass)
+            assert details <= hass.states.get(renamed).attributes.keys()
+            assert all(hass.states.get(renamed_marker).attributes[k] for k in marker_details)
+            live = hass.states.get(renamed_marker).attributes
+            assert live["source"] == "abc_emergency_alex"
+            assert live["event_type"] == "Synthetic ridge"
+            assert live["event_icon"] == "district-icon"
+            assert live["status"] == "Fire at Synthetic pass"
+            assert live["size"] == "Synthetic valley: 42 ha"
+            assert live["updated"] == stamp
+            markers = await get_instance(hass).async_add_executor_job(
+                _stored_states, hass, [marker, renamed_marker, fixed_marker]
+            )
+            assert any(marker_details <= attrs.keys() for _, attrs in markers[fixed_marker])
+            assert markers[renamed_marker]
+            marker_rows = markers[marker] + markers[renamed_marker]
+            assert (
+                len({float(v) for v, _ in marker_rows if v not in {"unknown", "unavailable"}}) >= 2
+            )
+            assert any("official_warning_tier" in attrs for _, attrs in marker_rows)
+            for value, attrs in marker_rows:
+                if value not in {"unknown", "unavailable"}:
+                    assert attrs["official_warning_tier"] == "Emergency Warning"
+                    assert attrs["warning_freshness"] == "current"
+                    assert marker_details.isdisjoint(attrs), marker_details & attrs.keys()
+                # Core writes registry placeholders without the platform's
+                # exclusion list. They can name the incident but have no distance.
+                exposed = marker_details & attrs.keys()
+                if exposed:
+                    assert value == "unavailable"
+                    assert exposed == {"friendly_name"}
+                    assert attrs["friendly_name"] == f"Synthetic warning {SMALL_ID}"
+            assert all(protected.isdisjoint(attrs) for _, attrs in marker_rows)
+            recorded = await get_instance(hass).async_add_executor_job(
+                _stored_states, hass, [original, renamed, fixed]
+            )
+            assert any(details <= attrs.keys() for _, attrs in recorded[fixed])
+            rows = recorded[original] + recorded[renamed]
+            for entity_id in (renamed, renamed_marker, fixed, fixed_marker):
+                assert hass.states.get(entity_id).attributes["hazard_severity"] == severity
+            for history in (recorded[fixed], markers[fixed_marker]):
+                assert any(attrs.get("hazard_severity") == severity for _, attrs in history)
+            assert {
+                kind: [value for value, attrs in history if "hazard_severity" in attrs]
+                for kind, history in (("nearest", rows), ("marker", marker_rows))
+            } == {"nearest": [], "marker": []}
+            assert (
+                len({float(value) for value, _ in rows if value not in {"unknown", "unavailable"}})
+                >= 2
+            )
+            assert any("official_warning_tier" in attrs for _, attrs in rows)
+            assert all(details.isdisjoint(attrs) for _, attrs in rows)
+
+            # A neutral entity ID alone does not remove a household label.
+            person_binary = "binary_sensor.abc_emergency_alex_emergency_warning"
+            zone_binary = "binary_sensor.abc_emergency_home_emergency_warning"
+            for entity_id in (renamed, person_binary):
+                assert "Alex" in hass.states.get(entity_id).attributes["friendly_name"]
+            binary = await get_instance(hass).async_add_executor_job(
+                _stored_states, hass, [person_binary, zone_binary]
+            )
+            for history in (recorded[fixed], binary[zone_binary]):
+                assert any("friendly_name" in attrs for _, attrs in history)
+            assert any(value == "on" for value, _ in binary[person_binary])
+            assert {
+                kind: [
+                    attrs["friendly_name"]
+                    for value, attrs in history
+                    if value != "unavailable" and "friendly_name" in attrs
+                ]
+                for kind, history in (("distance", rows), ("warning", binary[person_binary]))
+            } == {"distance": [], "warning": []}
+
+            assert await hass.config_entries.async_unload(person.entry_id)
+            assert await hass.config_entries.async_unload(zone.entry_id)
+            await _commit(hass)
+        await hass.async_stop(force=True)
+        freezer.tick(timedelta(minutes=5))
+        with patch("custom_components.abcemergency.ABCEmergencyClient", client):
+            async with async_test_home_assistant() as restarted:
+                restarted.data.pop(loader.DATA_CUSTOM_COMPONENTS)
+                async with async_test_recorder(restarted):
+                    restarted.states.async_set(
+                        "person.synthetic", "not_home", {"latitude": -33.92, "longitude": 151.27}
+                    )
+                    restored = MockConfigEntry(
+                        domain=DOMAIN,
+                        data=dict(person.data),
+                        title="Alex",
+                        unique_id=person.unique_id,
+                        entry_id=person.entry_id,
+                        version=3,
+                    )
+                    restored.add_to_hass(restarted)
+                    assert await restarted.config_entries.async_setup(restored.entry_id)
+                    await _commit(restarted)
+                    current = restarted.states.get(marker)
+                    assert current is not None
+                    assert {
+                        "latitude",
+                        "longitude",
+                        "direction",
+                        "geometry_type",
+                        "has_polygon",
+                    } <= current.attributes.keys()
+                    assert float(current.state) > 0
+                    history = await get_instance(restarted).async_add_executor_job(
+                        _stored_states, restarted, [marker, renamed_marker]
+                    )
+                    persisted = history[marker] + history[renamed_marker]
+                    assert (
+                        len({v for v, _ in persisted if v not in {"unknown", "unavailable"}}) >= 3
+                    )
+                    assert all(protected.isdisjoint(attrs) for _, attrs in persisted)
+                    assert await restarted.config_entries.async_unload(restored.entry_id)
+                    await _commit(restarted)
+                await restarted.async_stop(force=True)
+
+
+@pytest.mark.parametrize("keep_activity", [True, False], ids=["keep-activity", "include-only"])
+async def test_documented_person_recorder_filters(
+    async_test_recorder: RecorderContext,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    mock_config_entry_data_person: dict[str, object],
+    mock_config_entry_data_zone: dict[str, object],
+    keep_activity: bool,
+) -> None:
+    """Apply the published YAML to real, loaded entries and read on-disk rows."""
+    guide = (Path(__file__).parents[1] / "docs" / "activity-timeline.md").read_text()
+    privacy = guide.split("### Keep a person's history out of the Recorder", 1)[1]
+    example = privacy.split("```yaml")[1 if keep_activity else 2].split("```", 1)[0]
+    config = yaml.safe_load(example)["recorder"]
+    person_id = "person.alex"
+    tracker_id = "device_tracker.alex_phone"
+    nearest = "sensor.abc_emergency_alex_nearest_incident"
+    marker = "geo_location.abc_emergency_alex_synthetic_small"
+    renamed_nearest = "sensor.alex_warning_distance"
+    renamed_marker = "geo_location.alex_warning_marker"
+    person_anchor = "sensor.abc_emergency_alex_warning_activity"
+    zone_anchor = "sensor.abc_emergency_home_warning_activity"
+    zone_nearest = "sensor.abc_emergency_home_nearest_incident"
+    freezer.move_to("2026-01-10 00:00:00+00:00")
+    entries = (
+        MockConfigEntry(
+            domain=DOMAIN,
+            data={
+                **mock_config_entry_data_person,
+                CONF_PERSON_ENTITY_ID: person_id,
+                CONF_PERSON_NAME: "Alex",
+                CONF_ENTITY_SOURCE: "abc_emergency_alex",
+            },
+            title="Alex",
+            unique_id="privacy-alex",
+            version=3,
+        ),
+        MockConfigEntry(
+            domain=DOMAIN,
+            data={**mock_config_entry_data_zone, CONF_ENTITY_SOURCE: SOURCE},
+            title="Home",
+            unique_id="privacy-home",
+            version=3,
+        ),
+    )
+
+    def stored_activity_anchors() -> set[str | None]:
+        with get_instance(hass).get_session() as session:
+            payloads = session.scalars(
+                select(EventData.shared_data)
+                .select_from(Events)
+                .join(EventData, Events.data_id == EventData.data_id)
+                .join(EventTypes, Events.event_type_id == EventTypes.event_type_id)
+                .where(EventTypes.event_type == "abc_emergency_inside_polygon")
+            ).all()
+        return {json.loads(payload).get("entity_id") for payload in payloads}
+
+    async with async_test_recorder(hass, config):
+        with patch("custom_components.abcemergency.ABCEmergencyClient") as client_cls:
+            fetch = AsyncMock(return_value=_feed(datetime.now(UTC).isoformat(), "extreme"))
+            client_cls.return_value.async_get_emergencies_by_state = fetch
+            for entity_id in (person_id, tracker_id):
+                hass.states.async_set(
+                    entity_id, "home", {"latitude": -33.8688, "longitude": 151.2093}
+                )
+            for entry in entries:
+                entry.add_to_hass(hass)
+                assert await hass.config_entries.async_setup(entry.entry_id)
+            await _commit(hass)
+
+            registry = er.async_get(hass)
+            assert "Alex" in hass.states.get(person_anchor).attributes["friendly_name"]
+            registry.async_update_entity(person_anchor, name="Synthetic household label")
+            registry.async_update_entity(nearest, new_entity_id=renamed_nearest)
+            registry.async_update_entity(marker, new_entity_id=renamed_marker)
+            await _commit(hass)
+            freezer.tick(timedelta(minutes=5))
+            hass.states.async_set(person_id, "not_home", {"latitude": -33.9, "longitude": 151.25})
+            fetch.return_value = _feed(datetime.now(UTC).isoformat(), "severe")
+            for entry in entries:
+                await hass.data[DOMAIN][entry.entry_id].async_refresh()
+            await _commit(hass)
+
+            assert float(hass.states.get(renamed_nearest).state) > 0
+            assert float(hass.states.get(renamed_marker).state) > 0
+            private_ids = [person_id, tracker_id, nearest, marker, renamed_nearest, renamed_marker]
+            private_ids += [
+                state.entity_id
+                for state in hass.states.async_all()
+                if ".abc_emergency_alex_" in state.entity_id and state.entity_id != person_anchor
+            ]
+            stored = await get_instance(hass).async_add_executor_job(
+                _stored_states, hass, [*private_ids, person_anchor, zone_anchor, zone_nearest]
+            )
+            assert {entity_id for entity_id in private_ids if stored[entity_id]} == set()
+            assert bool(stored[person_anchor]) is keep_activity
+            assert (
+                hass.states.get(person_anchor).attributes["friendly_name"]
+                == "Synthetic household label"
+            )
+            if keep_activity:
+                labels = [
+                    attrs.get("friendly_name")
+                    for state, attrs in stored[person_anchor]
+                    if state == "Event log"
+                ]
+                assert len(labels) >= 2
+                assert labels == [None] * len(labels)
+            assert any("friendly_name" in attrs for _, attrs in stored[zone_anchor])
+            assert stored[zone_anchor]
+            assert stored[zone_nearest]
+            expected = {zone_anchor, person_anchor} if keep_activity else {zone_anchor}
+            for target in (person_anchor, zone_anchor, renamed_marker, zone_nearest):
+                counts = await hass.async_add_executor_job(_audit_rows, hass, target)
+                assert counts["state_rows"] == len(stored[target])
+                assert bool(counts["linked_abc_events"]) is (target in expected)
+                assert counts["unresolved_abc_events_all_entries"] == 0
+            assert (
+                await get_instance(hass).async_add_executor_job(stored_activity_anchors) == expected
+            )
+
+            if not keep_activity:
+                # Excluding a live anchor is not the same as disabling it.
+                registry.async_update_entity(
+                    person_anchor, disabled_by=er.RegistryEntryDisabler.USER
+                )
+                await _commit(hass)
+                assert hass.states.get(person_anchor) is None
+                freezer.tick(timedelta(minutes=5))
+                fetch.return_value = _feed(datetime.now(UTC).isoformat(), "extreme")
+                await hass.data[DOMAIN][entries[0].entry_id].async_refresh()
+                await _commit(hass)
+                assert await get_instance(hass).async_add_executor_job(stored_activity_anchors) == {
+                    zone_anchor,
+                    None,
+                }
+                counts = await hass.async_add_executor_job(_audit_rows, hass, person_anchor)
+                assert counts["unresolved_abc_events_all_entries"] > 0
+                assert counts["linked_abc_events"] == 0
 
 
 @pytest.mark.parametrize("exclusions", [False, True], ids=["before", "after"])
@@ -535,6 +1105,7 @@ async def test_recorder_rows_across_polls_and_restart(
             assert "direction" in zone_history[live_zone_nearest.entity_id][0][1]
             assert "nearest_distance_km" in zone_history[live_zone_binary.entity_id][0][1]
             assert "direction" in zone_history[SMALL_GEO][0][1]
+            assert {"latitude", "longitude"} <= zone_history[SMALL_GEO][0][1].keys()
 
             # The same warnings age across polls; the last poll downgrades one.
             for level in ("extreme", "extreme", "extreme", "severe"):
@@ -599,6 +1170,12 @@ async def test_recorder_rows_across_polls_and_restart(
             if state.state not in {"unknown", "unavailable"}
         )
         assert any("nearest_headline" in state.attributes for state in emergency)
+        assert any(
+            state.attributes.get("entity_ids")
+            for key, rows in recorded.items()
+            if key.startswith("sensor.")
+            for state in rows
+        )
         assert any("containing_entity_ids" in state.attributes for state in inside)
         assert "direction" in live_zone_marker_attributes
         # Without geometry the large marker stays under the size limit.

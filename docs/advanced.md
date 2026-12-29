@@ -10,112 +10,38 @@ Create custom sensors derived from ABC Emergency data.
 
 ### Bushfire Risk Level Sensor
 
-Combine multiple factors into a risk level:
+**Do not use Bushfire Risk Level or copies.** Check official warnings now.
+The withdrawn template can show **Low** with a crossed-out fire icon while a
+bushfire Emergency Warning covers the monitored location. A warning area can
+extend well beyond the incident centre, so the nearby bushfire count can be
+zero and the nearest incident can be unrelated.
 
-```yaml
-template:
-  - sensor:
-      - name: "Bushfire Risk Level"
-        unique_id: bushfire_risk_level
-        state: >
-          {% set bushfires = states('sensor.abc_emergency_home_bushfires') | int(0) %}
-          {% set nearest = states('sensor.abc_emergency_home_nearest_incident') | float(999) %}
-          {% set is_bushfire = state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') == 'Bushfire' %}
-          {% set level = states('sensor.abc_emergency_home_highest_alert_level') %}
-
-          {% if level in ['unknown', 'unavailable'] %}
-            Unknown — check official warnings
-          {% elif level == 'extreme' and is_bushfire and nearest < 20 %}
-            Extreme
-          {% elif level in ['extreme', 'severe'] and is_bushfire and nearest < 50 %}
-            Very High
-          {% elif bushfires > 0 and nearest < 75 %}
-            High
-          {% elif bushfires > 0 %}
-            Moderate
-          {% else %}
-            Low
-          {% endif %}
-        icon: >
-          {% if is_state('sensor.bushfire_risk_level', 'Unknown — check official warnings') %}
-            mdi:help-circle-outline
-          {% elif is_state('sensor.bushfire_risk_level', 'Extreme') %}
-            mdi:fire-alert
-          {% elif is_state('sensor.bushfire_risk_level', 'Very High') %}
-            mdi:fire
-          {% elif is_state('sensor.bushfire_risk_level', 'High') %}
-            mdi:fire
-          {% else %}
-            mdi:fire-off
-          {% endif %}
-```
+Disable copies and review dashboards and automations that use
+`sensor.bushfire_risk_level`. Integration updates do not change your copies.
 
 ### Nearest Incident Summary Sensor
 
-A single sensor with formatted summary:
-
-```yaml
-template:
-  - sensor:
-      - name: "Emergency Summary"
-        unique_id: emergency_summary
-        state: >
-          {% if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') %}
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-            {{ states('sensor.abc_emergency_home_nearest_incident') }}km
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}
-          {% elif is_state('binary_sensor.abc_emergency_home_active_alert', 'off') %}
-            No active alerts
-          {% else %}
-            Unknown: the alert sensor is unavailable (issue #178)
-          {% endif %}
-        attributes:
-          headline: >
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-          alert_level: >
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'alert_level') }}
-          url: "https://www.abc.net.au/emergency"
-```
+**Do not use the Emergency Summary template sensor** (`emergency_summary`).
+Check official warnings. With a Person entry it can say “No active alerts”
+inside a warning polygon if the incident centre is outside the radius.
+Even with a Zone entry, the nearest incident can be unrelated to the warning
+that covers the location. Updates do not change copies. Check dashboards and
+automations that depend on the sensor before removing it.
 
 ### Family Safety Status Sensor
 
-Aggregate family member safety:
+**Do not use Family Emergency Status or copies.** This example was withdrawn
+because it can say “All Clear” while a person is inside a warning polygon.
+Before v0.4.158, Person Active Alert checked only the distance to the incident
+centre, so it could stay off while the polygon covered the person.
+The individual `mum_status`, `dad_status` and `child_status` attributes can
+also say “Clear” when the corresponding sensor is unknown or unavailable.
 
-```yaml
-template:
-  - sensor:
-      - name: "Family Emergency Status"
-        unique_id: family_emergency_status
-        state: >
-          {% set alerts = namespace(count=0) %}
-          {% set unknown = namespace(count=0) %}
-          {% for entity in ['binary_sensor.abc_emergency_mum_active_alert',
-                             'binary_sensor.abc_emergency_dad_active_alert',
-                             'binary_sensor.abc_emergency_child_active_alert'] %}
-            {% if is_state(entity, 'on') %}
-              {% set alerts.count = alerts.count + 1 %}
-            {% elif not is_state(entity, 'off') %}
-              {% set unknown.count = unknown.count + 1 %}
-            {% endif %}
-          {% endfor %}
-
-          {% if unknown.count > 0 %}
-            Unknown: {{ unknown.count }} alert sensor(s) unavailable (issue #178)
-          {% elif alerts.count == 0 %}
-            All Clear
-          {% elif alerts.count == 1 %}
-            1 Member in Alert Zone
-          {% else %}
-            {{ alerts.count }} Members in Alert Zones
-          {% endif %}
-        attributes:
-          mum_status: >
-            {{ 'Alert' if is_state('binary_sensor.abc_emergency_mum_active_alert', 'on') else 'Clear' }}
-          dad_status: >
-            {{ 'Alert' if is_state('binary_sensor.abc_emergency_dad_active_alert', 'on') else 'Clear' }}
-          child_status: >
-            {{ 'Alert' if is_state('binary_sensor.abc_emergency_child_active_alert', 'on') else 'Clear' }}
-```
+Updating the integration does not change existing copies. Check your templates
+for `family_emergency_status` and any renamed copies. Stop using the sensor
+and its attributes for safety decisions. Check dashboards and automations
+that depend on them before removing the template. Do not use an `off` state
+as proof of safety. Check current warnings from your emergency authority.
 
 ---
 
@@ -123,39 +49,11 @@ template:
 
 ### Emergency Status Card
 
-```yaml
-type: vertical-stack
-cards:
-  - type: markdown
-    content: |
-      # Emergency Status
-      **Highest Alert:** {{ states('sensor.abc_emergency_home_highest_alert_level') }}
-
-      {% if is_state('binary_sensor.abc_emergency_home_active_alert', 'on') %}
-      ## ⚠️ Active Alert
-
-      **{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}**
-
-      | | |
-      |---|---|
-      | Type | {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }} |
-      | Distance | {{ states('sensor.abc_emergency_home_nearest_incident') }} km |
-      | Direction | {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }} |
-      | Level | {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'alert_level') }} |
-      {% elif is_state('binary_sensor.abc_emergency_home_active_alert', 'off') %}
-      ✅ No active emergencies near your location.
-      {% else %}
-      ❔ Unknown: the alert sensor is unavailable (issue #178).
-      {% endif %}
-
-  - type: entities
-    entities:
-      - entity: sensor.abc_emergency_home_incidents_total
-      - entity: sensor.abc_emergency_home_nearby_incidents
-      - entity: sensor.abc_emergency_home_bushfires
-      - entity: sensor.abc_emergency_home_floods
-      - entity: sensor.abc_emergency_home_storms
-```
+**Do not use the Emergency Status card.** Check official warnings. When
+adapted to a Person entry, this card can say “No active emergencies” even
+when an Emergency Warning polygon covers the person. For both Zone and
+Person entries it can show details of an unrelated, nearer incident.
+Remove copies from your dashboards. Integration updates do not change them.
 
 ### Conditional Alert Banner
 
@@ -306,6 +204,12 @@ needle: true
 
 ### Emergency Monitor App
 
+Use a dedicated, color-capable porch light. The example leaves it steady red
+until you reset it manually, even after the Emergency Warning tier is withdrawn.
+Check current official advice before resetting it. An unlit lamp does not prove
+safety: commands can fail and other automations can change the light. If you
+copied the old example, replace its flash loop and reload the app.
+
 Create `apps/emergency_monitor.py`:
 
 ```python
@@ -355,11 +259,8 @@ class EmergencyMonitor(hass.Hass):
         # Turn on emergency lights
         self.turn_on("light.living_room", brightness=255, color_name="red")
 
-        # Flash lights
-        for _ in range(3):
-            self.turn_off("light.front_porch")
-            self.run_in(lambda *args: self.turn_on("light.front_porch", color_name="red"), 0.5)
-            self.run_in(lambda *args: self.turn_off("light.front_porch"), 1.0)
+        # No delayed off command: a later warning may already be active.
+        self.turn_on("light.front_porch", brightness=255, color_name="red")
 
         # Send critical notification
         self.call_service(
@@ -383,10 +284,15 @@ class EmergencyMonitor(hass.Hass):
         extreme with no official tier (an untiered extreme hazard), so check
         it before relaxing anything (issue #174).
         """
-        incidents = (
-            self.get_state("sensor.abc_emergency_home_nearby_incidents", attribute="incidents")
-            or []
-        )
+        # A warning area can cover you while its centre is outside your radius.
+        incidents = [
+            incident
+            for entity in (
+                "sensor.abc_emergency_home_nearby_incidents",
+                "binary_sensor.abc_emergency_home_inside_emergency_zone",
+            )
+            for incident in self.get_state(entity, attribute="incidents") or []
+        ]
         untiered_extreme = any(
             incident.get("hazard_severity") == "extreme"
             and not incident.get("official_warning_tier")
@@ -574,48 +480,19 @@ LIMIT 100;
 
 ### IFTTT Integration
 
-Create applets triggered by ABC Emergency:
-
-1. **Trigger:** Webhook (receive from HA)
-2. **Action:** SMS, email, smart home action
-
-In Home Assistant:
-
-```yaml
-automation:
-  - alias: "IFTTT Emergency Alert"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        to: "on"
-    action:
-      - service: ifttt.trigger
-        data:
-          event: emergency_warning
-          value1: "{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}"
-          value2: "{{ states('sensor.abc_emergency_home_nearest_incident') }}"
-```
+**Do not use IFTTT Emergency Alert or copies.** Check official warnings now.
+The withdrawn automation can send an unrelated incident’s headline and distance
+to IFTTT. If a second Emergency Warning replaces the first while the sensor
+stays on, the applet may receive no new alert. Disable copied automations and
+review any connected applets. Integration updates do not change them.
 
 ### Pushover with Sounds
 
-```yaml
-automation:
-  - alias: "Pushover Emergency"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        to: "on"
-    action:
-      - service: notify.pushover
-        data:
-          title: "EMERGENCY"
-          message: "{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}"
-          data:
-            sound: siren
-            priority: 2
-            retry: 30
-            expire: 3600
-```
+**Do not use Pushover Emergency or copies.** Check official warnings now.
+The withdrawn automation can request a siren for an unrelated incident’s
+headline. The nearest incident need not be the warning covering your location.
+A second Emergency Warning can go unannounced while the sensor stays on.
+Disable copies; integration updates do not change them.
 
 ---
 
@@ -694,27 +571,19 @@ logbook:
 
 ### Automation Safety
 
-Add confirmation for destructive actions:
+**Disable copies of Emergency Mode with Confirmation.** Check official warnings
+and follow your local emergency services’ instructions. Do not wait for a prompt.
+If one Emergency Warning replaces another while the sensor stays on, the
+automation sends no new prompt.
 
-```yaml
-automation:
-  - alias: "Emergency Mode with Confirmation"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        to: "on"
-    action:
-      - service: notify.mobile_app_phone
-        data:
-          title: "Activate Emergency Mode?"
-          message: "Tap to confirm"
-          data:
-            actions:
-              - action: "ACTIVATE_EMERGENCY"
-                title: "Activate"
-              - action: "DISMISS"
-                title: "Dismiss"
-```
+The withdrawn example sends “Activate Emergency Mode?” but includes no action
+to run when you tap **Activate**. If you added an automation that listens for
+`ACTIVATE_EMERGENCY`, an old notification can still trigger it. The action
+does not identify a particular warning or expire when that warning ends.
+
+Do not tap old prompts to test them. Check for renamed copies and disable
+handlers that call the [withdrawn Emergency Mode scripts](scripts.md#emergency-mode-activation).
+Keep other warning channels active. Integration updates do not change your copies.
 
 ---
 

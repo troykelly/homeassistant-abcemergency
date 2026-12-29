@@ -1,0 +1,70 @@
+# Severity-color chart: Home Assistant 2026.3 or later. Use IDs from one device.
+# ABC Emergency v0.4.169 or later provides Data Check.
+# Counts only (Home Assistant 2024.12 to 2026.2): copy from type: vertical-stack
+# up to but not including - type: conditional. Keep the banner and all three rows.
+# Replace every sensor.abc_emergency_your_zone_ prefix, including in the banner.
+type: vertical-stack
+cards:
+  - type: markdown
+    content: |-
+      {% set counts = ['sensor.abc_emergency_your_zone_emergency_warnings',
+                       'sensor.abc_emergency_your_zone_watch_and_acts',
+                       'sensor.abc_emergency_your_zone_advices'] -%}
+      {% set numeric = counts | map('states') | map('int', -1) | min >= 0 -%}
+      {% if is_state('sensor.abc_emergency_your_zone_data_check', 'complete') and numeric -%}
+        <ha-alert alert-type="info" title="Data Check: Complete">Only official warning levels are counted. 0 does not mean there is no danger.</ha-alert>
+      {%- else -%}
+        <ha-alert alert-type="warning" title="Not fully checked">Warnings may be missing. Check your state emergency service.</ha-alert>
+      {%- endif %}
+  - type: entities
+    entities:
+      - entity: sensor.abc_emergency_your_zone_emergency_warnings
+        name: Emergency Warning
+        secondary_info: device_name
+      - entity: sensor.abc_emergency_your_zone_watch_and_acts
+        name: Watch and Act
+        secondary_info: device_name
+      - entity: sensor.abc_emergency_your_zone_advices
+        name: Advice
+        secondary_info: device_name
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: sensor.abc_emergency_your_zone_data_check
+        state: complete
+      - condition: numeric_state
+        entity: sensor.abc_emergency_your_zone_emergency_warnings
+        above: -1
+      - condition: numeric_state
+        entity: sensor.abc_emergency_your_zone_watch_and_acts
+        above: -1
+      - condition: numeric_state
+        entity: sensor.abc_emergency_your_zone_advices
+        above: -1
+      - condition: or
+        conditions:
+          - condition: numeric_state
+            entity: sensor.abc_emergency_your_zone_emergency_warnings
+            above: 0
+          - condition: numeric_state
+            entity: sensor.abc_emergency_your_zone_watch_and_acts
+            above: 0
+          - condition: numeric_state
+            entity: sensor.abc_emergency_your_zone_advices
+            above: 0
+    card:
+      type: vertical-stack
+      cards:
+        - type: markdown
+          content: Open a count above for sensor details. A legend name hides its segment until reload. Use the rows for all levels.
+        - type: distribution
+          entities:
+            - entity: sensor.abc_emergency_your_zone_emergency_warnings
+              name: Emergency Warning
+              color: red
+            - entity: sensor.abc_emergency_your_zone_watch_and_acts
+              name: Watch and Act
+              color: orange
+            - entity: sensor.abc_emergency_your_zone_advices
+              name: Advice
+              color: yellow

@@ -7,6 +7,7 @@ and coordinator data access.
 
 from __future__ import annotations
 
+from hashlib import sha256
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import STATE_UNAVAILABLE
@@ -45,6 +46,17 @@ def entity_source_for_entry(config_entry: ConfigEntry) -> str:
         The frozen entity-identity source string (e.g. "ABC Emergency (Your Zone)").
     """
     return config_entry.data.get(CONF_ENTITY_SOURCE) or config_entry.title or "ABC Emergency"
+
+
+def scoped_marker_prefix(entry_id: str) -> str:
+    """Keep collision IDs disjoint from legacy IDs, which all contain '_'."""
+    return f"marker:{entry_id.encode().hex()}:"
+
+
+def scoped_marker_entity_id(requested: str, scoped: str) -> str:
+    """Return the requested marker ID before Core resolves any slug collision."""
+    suffix = sha256(scoped.encode()).hexdigest()[:20]
+    return f"{requested[:230].rstrip('_')}_{suffix}"
 
 
 class ABCEmergencyEntity(CoordinatorEntity[ABCEmergencyCoordinator]):

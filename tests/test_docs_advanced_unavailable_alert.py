@@ -18,7 +18,7 @@ from typing import Final
 
 from jinja2 import Environment
 
-DOCS = Path(__file__).parents[1] / "docs"
+from .withdrawn_summaries import historical_summaries
 
 _FORBIDDEN_WHEN_UNKNOWN: Final = (
     "No active alerts",
@@ -77,13 +77,9 @@ def _assert_no_false_clear(rendered: str) -> None:
     assert "unknown" in rendered.lower()
 
 
-def _advanced_text() -> str:
-    return (DOCS / "advanced.md").read_text(encoding="utf-8")
-
-
 def _nearest_incident_summary_state_template() -> str:
     """Return the ``state:`` Jinja template of the Nearest Incident Summary Sensor."""
-    text = _advanced_text()
+    text = historical_summaries()
     marker = "### Nearest Incident Summary Sensor"
     start = text.index(marker)
     block = _extract_yaml_jinja_blocks(text[start:])[0]
@@ -94,11 +90,9 @@ def _nearest_incident_summary_state_template() -> str:
 
 
 def _family_safety_status_state_template() -> str:
-    """Return the ``state:`` Jinja template of the Family Safety Status Sensor."""
-    text = _advanced_text()
-    marker = "### Family Safety Status Sensor"
-    start = text.index(marker)
-    block = _extract_yaml_jinja_blocks(text[start:])[0]
+    """Keep #178 coverage on the historical template withdrawn for #278."""
+    fixture = Path(__file__).parent / "fixtures/withdrawn_family.txt"
+    block = "\n".join(line[2:] for line in fixture.read_text().splitlines()[1:])
     state_marker = "state: >"
     state_start = block.index(state_marker) + len(state_marker)
     attributes_start = block.index("attributes:", state_start)
@@ -107,7 +101,7 @@ def _family_safety_status_state_template() -> str:
 
 def _emergency_status_card_markdown_template() -> str:
     """Return the markdown ``content:`` Jinja template of the Emergency Status Card."""
-    text = _advanced_text()
+    text = historical_summaries()
     marker = "### Emergency Status Card"
     start = text.index(marker)
     block = _extract_yaml_jinja_blocks(text[start:])[0]

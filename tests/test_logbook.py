@@ -13,6 +13,7 @@ import re
 from collections.abc import Awaitable, Callable, Generator
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import NoReturn
 from unittest.mock import patch
 
 import pytest
@@ -43,6 +44,7 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
 )
 from pytest_homeassistant_custom_component.typing import MockHAClientWebSocket
 
+from custom_components.abcemergency.activity_anchor import async_setup_warning_activity_anchor
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
@@ -449,6 +451,7 @@ async def test_person_events_do_not_depend_on_the_position(
         assert len({event.event_type for event in live}) == 6
         documented = _documented_position_fields()
         for event in live:
+            assert event.data["entity_id"] == "sensor.abc_emergency_alex_warning_activity"
             present = {key: event.data[key] for key in POSITION_FIELDS if key in event.data}
             kind = "New incident" if "_new_" in event.event_type else "Containment"
             assert set(present) == documented[kind], event.event_type
@@ -464,11 +467,56 @@ async def test_person_events_do_not_depend_on_the_position(
     assert {row.split(" ", 1)[0] for row in first} == {event.event_type for event in live}
 
 
+async def test_person_sighting_keeps_one_anchor_across_inline_rename(
+    hass: HomeAssistant, feed: Feed, recorder_mock: Recorder
+) -> None:
+    """An inline listener cannot split one sighting across two filter keys."""
+    hass.states.async_set(
+        "person.alex", "not_home", {"latitude": SYDNEY[0], "longitude": SYDNEY[1]}
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=3,
+        title="ABC Emergency (Alex)",
+        unique_id="abc_emergency_person_alex",
+        data={
+            CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+            CONF_PERSON_ENTITY_ID: "person.alex",
+            CONF_PERSON_NAME: "Alex",
+        },
+    )
+    entry.add_to_hass(hass)
+    await _setup(hass, entry)
+    original = "sensor.abc_emergency_alex_warning_activity"
+    renamed = "sensor.renamed_activity"
+    pairs: list[tuple[str, str]] = []
+
+    @callback
+    def capture(event: Event) -> None:
+        pairs.append((event.event_type, event.data["entity_id"]))
+        if len(pairs) == 1:
+            er.async_get(hass).async_update_entity(original, new_entity_id=renamed)
+
+    names = ("abc_emergency_new_incident", "abc_emergency_new_bushfire")
+    for name in names:
+        hass.bus.async_listen(name, capture)
+    feed.incidents = [_nearby(_incident(key, ADVICE, "Road")) for key in ("A", "B")]
+    await _poll(hass, entry)
+    await async_wait_recording_done(hass)
+    assert pairs == [(name, anchor) for anchor in (original, renamed) for name in names]
+    stored = await recorder_mock.async_add_executor_job(_stored_events, hass)
+    assert sorted(
+        (name, json.loads(data)["entity_id"]) for name, data in stored if name in names
+    ) == sorted(pairs)
+
+
 async def test_zone_events_keep_their_position_fields(hass: HomeAssistant, feed: Feed) -> None:
     """A configured zone is not a person; its events do not change."""
     live = await _run_transitions(hass, feed, _zone_entry(hass))
 
     for event in live:
+        if "_new_" in event.event_type:
+            assert "entity_id" not in event.data
         for key in POSITION_FIELDS:
             if key in event.data:
                 assert event.data[key] is not None, (event.event_type, key)
@@ -620,6 +668,41 @@ async def test_anchor_is_part_of_the_entry_device(hass: HomeAssistant, feed: Fee
     assert device.name == "ABC Emergency (Home)"
     assert device.manufacturer == "Australian Broadcasting Corporation"
     assert registry.async_get("sensor.abc_emergency_home_total_incidents").device_id == device.id
+
+
+async def test_anchor_device_does_not_unpack_device_info(hass: HomeAssistant) -> None:
+    """Core 2026.12 deprecates ``**device_info``; the anchor passes the fields itself."""
+
+    class NoUnpack:
+        """Like Core 2026.12's DeviceInfo, a mapping only through deprecated keys()."""
+
+        def __init__(self, **fields: object) -> None:
+            self.fields = fields
+
+        def keys(self) -> NoReturn:
+            raise AssertionError("DeviceInfo was unpacked")
+
+    entry = _zone_entry(hass)
+    with patch("custom_components.abcemergency.device.DeviceInfo", NoUnpack):
+        async_setup_warning_activity_anchor(hass, entry)
+
+    anchor = er.async_get(hass).async_get(HOME_ROWS)
+    assert anchor is not None and anchor.device_id is not None
+    device = dr.async_get(hass).async_get(anchor.device_id)
+    assert device is not None
+    assert device.identifiers == {(DOMAIN, entry.entry_id)}
+    if hasattr(device, "config_entry_id"):
+        assert device.config_entry_id == entry.entry_id
+    else:
+        assert device.config_entries == {entry.entry_id}
+    assert (device.name, device.manufacturer, device.model) == (
+        "ABC Emergency (Home)",
+        "Australian Broadcasting Corporation",
+        "Emergency Data Feed",
+    )
+    assert device.entry_type is dr.DeviceEntryType.SERVICE
+    assert device.configuration_url == "https://www.abc.net.au/emergency"
+    assert er.async_get(hass).async_get(HOME_ROWS).device_id == device.id
 
 
 async def test_state_entry_has_no_anchor(hass: HomeAssistant, feed: Feed) -> None:
@@ -917,6 +1000,12 @@ def test_each_queued_example_states_the_queue_limits() -> None:
         if "event_type: abc_emergency_" in block and "mode: queued" in block
     ]
 
+    # Keep the same queue checks on the withdrawn #154 copy too.
+    historical = (root / "tests/fixtures/withdrawn_dad_entered.txt").read_text()
+    assert "event_type: abc_emergency_entered_polygon" in historical
+    assert "mode: queued" in historical
+    assert all("abc_emergency_dad_entered_zone" not in block for block in blocks)
+    queued.append(historical)
     assert len(queued) >= 24
     for block in queued:
         lines = "\n".join(line.strip() for line in block.splitlines())
@@ -976,16 +1065,26 @@ async def test_queued_example_is_not_lossless(
     assert len(sent) == expected
 
 
-def _documented_recorder_filter(index: int = 0, keep_anchor: bool = True) -> dict[str, object]:
-    """Return a published Recorder filter, optionally with the anchor taken out."""
+def _documented_recorder_filter(index: int = 0) -> dict[str, object]:
+    """Read a Recorder example exactly as published."""
     text = (Path(__file__).parents[1] / "docs" / "activity-timeline.md").read_text()
     blocks = [b for b in re.findall(r"```yaml\n(.*?)```", text, re.S) if b.startswith("recorder:")]
-    if len(blocks) <= index:
-        return {}
-    config: dict[str, object] = yaml.safe_load(blocks[index])["recorder"]
-    if not keep_anchor:
-        config["include"]["entities"].remove("sensor.abc_emergency_alex_warning_activity")
-        if not config["include"]["entities"]:
+    return yaml.safe_load(blocks[index])["recorder"]
+
+
+def _custom_recorder_filter(index: int, keep_anchor: bool) -> dict[str, object]:
+    """Adapt the examples to test custom anchor and unrelated-entity choices."""
+    config = _documented_recorder_filter(index)
+    anchor = "sensor.abc_emergency_alex_warning_activity"
+    entities = config["include"]["entities"]
+    if index == 1:
+        # An installation-specific entity alongside the zone examples.
+        entities.append("sensor.unrelated")
+    if keep_anchor and anchor not in entities:
+        entities.append(anchor)
+    elif not keep_anchor and anchor in entities:
+        entities.remove(anchor)
+        if not entities:
             del config["include"]
     return config
 
@@ -1001,17 +1100,29 @@ def _recorded_entity_ids(hass: HomeAssistant) -> set[str]:
 
 
 @pytest.mark.parametrize(
-    ("recorder_config", "rows_survive"),
+    ("recorder_config", "rows_survive", "as_published_zone_allowlist"),
     [
-        (_documented_recorder_filter(), True),
-        (_documented_recorder_filter(keep_anchor=False), False),
-        (_documented_recorder_filter(1), True),
-        (_documented_recorder_filter(1, keep_anchor=False), False),
+        (_documented_recorder_filter(), True, False),
+        (_custom_recorder_filter(0, keep_anchor=False), False, False),
+        (_custom_recorder_filter(1, keep_anchor=True), True, False),
+        (_custom_recorder_filter(1, keep_anchor=False), False, False),
+        (_documented_recorder_filter(1), False, True),
     ],
-    ids=["exclude-keeps-anchor", "exclude-anchor", "allowlist-anchor", "allowlist-no-anchor"],
+    ids=[
+        "published-exclude-keeps-anchor",
+        "custom-exclude-anchor",
+        "custom-allowlist-keeps-anchor",
+        "custom-allowlist-no-person-anchor",
+        "published-zone-only-allowlist",
+    ],
 )
 async def test_documented_recorder_filter_keeps_activity_only_with_the_anchor(
-    hass: HomeAssistant, recorder_mock: Recorder, feed: Feed, rows: Rows, rows_survive: bool
+    hass: HomeAssistant,
+    recorder_mock: Recorder,
+    feed: Feed,
+    rows: Rows,
+    rows_survive: bool,
+    as_published_zone_allowlist: bool,
 ) -> None:
     """Recorder drops an event whose entity_id it does not record."""
     hass.states.async_set(
@@ -1030,21 +1141,91 @@ async def test_documented_recorder_filter_keeps_activity_only_with_the_anchor(
         },
     )
     entry.add_to_hass(hass)
-    await _setup(hass, entry)
+    zone = _zone_entry(hass)
+    await _setup(hass, entry, zone)
+    sightings: list[Event] = []
+
+    @callback
+    def capture(event: Event) -> None:
+        if event.data["config_entry_id"] == entry.entry_id:
+            sightings.append(event)
+
+    for suffix in ("incident", "bushfire", "bush_fire"):
+        hass.bus.async_listen(f"abc_emergency_new_{suffix}", capture)
     hass.states.async_set("sensor.unrelated", "2")
     feed.incidents = [_nearby(_incident("A", ADVICE, "Lane Cove Road"))]
+    if as_published_zone_allowlist:
+        spaced_label = _nearby(_incident("B", ADVICE, "Second Road"))
+        # Only the feed label differs; cardBody.type is unchanged.
+        spaced_label["eventLabelPrepared"] = {"icon": "fire", "labelText": "Bush Fire"}
+        feed.incidents.append(spaced_label)
     await _poll(hass, entry)
+    await _poll(hass, zone)
     anchor = "sensor.abc_emergency_alex_warning_activity"
 
     found = await rows(anchor)
     recorded = await recorder_mock.async_add_executor_job(_recorded_entity_ids, hass)
 
     assert len(found) == (1 if rows_survive else 0)
+    assert len(sightings) == 2 * len(feed.incidents)
+    assert all(event.data.get("entity_id") == anchor for event in sightings)
+    persisted = await recorder_mock.async_add_executor_job(_stored_events, hass)
+    person_events = [
+        (kind, payload)
+        for kind, data in persisted
+        if (payload := json.loads(data)).get("instance_type") == "person"
+    ]
+    if rows_survive:
+        assert all(payload["entity_id"] == anchor for _, payload in person_events)
+        assert sorted(kind for kind, _ in person_events if "_new_" in kind) == sorted(
+            event.event_type for event in sightings
+        )
+    else:
+        assert person_events == []
     # Nothing that locates the person is recorded, and other entities still are
     live = {e for e in hass.states.async_entity_ids() if "alex" in e and e != anchor}
     assert {e.split(".")[0] for e in live} >= {"person", "sensor", "binary_sensor", "geo_location"}
     assert {e for e in recorded if "alex" in e} == ({anchor} if rows_survive else set())
-    assert "sensor.unrelated" in recorded
+    zone_nearest = "sensor.abc_emergency_home_nearest_incident"
+    assert ("sensor.unrelated" in recorded) is not as_published_zone_allowlist
+    if as_published_zone_allowlist:
+        assert hass.states.get(anchor).state == "Event log"
+        assert {entity_id for entity_id in recorded if ".abc_emergency_home_" in entity_id} == {
+            zone_nearest,
+            HOME_ROWS,
+        }
+        assert len(await rows(HOME_ROWS)) == 2
+        # A disabled anchor cannot provide a link. The live events must still fire,
+        # and Recorder will keep the unlinked sightings even with this allowlist.
+        er.async_get(hass).async_update_entity(anchor, disabled_by=er.RegistryEntryDisabler.USER)
+        await hass.async_block_till_done()
+        feed.incidents = [_nearby(_incident("C", ADVICE, "Third Road"))]
+        other = _nearby(_incident("D", ADVICE, "Fourth Road"))
+        other["eventLabelPrepared"] = {"icon": "fire", "labelText": "Bush Fire"}
+        feed.incidents.append(other)
+        await _poll(hass, entry)
+        await async_wait_recording_done(hass)
+        assert len(sightings) == 8
+        assert all("entity_id" not in event.data for event in sightings[4:])
+        persisted = await recorder_mock.async_add_executor_job(_stored_events, hass)
+        observations = [
+            (event_type, payload)
+            for event_type, data in persisted
+            if event_type.startswith("abc_emergency_new_")
+            and (payload := json.loads(data)).get("instance_type") == "person"
+        ]
+        assert len(observations) == 4
+        assert {(event_type, payload["event_type"]) for event_type, payload in observations} == {
+            ("abc_emergency_new_incident", "Bushfire"),
+            ("abc_emergency_new_bushfire", "Bushfire"),
+            ("abc_emergency_new_incident", "Bush Fire"),
+            ("abc_emergency_new_bush_fire", "Bush Fire"),
+        }
+        assert all("entity_id" not in payload for _, payload in observations)
+
+        guide = (Path(__file__).parents[1] / "docs" / "activity-timeline.md").read_text()
+        privacy_guide = guide.split("### Keep a person's history out of the Recorder", 1)[1]
+        assert all(f"`{event_type}`" in privacy_guide for event_type, _ in observations)
     hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
     for number in range(12):
         do_adhoc_statistics(hass, start=hour + timedelta(minutes=5 * number))
@@ -1054,6 +1235,10 @@ async def test_documented_recorder_filter_keeps_activity_only_with_the_anchor(
             await recorder_mock.async_add_executor_job(_statistic_rows, hass, hour, period, live)
             == set()
         )
+        if as_published_zone_allowlist:
+            assert await recorder_mock.async_add_executor_job(
+                _statistic_rows, hass, hour, period, {zone_nearest}
+            ) == {zone_nearest}
 
 
 def test_privacy_guidance_discloses_long_term_statistics() -> None:
@@ -1066,7 +1251,9 @@ def test_privacy_guidance_discloses_long_term_statistics() -> None:
     )
 
     assert "never deletes long-term statistics" in section
-    assert "stops only new statistics" in section
+    assert "stops new sensor samples" in section
+    assert "five-minute" in section and "hourly" in section
+    assert "no new statistics are made" not in " ".join(text.split())
     assert "Delete selected statistics" in section
     assert "sensor.abc_emergency_alex_nearest_incident" in section
     assert "backups" in section and "cannot be undone" in section

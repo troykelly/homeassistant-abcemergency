@@ -7,6 +7,7 @@ across all 8 Australian states/territories.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Final, Literal, NotRequired, TypedDict
 
 # Integration Domain
@@ -21,6 +22,8 @@ SOURCE: Final = "abc_emergency"
 # API Configuration
 API_BASE_URL: Final = "https://www.abc.net.au/emergency-web/api"
 DEFAULT_SCAN_INTERVAL: Final = 300  # 5 minutes in seconds
+# Two intervals: one missed check is normal, two are not (#253).
+CHECK_OVERDUE_SECONDS: Final = 2 * DEFAULT_SCAN_INTERVAL
 DEFAULT_RADIUS_KM: Final = 50
 USER_AGENT: Final = "HomeAssistant-ABCEmergency/1.0"
 
@@ -537,11 +540,17 @@ class ContainmentState(TypedDict):
         was_containing: Whether the incident polygon contained the point.
         alert_level: The alert level of the incident (extreme, severe, moderate, minor).
         alert_text: Human-readable alert text (Emergency, Watch and Act, Advice, "").
+        official_warning_tier: Recognized AWS tier or None when unclassified.
+        tier_continuity_unknown: Whether an unclassified observation interrupted tier continuity.
+        last_dated_update: Comparison time only, never a substitute for missing live data.
     """
 
     was_containing: bool
     alert_level: str
     alert_text: str
+    official_warning_tier: str | None
+    tier_continuity_unknown: bool
+    last_dated_update: datetime | None
 
 
 # GeoJSON output TypedDicts for entity attributes

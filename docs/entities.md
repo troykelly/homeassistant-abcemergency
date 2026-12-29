@@ -59,6 +59,84 @@ Binary sensors are ideal for automation triggers because the state change from `
 
 ---
 
+## When a count reads unknown
+
+These eight count sensors read `0` only after a complete check ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)):
+
+- Total Incidents (`incidents_total`)
+- Nearby Incidents (`incidents_nearby`, Zone and Person only)
+- Bushfires, Floods and Storms
+- Emergency Warnings, Watch and Acts and Advices
+
+A check is incomplete when a state request fails or times out, a record cannot be read, two records share an ID but differ, or a warning boundary cannot be used. After an incomplete check, a count that would be `0` reads `unknown`: the check could have missed a warning. A count above `0` is still shown, because those warnings were found. It can be lower than the real number. The next complete check shows the real number again, including a real `0`. This applies to State, Zone and Person entries.
+
+The entity stays available while a count reads `unknown`. Its `incidents` and `entity_ids` attributes are still lists: empty, or the warnings that are known. A count is `unavailable` only when the check failed completely or a Person's location is lost.
+
+For older replies without state information, a count can read `0` while Data Check says `incomplete`. See [Data Check](#data_check).
+
+`unknown` means "not confirmed". It does not mean "no warnings". Check your local emergency service.
+
+Automations that wait for a count to change from exactly `"0"` to `"1"` can miss a warning that arrives after an incomplete check: the count goes from `unknown` straight to `1`. Use a numeric trigger with `above: 0` instead, as shown in [Check copied automations](#check-copied-automations). Templates that use `| int(0)` still read `unknown` as `0`, which means "no warnings" while nothing was confirmed.
+
+### What each count includes
+
+| Count | State entry | Zone and Person entries |
+|---|---|---|
+| Total Incidents | Every incident listed for the state | Every incident in the states that were checked, whatever the distance |
+| Nearby Incidents | Not created | Incidents whose centre is inside your radius for its type. A warning that covers the location but has its centre outside the radius is **not** counted or listed |
+| Bushfires, Floods, Storms | Incidents of that type in the state | Incidents of that type that are nearby **or** whose warning area covers the location |
+| Emergency Warnings, Watch and Acts, Advices | Incidents with that official tier in the state | Incidents with that official tier that are nearby **or** whose warning area covers the location |
+
+Each incident is counted once, also when it is nearby and covers the location, and when several reports share its ID. When reports with one ID differ, the count uses the report with the highest official tier, so a lower report never hides a covering Emergency Warning. A level count only uses the official tier that ABC published. An incident with an `extreme` hazard but no official tier is not an Emergency Warning; see `highest_hazard_severity`.
+
+The `incidents` list of each count holds exactly the incidents it counts. So for a Zone or Person, a covering warning with a distant centre appears in the Emergency Warnings and Floods lists, but not in the Nearby Incidents list. Automations that read the Nearby Incidents list do not see it. Read the Inside Emergency Zone sensor, or a level count, for warnings that cover the location.
+
+---
+
+## Counts for a Person outside Australia
+
+ABC Emergency only covers Australia. When a tracked Person is outside the supported area, the integration does not ask ABC for anything, so nothing is checked. These eight Person count sensors then show `unknown`, not `0` ([#287](https://github.com/troykelly/homeassistant-abcemergency/issues/287)):
+
+- Total Incidents (`incidents_total`)
+- Nearby Incidents (`incidents_nearby`)
+- Bushfires, Floods and Storms
+- Emergency Warnings, Watch and Acts and Advices
+
+`unknown` means "not checked". It does not mean "no warnings". Use a local warning service while you are away.
+
+When the Person comes back, the first complete check shows the real numbers again, including a real `0`. An incomplete check shows a count only for warnings that it found; the other counts stay `unknown`. If a check fails, the counts are `unavailable` until a check succeeds. Earlier versions showed `0` while the Person was away. A lost GPS fix still makes the counts `unavailable`. Inside Australia, the same rule now applies to every entry: see [When a count reads unknown](#when-a-count-reads-unknown).
+
+The binary sensors, Warning State and the `containing_count`, `inside_polygon` and `nearby_count` attributes do not change. While the Person is away, the binary sensors are `unavailable` and Warning State is `unknown`. The count attributes can still read `0` or `false`: do not treat them as a result.
+
+### Check copied automations
+
+An automation that waits for a count to change from exactly `"0"` to `"1"` can miss a warning when the Person comes back, or after any incomplete check. The count goes from `unknown` straight to `1`, which never matches `from: "0"`. Updates do not change copied automations.
+
+Change a trigger like this:
+
+```yaml
+trigger:
+  - platform: state
+    entity_id: sensor.abc_emergency_alex_bushfires
+    from: "0"
+    to: "1"
+```
+
+to a numeric trigger. It runs when the count goes above 0 from any state, including `unknown`:
+
+```yaml
+trigger:
+  - platform: numeric_state
+    entity_id: sensor.abc_emergency_alex_bushfires
+    above: 0
+```
+
+Templates that turn the count into a number with a default, such as `states('sensor.abc_emergency_alex_bushfires') | int(0) == 0`, still treat `unknown` as `0`. That reads as "no warnings" while nothing was checked. Test for `unknown` and `unavailable` first, or use `| int(-1)` and treat a negative result as "not checked".
+
+Long-term statistics skip `unknown`. The 5-minute period in which the Person leaves, or in which a check is incomplete, keeps the last real number; later periods while the count is `unknown` have no statistics. No `0` is stored for that time.
+
+---
+
 ## Sensors
 
 ### All Instance Types
@@ -70,11 +148,11 @@ These sensors are created for State, Zone, and Person modes.
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_incidents_total` |
-| **State** | Integer count of total active incidents |
+| **State** | Integer count of total active incidents, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Total count of all active emergency incidents in the monitored area. For State mode, this is the entire state. For Zone/Person modes, this is all incidents in the state (not filtered by radius).
+**Description:** Total count of all active emergency incidents in the monitored area. For State mode, this is the entire state. For Zone/Person modes, this is all incidents in the states that were checked (not filtered by radius). The `incidents` list holds only the nearby incidents of a Zone or Person, as before. Reads `0` only after a complete check, and `unknown` when an incomplete check found none.
 
 **Example state:** `42`
 
@@ -101,6 +179,8 @@ Each incident in the `incidents` list contains:
 - `direction` (string\|null): Compass direction (N, NE, E, etc.)
 - `contains_point` (bool): True if your location is inside this incident's polygon
 - `has_polygon` (bool): True if this incident has polygon boundary data
+- `notice_effective` (string\|null): When the notice takes effect according to the source. Not a hazard start: see [Notice times](#notice-times)
+- `notice_sent` (string\|null): When the source sent the notice
 
 **Example attributes:**
 ```yaml
@@ -159,16 +239,33 @@ A failed complete feed (or no initial snapshot) makes the Home Assistant entity 
 
 ---
 
+#### highest_official_warning_tier
+
+| Property | Value |
+|----------|-------|
+| **Entity ID** | `sensor.abc_emergency_*_highest_official_warning_tier` |
+| **State** | `Emergency Warning`, `Watch and Act`, `Advice`, or `unknown` |
+
+**Description:** The highest official Australian Warning System level that ABC published. State mode uses incidents in the state. Zone and Person modes use warnings that are near the location and warnings that cover the location, even when the centre is far away ([#482](https://github.com/troykelly/homeassistant-abcemergency/issues/482)). It never uses hazard severity.
+
+`unknown` means that no official level is known. An extreme hazard can still be present: see `highest_hazard_severity`. `unknown` is never an all-clear. After an incomplete check the last known level is kept, unless a tracked person has moved since that level was found. After a failed check the sensor is `unavailable`. The sensor does not say which incident has the level, or whether it covers you: check **Inside Emergency Zone**.
+
+---
+
 #### highest_hazard_severity
 
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_highest_hazard_severity` |
-| **State** | Highest raw hazard severity (`extreme`, `severe`, `moderate`, `minor`), `unclassified` (incidents present but none has a recognised severity), or `unknown` (no incidents) |
+| **State** | Highest raw hazard severity (`extreme`, `severe`, `moderate`, `minor`), `unclassified` (no recognised severity among the incidents counted), or `unknown` (no reading) |
 
-**Description:** Available for all instance types (State, Zone and Person modes). The highest raw hazard severity across incidents in the monitored area. It is independent of the Australian Warning System tier. An incident can be `extreme` while no official tier is confirmed (the untiered extreme case).
+**Description:** State mode uses incidents in the state. Zone and Person modes use incidents near the location and incidents whose warning area covers the location, even when the centre is far away. Raw severity is independent of the Australian Warning System tier.
 
-**Untiered extreme:** When this sensor is `extreme` but no official tier is confirmed, `active_alert` stays ON and `emergency_warning`, `watch_and_act` and `advice` stay OFF. Treat it as an urgent hazard: check the source instructions and follow the issuing authority. It is never an all-clear.
+**This sensor does not say which incident is the most severe, or whether it covers you.** Check **Inside Emergency Zone** and its `incidents` list for hazards that cover the location. Follow official warnings. An empty list is not proof of safety.
+
+**Before you update:** older releases counted only nearby incidents here, so automations that use this sensor can now run more often. Disable old copies of Emergency Briefing first: they can say “No active emergencies” when they run ([#281](https://github.com/troykelly/homeassistant-abcemergency/issues/281)).
+
+**Untiered extreme:** With just one extreme hazard, nearby or covering the location, and no official tier on a complete check, `active_alert` stays ON and `emergency_warning`, `watch_and_act` and `advice` stay OFF. Treat it as an urgent hazard: check the source instructions and follow the issuing authority. It is never an all-clear.
 
 ---
 
@@ -177,11 +274,11 @@ A failed complete feed (or no initial snapshot) makes the Home Assistant entity 
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_bushfires` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of active bushfire/grass fire incidents.
+**Description:** Count of active bushfire/grass fire incidents. State mode counts them in the state. Zone and Person modes count each one that is nearby or whose warning area covers the location, even when its centre is outside your radius ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)). Each incident counts once. Reads `0` only after a complete check, and `unknown` when an incomplete check found none. The `incidents` list holds exactly the counted incidents.
 
 **Example state:** `7`
 
@@ -211,11 +308,11 @@ incidents:
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_floods` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of active flood incidents.
+**Description:** Count of active flood incidents. State mode counts them in the state. Zone and Person modes count each one that is nearby or whose warning area covers the location, even when its centre is outside your radius ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)). Each incident counts once. Reads `0` only after a complete check, and `unknown` when an incomplete check found none. The `incidents` list holds exactly the counted incidents.
 
 **Example state:** `3`
 
@@ -235,11 +332,11 @@ Each incident contains: `headline`, `alert_level`, `event_type`, `distance_km`, 
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_storms` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of active storm/severe weather incidents.
+**Description:** Count of active storm/severe weather incidents. State mode counts them in the state. Zone and Person modes count each one that is nearby or whose warning area covers the location, even when its centre is outside your radius ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)). Each incident counts once. Reads `0` only after a complete check, and `unknown` when an incomplete check found none. The `incidents` list holds exactly the counted incidents.
 
 **Example state:** `12`
 
@@ -254,6 +351,76 @@ Each incident contains: `headline`, `alert_level`, `event_type`, `distance_km`, 
 
 ---
 
+#### data_check
+
+| Property | Value |
+|----------|-------|
+| **Entity ID** | `sensor.abc_emergency_*_data_check` |
+| **Name** | Data Check |
+| **State** | `starting`, `complete`, `incomplete`, `failed`, `stale`, and for a Person also `location_not_checked` |
+| **Category** | Diagnostic |
+
+**Description:** Says if the last check read all the data, and if not, why. It is about the data, not about danger. No state means that there are no warnings.
+
+`complete` means that the integration could check the replies, not that the area is safe. A State entry can show `complete` even when all four alerts are `on` ([#485](https://github.com/troykelly/homeassistant-abcemergency/issues/485)). Do not infer `complete` from a zero count or an alert that is `off`.
+
+| State | Text you see | What it means | What to do |
+|-------|--------------|---------------|------------|
+| `starting` | First check running | Home Assistant started or the entry was reloaded. There is no result yet. | Wait a minute. |
+| `complete` | All data read | The last check read all the data that ABC Emergency sent for this entry. There can still be warnings. | Read the warnings as usual. |
+| `incomplete` | Feed check incomplete | Some data was missing, unusable or could not be verified. Check the warnings that are shown. There can be more. | Check your local emergency service. |
+| `failed` | Check failed | The last check got no usable answer. The other entities are `unavailable`, or do not exist yet. | Check your local emergency service. Then check the internet connection. |
+| `stale` | No recent check | No check has finished for more than 10 minutes. The other entities can still show old values. | Check your local emergency service. Then reload the entry, and see if polling is switched off for it. |
+| `location_not_checked` | Location not checked | Person only. Warnings were not checked for where the person is now. The `reason` attribute says why. | See the reasons below. |
+
+**Missing state information.** Data Check needs the requested state name and both counts to agree with the records. For compatibility with [older replies](https://github.com/troykelly/homeassistant-abcemergency/issues/146), an entry with no prior evidence of state information can still use readable records when both the state name and state count are absent. A matching search total alone does not identify the state. Even on first install, an empty reply like this can give `0`, `off` and a new Last Successful Feed Check while Data Check says `incomplete`. Check official sources.
+
+During a session, once a search includes a state name or state count, even a contradictory one, later searches for that state need the name and both matching counts. A conflicting search total on otherwise readable cards also sets this rule. A later reply without that evidence can report warnings but cannot establish an all-clear or advance the feed time. A neighbouring state with older replies does not change the rule for the first state. Mixed replies leave Data Check `incomplete`.
+
+After a complete, verified check with an accepted history checkpoint, an orderly entry unload or Home Assistant shutdown saves one flag in the incident history. The flag contains no state names or locations. On restart, that flag requires proof for every state, because the entry cannot identify the previous searches. This can also affect a Person who moves to an area with older replies. A mixed or partial check alone does not set the flag. A crash or forced stop before the final write, entry removal, lost history or a failed save can leave the entry without it.
+
+Reloads and restarts do not restore the previous live warning or feed time. With the flag set and only an empty reply without state information, Emergency Warning is `unavailable`, not `off`, and the count is `unknown` until a usable result arrives.
+
+| `reason` | Text you see | What to do |
+|----------|--------------|------------|
+| `no_location` | No position | Check that the person has a device that shares its position. |
+| `location_changed` | Position changed, waiting for the next check | Wait for the next check, usually within 5 minutes. |
+| `outside_area` | Outside the area that ABC Emergency reports on | Use a local warning service. |
+
+If more than one applies, the first in this order is shown: `starting`, `stale`, `failed`, `location_not_checked`, `incomplete`, `complete`. A failed check because the person entity is missing shows `location_not_checked`.
+
+A State entry reports only the data of its own state. A Zone or Person near a border needs the data of each state in range, so one missing state gives `incomplete`. The entity never names a state, a place or a warning. [Diagnostics](troubleshooting.md#coverage-codes) give a more exact code.
+
+**It stays available** when the other entities are `unavailable`. It is `unavailable` only while the entry is unloaded.
+
+**It is not the same as Last Successful Feed Check.** That sensor gives the time of the last feed the alert entities accepted since setup. Data Check also checks the state and counts, including for older replies as described above.
+
+**History:** a new row is added only when the state changes. The `reason` and, for a Person, the name are not recorded. History can still show when a person's location was not checked. See [Recorder history](recorder-history.md#data-check-history-of-a-person).
+
+**Example:** send a message when the data has not been complete for 30 minutes. It does not run for a person who is away.
+
+```yaml
+automation:
+  - alias: "ABC Emergency data is not complete"
+    trigger:
+      - platform: state
+        entity_id: sensor.abc_emergency_home_data_check
+        to:
+          - incomplete
+          - failed
+          - stale
+        for: "00:30:00"
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: "ABC Emergency data is not complete"
+          message: "Warnings can be missing. Check your local emergency service."
+```
+
+The 30 minutes start again when the state changes, for example from `incomplete` to `failed`.
+
+---
+
 ### Zone/Person Mode Only
 
 These sensors are only created for Zone and Person mode instances (not State mode).
@@ -263,11 +430,11 @@ These sensors are only created for Zone and Person mode instances (not State mod
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_nearby_incidents` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of incidents within your configured alert radii. Different incident types have different radii (e.g., bushfires 50km, structure fires 10km).
+**Description:** Count of incidents within your configured alert radii. Different incident types have different radii (e.g., bushfires 50km, structure fires 10km). Only the centre counts: a warning that covers the location while its centre is outside the radius is not counted and not listed in `incidents`. Use Inside Emergency Zone, or the level and type counts, for those. Reads `0` only after a complete check, and `unknown` when an incomplete check found none. The `incidents` list holds exactly the counted incidents.
 
 **Example state:** `2`
 
@@ -344,6 +511,8 @@ The legacy attributes above always describe the **nearest** incident of any seve
 | `hazard_severity` | string | Raw source hazard severity, independent of the tier |
 | `warning_url` | string or null | Validated ABC link for that incident |
 | `notice_id` | int or null | Number of a newly selected tiered feed record (see below) |
+| `notice_effective` | string or null | When that incident's notice takes effect according to the source, in the `updated` format. Not a hazard start (see [Notice times](#notice-times)). `null` when the source gives no usable time, and always `null` in Person events |
+| `notice_sent` | string or null | When the source sent that incident's notice, in the `updated` format, or `null` |
 
 `notice_id` lets your own automation see that a different feed record became the selected one, also when a second warning replaces the first at the same level. A new number means a tiered record that this integration selected for the first time, at a new level, or whose area now covers the location. It does **not** mean that the warning is fresh or newly issued: a warning issued years ago, for example in 2019, that is still in the feed gets a number. `notification_incident` has no freshness field, so the age of the selected warning is not known from it. Do not read it as current. The `warning_freshness` and `warning_age_seconds` attributes of the nearest incident sensor describe the nearest incident, which can be a different one. The number stays the same while that warning stays selected. It is `null` for an untiered incident, and when an announced warning is selected again. Trigger on the `notification_incident` attribute and act when `notice_id` is not `null` and differs from the previous one. Its limits:
 
@@ -355,7 +524,7 @@ The legacy attributes above always describe the **nearest** incident of any seve
 - A restart or reload forgets the memory, so present warnings are numbered again.
 - Records that share one ID but disagree between state feeds are not reconciled: the number follows whichever record the integration kept ([#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282)).
 - It describes the data, not delivery. It does not show that any notification was sent or received, and it starts no retry.
-- The shipped blueprints do not use it yet. The Tiered Notifications blueprint still sends nothing when a second warning replaces the first at the same level ([#286](https://github.com/troykelly/homeassistant-abcemergency/issues/286)).
+- The shipped [Tiered Notifications blueprint](automations.md#tiered-notifications-by-warning-level) sends once per new `notice_id` ([#286](https://github.com/troykelly/homeassistant-abcemergency/issues/286)). Copies imported before that fix watch only the tier: they can stay silent when a different warning replaces it at the same tier or when the warning starts covering the monitored location at the same tier, and after a total outage they can notify again for the same warning without a new `notice_id`. Re-import the blueprint: updating the integration does not update it. Keep other warnings enabled and follow official emergency warnings.
 
 **Example attributes:**
 ```yaml
@@ -373,6 +542,8 @@ notification_incident:
   hazard_severity: "extreme"
   warning_url: "https://www.abc.net.au/emergency/warning/AUREMER-72f8a1"
   notice_id: 1
+  notice_effective: "2026-12-25T06:00:00+11:00"
+  notice_sent: "2026-12-24T10:59:56+11:00"
 ```
 
 ---
@@ -427,11 +598,11 @@ These sensors count incidents by Australian Warning System alert level. Availabl
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_emergency_warnings` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of incidents with an official Emergency Warning (red) tier - the highest confirmed alert level indicating immediate danger. Incidents with raw `extreme` hazard severity but no official tier are not counted here; see `highest_hazard_severity`.
+**Description:** Count of incidents with an official Emergency Warning (red) tier - the highest confirmed alert level indicating immediate danger. Incidents with raw `extreme` hazard severity but no official tier are not counted here; see `highest_hazard_severity`. State mode counts them in the state. Zone and Person modes count each one that is nearby or whose warning area covers the location, even when its centre is outside your radius ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)). Each incident counts once. Reads `0` only after a complete check, and `unknown` when an incomplete check found none.
 
 **Example state:** `2`
 
@@ -466,11 +637,11 @@ containing_count: 1
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_watch_and_acts` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of incidents at Watch and Act (orange/severe) level - conditions are changing and you should prepare to act.
+**Description:** Count of incidents with an official Watch and Act (orange/severe) tier - conditions are changing and you should prepare to act. State mode counts them in the state. Zone and Person modes count each one that is nearby or whose warning area covers the location, even when its centre is outside your radius ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)). Each incident counts once. Reads `0` only after a complete check, and `unknown` when an incomplete check found none.
 
 **Example state:** `3`
 
@@ -489,11 +660,11 @@ containing_count: 1
 | Property | Value |
 |----------|-------|
 | **Entity ID** | `sensor.abc_emergency_*_advices` |
-| **State** | Integer count |
+| **State** | Integer count, or `unknown` when a `0` is not confirmed by a complete check ([when](#when-a-count-reads-unknown)) |
 | **State Class** | `measurement` |
 | **Unit** | None |
 
-**Description:** Count of incidents at Advice (yellow/moderate) level - an incident has started and you should stay informed.
+**Description:** Count of incidents with an official Advice (yellow/moderate) tier - an incident has started and you should stay informed. State mode counts them in the state. Zone and Person modes count each one that is nearby or whose warning area covers the location, even when its centre is outside your radius ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)). Each incident counts once. Reads `0` only after a complete check, and `unknown` when an incomplete check found none.
 
 **Example state:** `5`
 
@@ -517,16 +688,16 @@ Binary sensors are created for all instance types and are ideal for automations.
 |----------|-------|
 | **Entity ID** | `binary_sensor.abc_emergency_*_active_alert` |
 | **Device Class** | `safety` |
-| **On when** | Any incident affects the monitored area |
+| **On when** | An incident meets the mode-specific criteria below |
 
-**Description:** Indicates whether there are active emergency incidents according to the configured monitoring mode. It stays ON for an untiered extreme hazard (raw severity `extreme`, no official tier), so it is never a safe "no emergencies" signal.
+**Description:** On when a warning area covers the monitored location or an incident is nearby, including an untiered hazard with no official warning level. The sensor does not say which incident turned it on: Nearest Incident can be a different one. Check **Inside Emergency Zone** and its `incidents` list. Never use OFF as an all-clear.
 
 **Behavior by mode:**
 - **State mode:** On when `incidents_total > 0`.
 - **Zone mode:** On when the monitored point is inside any incident polygon (`inside_polygon` is ON, containing count > 0) or `incidents_nearby > 0` (an incident centroid within your radii). A large polygon whose centroid is outside your radius still turns this ON while it contains your location, even though `incidents_nearby` stays `0`.
-- **Person mode:** On only when `incidents_nearby > 0` (an incident centroid within your configured radii). Polygon containment alone does not turn this sensor ON for a person instance.
+- **Person mode:** On when the person is inside any incident polygon or `incidents_nearby > 0`, the same as Zone mode. Before v0.4.158 a polygon alone did not turn this sensor ON, so automations that use it can now run more often. **Disable old copies of Emergency Briefing first:** they can say “No active emergencies” when this sensor turns on ([#281](https://github.com/troykelly/homeassistant-abcemergency/issues/281)).
 
-`incidents_nearby` and the per-level `containing_count` attributes keep their own meanings: `incidents_nearby` counts only incidents whose centroid is within your radii, and `containing_count` counts only incidents whose polygon contains your location. For Zone/Person modes, containment can activate the corresponding warning-level binary sensors (`emergency_warning`, `watch_and_act`, `advice`) even if the incident centroid is outside your radius; it does not change the proximity count.
+`incidents_nearby` and the per-level `containing_count` attributes keep their own meanings: `incidents_nearby` counts only incidents whose centroid is within your radii, and `containing_count` counts only incidents whose polygon contains your location. For Zone/Person modes, containment can activate the corresponding warning-level binary sensors (`emergency_warning`, `watch_and_act`, `advice`) even if the incident centroid is outside your radius; it does not change the proximity count. The level and type counts (`emergency_warnings`, `bushfires` and the others) include those covering incidents ([#477](https://github.com/troykelly/homeassistant-abcemergency/issues/477)).
 
 ---
 
@@ -538,7 +709,7 @@ Binary sensors are created for all instance types and are ideal for automations.
 | **Device Class** | `safety` |
 | **On when** | Emergency Warning (red) level active |
 
-**Description:** Indicates an official Emergency Warning (red) tier affecting the monitored area, whether nearby or containing your monitored point. This means you may be in danger and should act immediately. An untiered extreme hazard does not turn this ON; check `highest_hazard_severity` and `active_alert` as well.
+**Description:** Indicates an official Emergency Warning (red) tier affecting the monitored area, whether nearby or containing your monitored point. This means you may be in danger and should act immediately. An untiered extreme hazard does not turn this ON. For Zone and Person, check **Inside Emergency Zone** as well. Follow official warnings.
 
 **Attributes (when on):**
 
@@ -590,11 +761,13 @@ For State mode:
 
 ## Binary Sensor Hierarchy
 
-The warning-level sensors form a hierarchy: an Emergency Warning also activates Watch and Act and Advice; Watch and Act also activates Advice. `active_alert` is based on incident presence/proximity, so it is not a strict lower rung for every mode (for example, in Person mode a containing warning outside the configured radius activates warning-level sensors while `active_alert` remains OFF).
+The warning-level sensors form a hierarchy: an Emergency Warning also activates Watch and Act and Advice; Watch and Act also activates Advice. `active_alert` is separate: it turns on for any incident that covers the monitored location or is nearby, with or without an official tier. In State mode it follows any incident in the state.
 
 ```
 emergency_warning: ON → watch_and_act: ON → advice: ON
 ```
+
+The table assumes a complete check and a nearby incident for Zone and Person. An incident that covers the location counts even when its centre is far away.
 
 | Scenario | emergency_warning | watch_and_act | advice | active_alert |
 |----------|-------------------|---------------|--------|--------------|
@@ -739,6 +912,14 @@ The integration fires events when your containment status changes. These are use
 
 > **Important:** For comprehensive containment documentation, ready-to-use blueprints, and safety automations, see the **[Containment Safety Guide](containment-safety.md)**.
 
+### When reports share an ID but disagree
+
+If source reports share an ID but disagree, the integration cannot confirm which report describes the same warning. It skips new-incident events and containment entry, exit, and severity-change events for that ambiguous ID. The first complete refresh without the conflict sets a new containment baseline. It does not report a transition from the ambiguous data.
+
+Positive warning sensors and periodic `abc_emergency_inside_polygon` events can still report a warning that the data supports. For example, a nearby Emergency Warning point and an Advice area that covers the location are separate observations. The point does not make the location part of an Emergency Warning area.
+
+Do not rely only on transition events for safety automations. Also monitor the relevant nearby and inside warning sensors, and check current official warnings. No event, an incomplete feed, or an unavailable sensor does not mean all clear.
+
 ### abc_emergency_entered_polygon
 
 Fired when your monitored location **enters** an emergency polygon.
@@ -778,13 +959,15 @@ Fired on **each update** while inside a polygon. Useful for periodic reminders.
 
 Same event data structure as `abc_emergency_entered_polygon`.
 
-> **Note:** Events are NOT fired on the first data load to avoid false "entered" events for pre-existing situations. Events only fire on state transitions after the initial load.
+> **Note:** The first data load sets a baseline without containment events. On later refreshes, `abc_emergency_inside_polygon` can repeat without a transition.
 
 ---
 
 ### abc_emergency_containment_severity_changed
 
-Fired when an emergency's **alert level changes** while you're inside its polygon. This is critical for detecting when an incident escalates (e.g., Advice → Emergency Warning) or de-escalates while you remain inside the affected zone.
+Reports a change in official warning tier while the incident continues to cover the monitored point. It does not report every change shown by a sensor.
+
+If a dated update goes backwards, even after repeats without a usable update time, the integration withholds this event. A later complete observation with a strictly newer update time and consistent identity establishes a baseline without firing the event. For example, you may see an Emergency Warning without an escalation event. Monitor the warning sensors too and check official warnings. The comparison is in memory, not across reloads, and does not establish the order of undated reports or polygon changes.
 
 **Event Data:**
 
@@ -863,7 +1046,9 @@ When enabled, the integration creates geo-location entities for mapping incident
 | `event_icon` | string | Icon identifier for the event type |
 | `status` | string | Current incident status |
 | `direction` | string | Compass direction from monitored location |
-| `updated` | string \| null | ISO 8601 timestamp of the source's last update, or null when the age is unknown (see `warning_freshness`: `unknown`). Guard templates with `as_timestamp(state_attr(entity, 'updated'), default=none)` |
+| `updated` | string \| null | ISO 8601 timestamp of the source's last update, or null without a usable timestamp. A timestamp does not guarantee a known age: `warning_freshness` can be `unknown` after a host clock correction. Guard templates with `as_timestamp(state_attr(entity, 'updated'), default=none)` |
+| `notice_effective` | string \| null | When the notice takes effect according to the source, in the `updated` format. Not a hazard start: see [Notice times](#notice-times) |
+| `notice_sent` | string \| null | When the source sent the notice, in the `updated` format |
 | `size` | string | Affected area size (for fires, when available) |
 | `abc_radio_station` | string | Affected ABC local radio station brand name (e.g., `ABC Radio Sydney`), present only when the source carries this regional metadata |
 | `abc_radio_url` | string | Public ABC local radio live-audio page for that station (e.g., `https://www.abc.net.au/sydney/live`), present only when a safe link could be built |
@@ -1031,31 +1216,154 @@ condition:
 Access the list of incidents from count sensors:
 
 ```yaml
+# For Zone and Person entries. A State entry has no Warning State sensor:
+# this example then says that its sensors cannot be found.
+# Test each template in Developer Tools > Template before you rely on it:
+# a template error sends no notification.
 action:
+  - variables:
+      e: abc_emergency_home_  # the start of your ABC Emergency entity IDs; also change notify.mobile_app_phone below to your notify service
+      ws: "{{ 'sensor.' ~ e ~ 'warning_state' }}"
+      lc: "{{ 'sensor.' ~ e ~ 'last_successful_feed_check' }}"
+      z: "{{ 'binary_sensor.' ~ e ~ 'inside_emergency_zone' }}"
+      at: "{{ states(lc) | as_timestamp(0) }}"
+      when: >-
+        {{ at | timestamp_custom('%-I:%M %p' if at | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}
+      complete: >-
+        {{ at > 0 and -120 <= now().timestamp() - at < 600
+           and is_state_attr(ws, 'location_available', true)
+           and is_state_attr(ws, 'feed_complete', true) }}
+      reason: >-
+        {{ 'The last check time is ahead of the Home Assistant clock.' if at > 0 and now().timestamp() - at < -120
+           else 'No complete check since ' ~ when ~ '.' if at > 0 and now().timestamp() - at >= 600
+           else 'The last check is not confirmed complete.' }}
+      reported: "{{ is_state(ws, 'inside') or state_attr(ws, 'inside_count') | int(0) > 0 or is_state(z, 'on') }}"
+      clear: "{{ complete and is_state(z, 'off') and states(ws) in ['none', 'nearby'] }}"
+      covering: >-
+        {%- set ns = namespace(lines=[], ids=[]) -%}
+        {%- set items = (state_attr(z, 'incidents') or []) | select('mapping') | list if is_state(z, 'on') else [] -%}
+        {%- for k in ['Emergency Warning', 'Watch and Act', 'Advice', 'other'] -%}
+        {%- for i in items if (i.official_warning_tier if i.official_warning_tier in ['Emergency Warning', 'Watch and Act', 'Advice'] else 'other') == k and (not i.id or i.id not in ns.ids) -%}
+        {%- set ns.ids = ns.ids + [i.id] -%}
+        {%- set lvl = i.official_warning_tier if k != 'other' else 'No official level confirmed' -%}
+        {%- set ns.lines = ns.lines + ['- ' ~ lvl ~ ': ' ~ (i.headline or 'Unnamed incident')] -%}
+        {%- endfor -%}
+        {%- endfor -%}
+        {{ ns.lines }}
+      since: >-
+        {{ (as_timestamp(states[z].last_changed) | timestamp_custom('%-d %b %-I:%M %p')) if is_state(z, 'on') else '' }}
+      cover_head: >-
+        {{ ['The location checked at ' ~ when ~ ' is inside ' ~ ('an incident area:' if covering | count == 1 else covering | count ~ ' incident areas:')]
+           if complete and covering else
+           ['Since ' ~ since ~ ', the checked location has been reported inside an incident area:'] if covering else
+           ['The checked location is reported inside an incident area, but the details could not be read.'] if reported else [] }}
+      ongoing: "{{ [] if not reported or (complete and covering) else ['', 'Treat this as current until an official update says that it has ended.'] }}"
+      nothing: >-
+        {{ 'No bushfires listed for the location checked at ' ~ when ~ '. This does not confirm that you are safe.'
+           ~ ' If that location has changed, the new one has not been checked.' }}
+      s: "{{ 'sensor.' ~ e ~ 'bushfires' }}"
+      fires: >-
+        {%- set ns = namespace(lines=[]) -%}
+        {%- set items = (state_attr(s, 'incidents') or []) | select('mapping') | list -%}
+        {%- for i in (items | selectattr('contains_point', 'eq', true) | list) + (items | rejectattr('contains_point', 'eq', true) | list) -%}
+        {%- set lvl = i.official_warning_tier if i.official_warning_tier in ['Emergency Warning', 'Watch and Act', 'Advice'] else 'No official level confirmed' -%}
+        {%- set dist = "Inside this incident's area" if i.contains_point == true else (i.distance_km | round(1) ~ ' km ' ~ (i.direction or '')) | trim if i.distance_km is number else 'distance not known' -%}
+        {%- set ns.lines = ns.lines + ['- ' ~ (i.headline or 'Unnamed incident') ~ ' (' ~ dist ~ ') - ' ~ lvl] -%}
+        {%- endfor -%}
+        {{ ns.lines }}
+      lost: "{{ [lc, ws, z, s] | reject('in', expand([lc, ws, z, s]) | map(attribute='entity_id') | list) | list }}"
+      unknown: >-
+        {{ 'Status not known. This automation cannot find ' ~ lost | join(', ') ~ '. Check the e: line at the top of its variables, and that those entities are enabled.'
+           if lost else 'Status not known. ' ~ reason }}
+      official: "Check official warnings: https://www.abc.net.au/emergency"
   - service: notify.mobile_app_phone
     data:
-      title: "{{ states('sensor.abc_emergency_home_bushfires') }} Active Bushfires"
-      message: >
-        {% set fires = state_attr('sensor.abc_emergency_home_bushfires', 'incidents') %}
-        {% for fire in fires %}
-        - {{ fire.headline }} ({{ fire.distance_km }}km {{ fire.direction }}) - {{ fire.alert_level }}
-        {% endfor %}
+      title: "Bushfire check"
+      message: >-
+        {{ (cover_head + covering + ongoing
+             + ([unknown] if lost else [])
+             + ([] if lost and lost != [lc] else
+                (([] if complete else ['This list may be incomplete. ' ~ reason]) + fires) if fires else
+                ([] if complete else ['Other incidents may not be listed. ' ~ reason]) if reported else
+                [] if lost else [nothing] if clear and is_state(s, '0') else [unknown])
+             + [official]) | join('\n') }}
 ```
 
 ### Iterating Over All Nearby Incidents
 
 ```yaml
+# For Zone and Person entries. A State entry has no Warning State sensor:
+# this example then says that its sensors cannot be found.
+# Test each template in Developer Tools > Template before you rely on it:
+# a template error sends no notification.
 # Create a summary of all nearby incidents
 action:
+  - variables:
+      e: abc_emergency_home_  # the start of your ABC Emergency entity IDs; also change notify.mobile_app_phone below to your notify service
+      ws: "{{ 'sensor.' ~ e ~ 'warning_state' }}"
+      lc: "{{ 'sensor.' ~ e ~ 'last_successful_feed_check' }}"
+      z: "{{ 'binary_sensor.' ~ e ~ 'inside_emergency_zone' }}"
+      at: "{{ states(lc) | as_timestamp(0) }}"
+      when: >-
+        {{ at | timestamp_custom('%-I:%M %p' if at | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}
+      complete: >-
+        {{ at > 0 and -120 <= now().timestamp() - at < 600
+           and is_state_attr(ws, 'location_available', true)
+           and is_state_attr(ws, 'feed_complete', true) }}
+      reason: >-
+        {{ 'The last check time is ahead of the Home Assistant clock.' if at > 0 and now().timestamp() - at < -120
+           else 'No complete check since ' ~ when ~ '.' if at > 0 and now().timestamp() - at >= 600
+           else 'The last check is not confirmed complete.' }}
+      reported: "{{ is_state(ws, 'inside') or state_attr(ws, 'inside_count') | int(0) > 0 or is_state(z, 'on') }}"
+      clear: "{{ complete and is_state(z, 'off') and states(ws) in ['none', 'nearby'] }}"
+      covering: >-
+        {%- set ns = namespace(lines=[], ids=[]) -%}
+        {%- set items = (state_attr(z, 'incidents') or []) | select('mapping') | list if is_state(z, 'on') else [] -%}
+        {%- for k in ['Emergency Warning', 'Watch and Act', 'Advice', 'other'] -%}
+        {%- for i in items if (i.official_warning_tier if i.official_warning_tier in ['Emergency Warning', 'Watch and Act', 'Advice'] else 'other') == k and (not i.id or i.id not in ns.ids) -%}
+        {%- set ns.ids = ns.ids + [i.id] -%}
+        {%- set lvl = i.official_warning_tier if k != 'other' else 'No official level confirmed' -%}
+        {%- set ns.lines = ns.lines + ['- ' ~ lvl ~ ': ' ~ (i.headline or 'Unnamed incident')] -%}
+        {%- endfor -%}
+        {%- endfor -%}
+        {{ ns.lines }}
+      since: >-
+        {{ (as_timestamp(states[z].last_changed) | timestamp_custom('%-d %b %-I:%M %p')) if is_state(z, 'on') else '' }}
+      cover_head: >-
+        {{ ['The location checked at ' ~ when ~ ' is inside ' ~ ('an incident area:' if covering | count == 1 else covering | count ~ ' incident areas:')]
+           if complete and covering else
+           ['Since ' ~ since ~ ', the checked location has been reported inside an incident area:'] if covering else
+           ['The checked location is reported inside an incident area, but the details could not be read.'] if reported else [] }}
+      ongoing: "{{ [] if not reported or (complete and covering) else ['', 'Treat this as current until an official update says that it has ended.'] }}"
+      nothing: >-
+        {{ 'Nothing listed for the location checked at ' ~ when ~ '. This does not confirm that you are safe.'
+           ~ ' If that location has changed, the new one has not been checked.' }}
+      s: "{{ 'sensor.' ~ e ~ 'nearby_incidents' }}"
+      nearby: >-
+        {%- set ns = namespace(lines=[]) -%}
+        {%- set items = (state_attr(s, 'incidents') or []) | select('mapping') | list -%}
+        {%- for i in (items | selectattr('contains_point', 'eq', true) | list) + (items | rejectattr('contains_point', 'eq', true) | list) -%}
+        {%- set lvl = i.official_warning_tier if i.official_warning_tier in ['Emergency Warning', 'Watch and Act', 'Advice'] else 'No official level confirmed' -%}
+        {%- set dist = "Inside this incident's area" if i.contains_point == true else (i.distance_km | round(1) ~ ' km ' ~ (i.direction or '')) | trim if i.distance_km is number else 'distance not known' -%}
+        {%- set ns.lines = ns.lines + ['- ' ~ (i.event_type or 'Incident') ~ ': ' ~ (i.headline or 'Unnamed incident') ~ ' (' ~ dist ~ ') - ' ~ lvl] -%}
+        {%- endfor -%}
+        {{ ns.lines }}
+      lost: "{{ [lc, ws, z, s] | reject('in', expand([lc, ws, z, s]) | map(attribute='entity_id') | list) | list }}"
+      unknown: >-
+        {{ 'Status not known. This automation cannot find ' ~ lost | join(', ') ~ '. Check the e: line at the top of its variables, and that those entities are enabled.'
+           if lost else 'Status not known. ' ~ reason }}
+      official: "Check official warnings: https://www.abc.net.au/emergency"
   - service: notify.mobile_app_phone
     data:
       title: "Emergency Update"
-      message: >
-        {% set incidents = state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') %}
-        {{ incidents | length }} incidents nearby:
-        {% for inc in incidents %}
-        - {{ inc.event_type }}: {{ inc.headline }} ({{ inc.distance_km }}km)
-        {% endfor %}
+      message: >-
+        {{ (cover_head + covering + ongoing
+             + ([unknown] if lost else [])
+             + ([] if lost and lost != [lc] else
+                (([] if complete else ['This list may be incomplete. ' ~ reason]) + nearby) if nearby else
+                ([] if complete else ['Other incidents may not be listed. ' ~ reason]) if reported else
+                [] if lost else [nothing] if clear and is_state(s, '0') and is_state(ws, 'none') else [unknown])
+             + [official]) | join('\n') }}
 ```
 
 ---
@@ -1107,6 +1415,25 @@ action:
 
 ---
 
+## Notice times
+
+Markers, the `incidents` lists of the count sensors and containment binary sensors, `notification_incident`, and new-incident and containment events carry two source times ([#479](https://github.com/troykelly/homeassistant-abcemergency/issues/479)):
+
+| Attribute | Source field | Meaning |
+|-----------|--------------|---------|
+| `notice_effective` | `effective` | When the notice takes effect according to the source |
+| `notice_sent` | `sent` | When the source sent the notice |
+
+Both use the `updated` format: ISO 8601 with the source's offset, or `null`. A missing, malformed or date-only value, or one without a time zone, is `null`; the integration never guesses or uses the current time. A `notice_sent` time too far in the future is also `null`, as for `updated`. A future `notice_effective` time is normal and kept. When two reports of one warning give different values for a time, that time is `null`.
+
+`notice_effective` is when the notice takes effect according to the source. It is **not** when the hazard starts, and the feed has no start or expiry time. A severe weather warning for winds expected on a later morning can have a `notice_effective` time seconds before it was sent, and a Bureau warning can have one 14 to 19 hours ahead. Do not delay, hold back or silence a warning because of this time, and never treat a warning as inactive or less urgent while it is in the future. The integration does not: no state, count, alert, event, trigger or selection depends on it. Read the warning text for when the hazard is expected and follow official advice ([#479](https://github.com/troykelly/homeassistant-abcemergency/issues/479)).
+
+If you want to hold an announcement such as “damaging winds from Friday”, this field cannot tell you when it is safe to wait. Announce the warning when it arrives, and add the time as information only.
+
+Person entries: markers and incident lists show both times live, but Recorder does not store them with a Person marker or sensor, and Person events carry `null`. An exact source time can identify a public warning and so show where the person was. See [Recorder history](recorder-history.md). Diagnostics never include them.
+
+---
+
 ## Event Types
 
 The `event_type` attribute can contain various values depending on the incident:
@@ -1140,4 +1467,4 @@ Or manually: **Settings** → **Devices & Services** → **ABC Emergency** → *
 
 The `data` section of the file holds status fields, coverage codes and counts. It holds no incidents, locations, names, configuration options or API responses. See [Troubleshooting](troubleshooting.md#download-diagnostics).
 
-If you share diagnostics, share only the `data` section. Other sections can name another entry's areas ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288)).
+If you share diagnostics, use a [reviewed offline summary](troubleshooting.md#create-an-offline-summary-for-sharing) of the `data` section, not the original download or its raw contents. The summary omits the selected state, incident counts, and marker registry details. The original can name another entry's areas ([#288](https://github.com/troykelly/homeassistant-abcemergency/issues/288)).

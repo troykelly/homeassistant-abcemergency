@@ -77,6 +77,21 @@ class TestWarningTriggerRegistration:
         with pytest.raises(vol.Invalid):
             await trigger_cls.async_validate_config(hass, {"options": {}})
 
+    @pytest.mark.parametrize("key", ["warning_entered", "warning_escalated"])
+    async def test_omitted_options_report_missing_entry(
+        self, hass: HomeAssistant, key: str
+    ) -> None:
+        """Core hands us no options key for a trigger without an entry selection."""
+        trigger_cls = (await trigger_module.async_get_triggers(hass))[key]
+        config = {"platform": f"abcemergency.{key}", "id": "synthetic"}
+        with pytest.raises(vol.Invalid, match="config_entry_id"):
+            await trigger_cls.async_validate_complete_config(hass, config)
+        options = {"config_entry_id": "entry-a", "event_type": ""}
+        valid = await trigger_cls.async_validate_complete_config(
+            hass, {**config, "options": options}
+        )
+        assert valid["options"] == options and valid["id"] == "synthetic"
+
     async def test_options_accept_entry_and_optional_hazard(self, hass: HomeAssistant) -> None:
         trigger_cls = (await trigger_module.async_get_triggers(hass))["warning_entered"]
         validated = await trigger_cls.async_validate_config(
@@ -188,6 +203,7 @@ def _coordinator(data: CoordinatorData | None, *, last_update_success: bool = Tr
     coordinator = MagicMock()
     coordinator.data = data
     coordinator.last_update_success = last_update_success
+    coordinator.location_miss_uncertain.return_value = False
     return coordinator
 
 
@@ -205,6 +221,7 @@ def _snapshot(
     """Build a snapshot with only the fields the condition reads."""
     data = MagicMock(spec=CoordinatorData)
     data.containing_incidents = containing
+    data.feed_incomplete = False
     data.location_available = location_available
     return data  # type: ignore[return-value]
 

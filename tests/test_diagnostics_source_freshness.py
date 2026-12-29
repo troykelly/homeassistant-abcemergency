@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
@@ -23,8 +24,10 @@ from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
 
+from custom_components.abcemergency import coordinator as module
 from custom_components.abcemergency.const import CONF_STATE, DOMAIN
 from custom_components.abcemergency.diagnostics import async_get_config_entry_diagnostics
+from custom_components.abcemergency.models import EmergencyIncident
 
 from .test_diagnostics_coverage import (
     MALFORMED,
@@ -251,6 +254,51 @@ async def test_restart_with_a_failed_first_check_reports_nothing(
     assert data["source_freshness_population"] is None
 
 
+@pytest.mark.parametrize("mode", ["state", "zone", "person"])
+@pytest.mark.parametrize("partial", [False, True])
+async def test_repeated_source_after_clock_rollback(
+    hass: HomeAssistant, fetch: AsyncMock, freezer: FrozenDateTimeFactory, mode: str, partial: bool
+) -> None:
+    """A clock correction alone cannot make an old warning fresh (#434)."""
+    start = datetime.now(UTC)
+    freezer.move_to(start)
+    record = _dated("A", _at(-timedelta(seconds=10801)))
+    fetch.return_value = _response(record)
+    if mode == "person":
+        _place_person(hass, -33.8688, 151.2093)
+    entry = {"zone": _zone_entry, "state": _state_entry, "person": _person_entry}[mode]()
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    original = coordinator.data.incidents[0]
+    assert original.warning_freshness == "stale"
+    freezer.move_to(start - timedelta(minutes=10))
+    if mode == "state":
+        report = await async_get_config_entry_diagnostics(hass, entry)
+        assert report["source_freshness"] == {"unknown": 1}
+    fetch.return_value = _response(record, MALFORMED) if partial else _response(record)
+    await _refresh(hass, entry)
+    repeated = coordinator.data.incidents[0]
+    assert repeated.updated == original.updated
+    assert repeated.official_warning_tier == original.official_warning_tier
+    assert repeated.warning_freshness == "unknown"
+    assert repeated.warning_age_seconds is None
+    freezer.move_to(start - timedelta(minutes=5))
+    await _refresh(hass, entry)
+    assert coordinator.data.incidents[0].warning_freshness == "unknown"
+    if mode != "state":
+        fetch.return_value = _response(MALFORMED, _dated("other", None))
+        await _refresh(hass, entry)
+        retained = next(i for i in coordinator.data.incidents if i.id == original.id)
+        assert retained.warning_freshness == "unknown"
+    freezer.move_to(start + timedelta(seconds=1))
+    fetch.return_value = _response(record)
+    await _refresh(hass, entry)
+    assert coordinator.data.incidents[0].warning_freshness == "stale"
+    fetch.return_value = _response(_dated("A", _at(-timedelta(seconds=30))))
+    await _refresh(hass, entry)
+    assert coordinator.data.incidents[0].warning_freshness == "current"
+
+
 async def test_clock_rollback_is_unknown(
     hass: HomeAssistant,
     fetch: AsyncMock,
@@ -267,6 +315,215 @@ async def test_clock_rollback_is_unknown(
     report = await async_get_config_entry_diagnostics(hass, entry)
 
     assert report["source_freshness"] == {"unknown": 1}
+
+
+@pytest.mark.parametrize("failed", [False, True])
+async def test_completed_state_task_withholds_previous_freshness(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    signed_in: None,
+    failed: bool,
+) -> None:
+    """Read diagnostics after task completion but before the State waiter wakes."""
+    fetch.return_value = _response(_dated("A-1", _at(-timedelta(minutes=5))))
+    entry = _state_entry()
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert (await _served(hass, hass_client, entry))["source_freshness"] == {"current": 1}
+    reports: list[asyncio.Task[dict[str, object]]] = []
+
+    async def response(state: str) -> object:
+        assert coordinator.diagnostics_publication_gap is None
+        # Queue the download without eager execution in the client task.
+        reports.append(asyncio.create_task(async_get_config_entry_diagnostics(hass, entry)))
+        if failed:
+            raise TimeoutError
+        return _response(_dated("B-1", None), _dated("B-2", None))
+
+    with patch.object(coordinator._client, "async_get_emergencies_by_state", response):
+        await _refresh(hass, entry)
+    (download,) = reports
+    pending = await download
+    assert pending["counts_basis"] == "earlier_check"
+    assert pending["coverage_reason"] == "publication_pending"
+    assert pending["total_count"] == 1
+    assert pending["source_freshness"] is None
+    assert coordinator.diagnostics_publication_gap is None
+    assert coordinator.last_update_success is not failed
+    if failed:
+        fetch.return_value = _response(_dated("B-1", None), _dated("B-2", None))
+        await _refresh(hass, entry)
+    published = await _served(hass, hass_client, entry)
+    assert published["counts_basis"] == "latest_check"
+    assert published["source_freshness"] == {"unknown": 2}
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize("partial", [False, True])
+async def test_state_waiting_for_history_withholds_freshness(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    signed_in: None,
+    cancel: bool,
+    partial: bool,
+) -> None:
+    """Do not label earlier State counts as latest while a new check awaits storage."""
+    fetch.return_value = _response(_dated("A-1", _at(-timedelta(minutes=5))))
+    entry = _state_entry()
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert (await _served(hass, hass_client, entry))["source_freshness"] == {"current": 1}
+    rows = [_dated("B-1", None), _dated("B-2", None)]
+    if partial:
+        rows.append(MALFORMED)
+    fetch.return_value = _response(*rows)
+    started = asyncio.Event()
+    resume = asyncio.Event()
+    save = coordinator._save_seen_incidents
+
+    async def pause() -> None:
+        started.set()
+        await resume.wait()
+        await save()
+
+    with patch.object(coordinator, "_save_seen_incidents", pause):
+        refresh = asyncio.create_task(coordinator.async_refresh())
+        try:
+            async with asyncio.timeout(5):
+                await started.wait()
+            coordinator.async_update_listeners()
+            requests = fetch.await_count
+            pending = await _served(hass, hass_client, entry)
+            assert fetch.await_count == requests
+        finally:
+            if cancel:
+                refresh.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await refresh
+            else:
+                resume.set()
+                await refresh
+    assert pending["counts_basis"] == "earlier_check"
+    assert pending["coverage_reason"] == "publication_pending"
+    assert pending["total_count"] == 1
+    assert pending["source_freshness"] is None
+    assert pending["source_freshness_population"] is None
+    if cancel:
+        interrupted = await _served(hass, hass_client, entry)
+        assert interrupted["counts_basis"] == "earlier_check"
+        assert interrupted["coverage_reason"] != "publication_pending"
+        await _refresh(hass, entry)
+    published = await _served(hass, hass_client, entry)
+    assert published["total_count"] == 2
+    assert published["coverage_reason"] == (
+        "data_incomplete" if partial else "completeness_unverified"
+    )
+    assert published["source_freshness"] == (None if partial else {"unknown": 2})
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_person_waiting_for_history_reports_earlier_check(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    signed_in: None,
+    cancel: bool,
+) -> None:
+    """A previous write can still hold the lock when the next fix has been checked."""
+    _place_person(hass, -33.8688, 151.2093)
+    entry = _person_entry()
+    fetch.return_value = _response()
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    fetch.return_value = _response(_dated("B-1", None))
+    queued = asyncio.Event()
+    save = coordinator._save_seen_incidents
+
+    async def checkpoint() -> None:
+        queued.set()
+        await save()
+
+    with patch.object(coordinator, "_save_seen_incidents", checkpoint):
+        async with coordinator._history_lock:
+            refresh = asyncio.create_task(coordinator.async_refresh())
+            async with asyncio.timeout(5):
+                await queued.wait()
+            coordinator.async_update_listeners()
+            pending = await _served(hass, hass_client, entry)
+            if cancel:
+                refresh.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await refresh
+        if not cancel:
+            await refresh
+    await hass.async_block_till_done()
+    assert pending["counts_basis"] == "earlier_check"
+    assert pending["coverage_reason"] == "publication_pending"
+    assert pending["total_count"] is None  # A zero is never exported as evidence of absence.
+    assert pending["source_freshness"] is None
+    if cancel:
+        interrupted = await _served(hass, hass_client, entry)
+        assert interrupted["counts_basis"] == "earlier_check"
+        assert interrupted["coverage_reason"] != "publication_pending"
+        await _refresh(hass, entry)
+    published = await _served(hass, hass_client, entry)
+    assert published["total_count"] == 1
+    assert published["counts_basis"] == "latest_check"
+    assert published["source_freshness"] is None
+
+
+@pytest.mark.parametrize("person", [False, True])
+async def test_cancelled_geometry_withholds_previous_check(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    fetch: AsyncMock,
+    signed_in: None,
+    person: bool,
+) -> None:
+    """Unfinished polygon work must not qualify previous counts or Zone grants."""
+    _place_person(hass, -33.8688, 151.2093)
+    entry = _person_entry() if person else _zone_entry()
+    await _load(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    token = coordinator.fixed_publication
+    assert (token is None) == person
+    card = _emergency()
+    card["geometry"] = {
+        "type": "Polygon",
+        "coordinates": [[[150, -35], [153, -35], [153, -32], [150, -32], [150, -35]]],
+    }
+    fetch.return_value = _response(card)
+    started = asyncio.Event()
+    release = threading.Event()
+    prepare = module._prepare_geometry_batch
+
+    def worker(batch: list[EmergencyIncident]) -> None:
+        hass.loop.call_soon_threadsafe(started.set)
+        assert release.wait(10)
+        prepare(batch)
+
+    with patch.object(module, "_prepare_geometry_batch", worker):
+        refresh = asyncio.create_task(coordinator.async_refresh())
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            grant = coordinator.fixed_publication
+            coordinator.async_update_listeners()
+            pending = await _served(hass, hass_client, entry)
+            refresh.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await refresh
+        finally:
+            release.set()
+    assert pending["counts_basis"] == "earlier_check"
+    assert pending["coverage_reason"] == "publication_pending"
+    assert grant is None and coordinator.fixed_publication is None
+    assert coordinator.diagnostics_publication_gap == "publication_cancelled"
+    await _refresh(hass, entry)
+    assert coordinator.diagnostics_publication_gap is None
+    assert (coordinator.fixed_publication is None) == person
+    assert (await _served(hass, hass_client, entry))["counts_basis"] == "latest_check"
 
 
 async def test_cancelled_refresh_reports_by_its_own_basis(
@@ -290,14 +547,21 @@ async def test_cancelled_refresh_reports_by_its_own_basis(
 
     data = await _served(hass, hass_client, entry)
 
-    # Newer Core marks a cancelled refresh as failed; Core 2024.12 leaves the published
-    # snapshot as the latest check. Each report must match its own basis.
-    if data["coverage_status"] == "failed":
-        assert data["counts_basis"] == "earlier_check"
-        assert data["source_freshness"] is None
+    # Core 2024.12 preserves success, but the cancelled check cannot certify
+    # the old snapshot. Withhold its freshness until a real poll recovers.
+    if data["last_refresh_succeeded"]:
+        assert data["coverage_status"] == "incomplete"
+        assert data["coverage_reason"] == "publication_cancelled"
     else:
-        assert data["counts_basis"] == "latest_check"
-        assert data["source_freshness"] == {"current": 1}
+        assert data["coverage_status"] == "failed"
+    assert data["counts_basis"] == "earlier_check"
+    assert data["source_freshness"] is None
+
+    fetch.side_effect = None
+    await hass.data[DOMAIN][entry.entry_id].async_refresh()
+    recovered = await _served(hass, hass_client, entry)
+    assert recovered["counts_basis"] == "latest_check"
+    assert recovered["source_freshness"] == {"current": 1}
 
 
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
@@ -565,6 +829,7 @@ async def test_known_states_in_any_case_are_binned_for_the_kept_records(
     stale = _dated("AUREMER-" + "b" * 32, _at(-timedelta(hours=8)))
     response = _response(current, stale)
     response["features"] = [_feature(current["id"], "NSW"), _feature(stale["id"], "vic")]
+    response["stateCount"] = 1
     fetch.return_value = response
     entry = _state_entry()
     await _load(hass, entry)

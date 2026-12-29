@@ -52,7 +52,7 @@ if HAS_CLASS_TRIGGER_API:
         @classmethod
         async def async_validate_config(cls, hass: HomeAssistant, config: ConfigType) -> ConfigType:
             """Validate the entry and optional hazard options."""
-            return {**config, CONF_OPTIONS: OPTIONS_SCHEMA(config[CONF_OPTIONS])}
+            return {**config, CONF_OPTIONS: OPTIONS_SCHEMA(config.get(CONF_OPTIONS, {}))}
 
         def __init__(self, hass: HomeAssistant, config: TriggerConfig) -> None:
             """Store the selected entry and hazard."""
@@ -60,7 +60,7 @@ if HAS_CLASS_TRIGGER_API:
             options = config.options or {}
             self._entry_id: str = str(options[CONF_CONFIG_ENTRY_ID])
             event_type = options.get(CONF_EVENT_TYPE)
-            self._event_type: str | None = str(event_type) if event_type is not None else None
+            self._event_type: str | None = None if event_type in (None, "") else str(event_type)
 
         async def async_attach_runner(
             self, run_action: TriggerActionRunner, did_not_trigger: object | None = None

@@ -60,11 +60,12 @@ def test_counts_come_from_the_running_integration(report: BenchmarkResult) -> No
     # fetched again after the state entry's own read finishes.
     assert unchanged["upstream_requests_by_state"] == {"act": 2, "nsw": 4, "vic": 2}
     assert unchanged["upstream_requests"] == 8
-    # 8 state + 10 + 10 zone cards; only zones prepare geometry.
-    assert initial["incident_projections"] == 28
-    assert initial["geometry_preparations"] == 20
-    # The prepared cache removes all repeated geometry work after the first poll.
-    assert unchanged["geometry_preparations"] == 0
+    # Each zone receives 11 observations for 10 IDs. The border observation
+    # conflicts on state attribution; both geometries are processed separately.
+    assert initial["incident_projections"] == 30
+    assert initial["geometry_preparations"] == 22
+    # The unchanged poll reuses all unambiguous geometries.
+    assert unchanged["geometry_preparations"] == 8
     assert initial["store_saves"] == 3
     assert unchanged["store_saves"] == 6
     assert case["entities"] > 28
@@ -76,10 +77,17 @@ def test_state_writes_and_recorder_rows_are_observed(report: BenchmarkResult) ->
     unchanged = case["counts"]["unchanged"]
 
     assert initial["state_writes"] == initial["state_changes"] + initial["reported_writes"]
-    assert initial["state_changes"] == case["entities"]
+    assert initial["state_changes"] == initial["recorded_state_rows"]
     assert unchanged["state_writes"] == unchanged["state_changes"] + unchanged["reported_writes"]
     changed = case["counts"]["changed"]
     assert changed["state_writes"] == changed["state_changes"] + changed["reported_writes"]
+    assert changed["state_changes"] == changed["recorded_state_rows"]
+    # The initial phase writes one state per benchmark entity. Each Data Check
+    # sensor additionally writes two transitions (the early "starting" state
+    # and its hand-over rewrite), so it has three transitions in total.
+    data_checks = case["data_check_entities"]
+    assert data_checks == 3  # One state entry and two zones.
+    assert initial["state_changes"] == (case["entities"] - data_checks) + 3 * data_checks
     # An unchanged feed still rewrites entities; only some really change.
     # except the two zone Activity anchors, whose constant state is written once.
     assert unchanged["state_writes"] == 2 * (case["entities"] - 2)
@@ -99,14 +107,13 @@ def test_events_and_outputs_match_expectations(report: BenchmarkResult) -> None:
 
     assert case["counts"]["initial"]["events"] == {}
     assert case["counts"]["unchanged"]["events"] == {"abc_emergency_inside_polygon": 2}
-    assert case["counts"]["changed"]["events"] == {
-        "abc_emergency_containment_severity_changed": 1,
-        "abc_emergency_inside_polygon": 1,
-    }
+    # There is direct positive containment, but conflicting states provide no
+    # continuity for an escalation event.
+    assert case["counts"]["changed"]["events"] == {"abc_emergency_inside_polygon": 1}
     # Home is inside the polygon; Cabin is inside its hole.
     assert case["entries"]["bench_home"]["containing"] == [BORDER]
     assert case["entries"]["bench_cabin"]["containing"] == []
-    # The border duplicate is merged and the ACT card is filtered from NSW.
+    # The border conflict keeps one legacy ID and ACT cards are filtered from NSW.
     home = case["entries"]["bench_home"]
     assert home["incident_count"] == 10
     assert home["order_head"][:2] == [BORDER, "AUREMER-BENCH-00001"]
@@ -114,6 +121,33 @@ def test_events_and_outputs_match_expectations(report: BenchmarkResult) -> None:
     assert case["entries"]["bench_state nsw"]["incident_count"] == 8
     assert ACT_ONLY not in case["entries"]["bench_state nsw"]["order_head"]
     assert report["parity"] == dict.fromkeys(report["parity"], True)
+
+
+def test_unique_id_control_reuses_every_geometry(report: BenchmarkResult) -> None:
+    control = _report("--sizes", "10", "--repeats", "2", "--unique-ids")
+    assert control["fixture"] == "unique_ids"
+    assert report["fixture"] == "border_conflict"
+    case = control["cases"]["10"]
+    assert all(control["parity"].values())
+    assert case["entries"]["bench_home"]["containing"] == [BORDER]
+    assert case["entries"]["bench_cabin"]["containing"] == []
+    assert case["entries"]["bench_home"]["incident_count"] == 10
+    assert case["counts"]["initial"]["geometry_preparations"] == 20
+    assert case["counts"]["unchanged"]["geometry_preparations"] == 0
+    assert case["counts"]["changed"]["geometry_preparations"] == 0
+    assert case["counts"]["changed"]["events"]["abc_emergency_containment_severity_changed"] == 1
+
+
+def test_setup_costs_are_distinct_from_poll_timings(report: BenchmarkResult) -> None:
+    timing = report["cases"]["10"]["timing"]
+    costs = timing["setup_entry_ms"]
+    assert set(costs) == {"bench_state nsw", "bench_home", "bench_cabin"}
+    assert all(cost > 0 for cost in costs.values())
+    # Serial entry adds are part of setup; the outer timer also covers the drain.
+    assert sum(costs.values()) <= timing["setup_ms"] + 0.002
+    delay = timing["setup_event_loop_delay_ms"]
+    assert delay["samples"] > 0
+    assert 0 <= delay["p50"] <= delay["p95"] <= delay["max"]
 
 
 def test_entries_refresh_the_shared_feeds_concurrently(report: BenchmarkResult) -> None:

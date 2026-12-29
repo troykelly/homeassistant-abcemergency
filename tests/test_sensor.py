@@ -22,6 +22,7 @@ from custom_components.abcemergency.const import (
     INSTANCE_TYPE_ZONE,
     AlertLevel,
 )
+from custom_components.abcemergency.data_check import ABCEmergencyDataCheckSensor
 from custom_components.abcemergency.models import CoordinatorData, EmergencyIncident
 from custom_components.abcemergency.sensor import (
     COMMON_SENSOR_DESCRIPTIONS,
@@ -410,6 +411,8 @@ class TestPerSnapshotIncidentProjection:
                 "warning_status": "current",
                 "source": incident.source,
                 "warning_url": incident.warning_url,
+                "notice_effective": None,
+                "notice_sent": None,
                 "event_type": incident.event_type,
                 "distance_km": incident.distance_km,
                 "direction": incident.direction,
@@ -1123,8 +1126,9 @@ class TestAsyncSetupEntry:
         await async_setup_entry(hass, entry, mock_add_entities)
 
         # State instances get the legacy sensor set plus separated tier/severity.
-        assert len(entities_added) == 11
-        assert all(isinstance(e, ABCEmergencySensor) for e in entities_added)
+        assert len(entities_added) == 12
+        assert all(isinstance(e, ABCEmergencySensor) for e in entities_added[:-1])
+        assert isinstance(entities_added[-1], ABCEmergencyDataCheckSensor)
 
     async def test_setup_creates_all_sensors_for_zone_instance(
         self,
@@ -1154,9 +1158,10 @@ class TestAsyncSetupEntry:
 
         await async_setup_entry(hass, entry, mock_add_entities)
 
-        # Zone instances get common (11) + location (3, including warning_state) = 14 sensors.
-        assert len(entities_added) == 14
-        assert all(isinstance(e, ABCEmergencySensor) for e in entities_added)
+        # Zone instances get common (11) + location (3, including warning_state) + the check status.
+        assert len(entities_added) == 15
+        assert all(isinstance(e, ABCEmergencySensor) for e in entities_added[:-1])
+        assert isinstance(entities_added[-1], ABCEmergencyDataCheckSensor)
 
 
 class TestContainmentAttributes:

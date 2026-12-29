@@ -17,10 +17,12 @@ Import these ready-to-use blueprints with one click:
 
 ### Proximity Blueprints
 
+> **Tiered Notifications: re-import it.** Copies imported before the #286 fix can stay silent when a different warning at the same tier is selected or a warning starts covering your monitored location. Updating the integration does not update an imported blueprint. The current version still describes only one selected warning. Do not rely on it as your only alert. See the [Tiered Notifications limits](#tiered-notifications-by-warning-level).
+
 | Blueprint | Description | Import |
 |-----------|-------------|--------|
 | **Basic Alert** | Simple notification for any alert | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_basic_alert.yaml) |
-| **Tiered Notifications** | Different priorities by warning level | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_tiered_notifications.yaml) |
+| **Tiered Notifications** | Different priorities by warning level; [not a per-warning alert](#tiered-notifications-by-warning-level) | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_tiered_notifications.yaml) |
 | **Distance Escalation** | Alerts as incidents approach (30km, 15km, 5km) | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_distance_escalation.yaml) |
 | **TTS Announcement** | Announce on smart speakers | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_tts_announcement.yaml) |
 | **Light Alert** | Flash/color lights based on alert level | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_light_alert.yaml) |
@@ -28,7 +30,9 @@ Import these ready-to-use blueprints with one click:
 
 ### Containment Safety Blueprints
 
-**Critical for life-safety.** These blueprints detect when you're actually **inside** emergency zones.
+These blueprints use containment sensors. Keep official warnings enabled.
+
+> **Inside Emergency Warning:** Do not rely on its button to identify the warning. If the feed link is missing or rejected, this blueprint can build a link from the incident ID or open the ABC Emergency homepage. Check official warnings directly for your location. This also applies to existing imports, even if you renamed the automation.
 
 See the **[Containment Safety Guide](containment-safety.md)** for comprehensive documentation.
 
@@ -45,25 +49,14 @@ See the **[Containment Safety Guide](containment-safety.md)** for comprehensive 
 
 ## Basic Alert Notification
 
-The simplest automation - notify when any emergency warning is active near you.
+**Do not use the Basic Alert YAML previously shown here.** It can name an
+unrelated incident and miss a second warning at the same tier. Check official warnings for your location. A distant incident centre does not mean you are
+outside the warning polygon.
 
-```yaml
-automation:
-  - id: abc_emergency_basic_alert
-    alias: "ABC Emergency - Basic Alert"
-    description: "Notify when any emergency warning is active nearby"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_advice
-        to: "on"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "Emergency Alert"
-          message: >
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-            ({{ states('sensor.abc_emergency_home_nearest_incident') }}km away)
-```
+Search for `abc_emergency_basic_alert` or `ABC Emergency - Basic Alert`.
+Disable copies that use the Advice sensor to send the headline directly from
+Nearest Incident. Updates do not change copies. This withdrawal concerns the
+copied YAML, not the similarly named blueprint.
 
 ---
 
@@ -71,9 +64,26 @@ automation:
 
 Send different notification priorities based on the warning level.
 
-The messages render `notification_incident`, the single incident the integration selected for this location (official tier first). They do not use the nearest incident's headline, which may belong to an unrelated, lower-severity incident. The shipped Tiered Notifications blueprint triggers directly on that record's tier.
+> **Re-import this blueprint.** Updating the integration does not update an imported blueprint. Copies imported before the [#286](https://github.com/troykelly/homeassistant-abcemergency/issues/286) fix watch only the tier: they can stay silent when another warning at the same tier replaces the selected warning, or when a warning starts covering the monitored location without a tier change. After a total outage they can notify again for the same warning without a new `notice_id`, and after a partial report they can send Watch and Act and then repeat the Emergency Warning. To re-import, open the blueprint under **Settings → Automations & scenes → Blueprints**, choose **Re-import blueprint**, then reload automations. Your automation settings stay as they are.
 
-`notification_incident` also carries `warning_url`: the exact ABC warning link for that incident, already validated (only `/emergency/` paths or `https://www.abc.net.au/` links; see [issue #140](https://github.com/troykelly/homeassistant-abcemergency/issues/140)). The shipped blueprint adds an `Open ABC warning` notification action with that link and omits the action entirely when the source carried no safe link, so a missing link never produces a misleading button:
+The current blueprint sends one notification each time the selected record gets a new `notice_id`: a warning selected for the first time, at a new level, or whose area starts covering the location. A repeat check, a failed or partial check and recovery after an outage send nothing new, and no all-clear is ever sent. With an integration older than `notice_id` (before v0.4.56) it sends on a tier change, as before. Each message describes the warning from the update that triggered it, so a queued message does not describe a later warning.
+
+Limits of the current blueprint:
+
+- **One warning at a time.** It describes only the selected record (highest tier, then covering, then nearest). A second warning that starts while another stays selected is not sent until it becomes the selected record, for example when the first ends. Use the Inside Emergency Warning blueprint or other official alerts as well.
+- **Restart and reload.** After Home Assistant starts, it sends the selected warning once even if it was sent before. Reloading the integration also numbers present warnings again, so they are sent again. It does not miss them.
+- **Lower levels.** A lower notification is not confirmation that danger has eased. Check the issuing authority’s current instructions.
+- **Queue.** It runs in `queued` mode with at most 10 runs: one that is running and up to 9 that wait. Home Assistant drops and logs any more.
+- **Turned off.** If you turn the automation off, a warning that is selected meanwhile is not sent when you turn it on again. It is sent when Home Assistant next starts, if it is still selected. Check for current warnings when you turn the automation on.
+- **Delivery.** A sent notification is not a delivered one. Identity relies on the source ID; a warning reissued under the same ID at the same level and coverage is not sent again ([#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282)).
+
+Already imported it? In Home Assistant, open **Settings → Automations & scenes → Blueprints** and look for **ABC Emergency - Tiered Notifications**. An automation made from it may have a different name; in its YAML, look for a `use_blueprint.path` ending in `abc_emergency_tiered_notifications.yaml`.
+
+Keep your other warnings enabled and follow official emergency warnings. This blueprint is supplemental: it describes only the selected record and does not guarantee delivery. Silence does not mean there are no warnings.
+
+The messages render `notification_incident`, the single incident the integration selected for this location (official tier first). They do not use the nearest incident's headline, which may belong to an unrelated, lower-severity incident. The shipped Tiered Notifications blueprint triggers on changes of that record and sends when its `notice_id` is new.
+
+`notification_incident` also carries `warning_url` from the selected record. The integration checks the ABC host and `/emergency/warning/<id>` path format. It does not verify that the page matches the incident or that the warning is current. Check the area, headline and issuing authority before acting. Tiered Notifications omits `Open ABC warning` when `warning_url` is missing or rejected. This differs from the Inside Emergency Warning blueprint ([#140](https://github.com/troykelly/homeassistant-abcemergency/issues/140)):
 
 ```yaml
 variables:
@@ -233,27 +243,22 @@ automation:
 
 ## Family Member Safety Alerts
 
-Monitor emergencies near family members as they move.
+**Do not use Dad Near Emergency or copies.** Check official warnings for the
+person's location. The message can name an unrelated incident because Nearest
+Incident selects by distance, not coverage. From v0.4.158 Person Active Alert
+also turns on inside a warning polygon with a distant centre, so old copies can
+send more of these wrong messages.
+
+Search your automations for `abc_emergency_dad_alert`, `Dad Near Emergency`
+or `Family Member Near Emergency`. Disable copies that use Person Active Alert
+to send Nearest Incident details. Updates do not change your automations.
+
+The separate example below listens for the Emergency Warning sensor turning
+on. It does not report untiered hazards or a second warning while the sensor
+stays on. Silence does not mean anyone is safe.
 
 ```yaml
 automation:
-  # Alert when Dad enters an emergency zone
-  - id: abc_emergency_dad_alert
-    alias: "ABC Emergency - Dad Near Emergency"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_dad_active_alert
-        to: "on"
-    action:
-      - service: notify.family_group
-        data:
-          title: "Emergency Near Dad"
-          message: >
-            There's an active emergency near Dad's location.
-            {{ state_attr('sensor.abc_emergency_dad_nearest_incident', 'event_type') }}:
-            {{ state_attr('sensor.abc_emergency_dad_nearest_incident', 'headline') }}
-            Distance: {{ states('sensor.abc_emergency_dad_nearest_incident') }}km
-
   # Alert for any family member with Emergency Warning
   - id: abc_emergency_family_emergency_warning
     alias: "ABC Emergency - Family Member Emergency Warning"
@@ -279,106 +284,68 @@ automation:
 
 ## Quiet Hours Handling
 
-Adjust notification behavior during sleep hours.
+**Do not use Quiet Hours Aware.** Check official warnings. This automation can
+suppress Advice overnight and then miss an escalation to Emergency Warning:
+Advice stays on, so the trigger does not fire again. When the automation does
+run it can name an unrelated incident.
 
-```yaml
-automation:
-  - id: abc_emergency_quiet_hours
-    alias: "ABC Emergency - Quiet Hours Aware"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_advice
-        to: "on"
-    action:
-      - choose:
-          # During quiet hours (10pm - 7am): only notify for Watch and Act or higher
-          - conditions:
-              - condition: time
-                after: "22:00:00"
-                before: "07:00:00"
-              - condition: state
-                entity_id: binary_sensor.abc_emergency_home_watch_and_act
-                state: "on"
-            sequence:
-              - service: notify.mobile_app_your_phone
-                data:
-                  title: "URGENT: Emergency Alert"
-                  message: >
-                    {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-                    ({{ states('sensor.abc_emergency_home_nearest_incident') }}km)
-                  data:
-                    priority: critical
-          # During quiet hours: ignore Advice-only alerts
-          - conditions:
-              - condition: time
-                after: "22:00:00"
-                before: "07:00:00"
-            sequence: []  # Do nothing for Advice during quiet hours
-        # Normal hours: notify for everything
-        default:
-          - service: notify.mobile_app_your_phone
-            data:
-              title: "Emergency Alert"
-              message: >
-                {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}
-                ({{ states('sensor.abc_emergency_home_nearest_incident') }}km)
-```
+Disable copies of `abc_emergency_quiet_hours` that trigger on Advice and send
+the nearest headline. Updates do not change copies.
 
 ---
 
 ## TTS Announcements
 
-Announce emergencies on smart speakers.
+**Do not use the Google or Alexa TTS Announcement examples.** Check official warnings.
+A warning can cover your location while the speaker describes an unrelated
+incident. Another warning while Watch and Act stays on can go unannounced.
 
-```yaml
-automation:
-  # Announce on Google Home/Nest speakers
-  - id: abc_emergency_tts_google
-    alias: "ABC Emergency - TTS Announcement (Google)"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_watch_and_act
-        to: "on"
-    action:
-      - service: tts.google_translate_say
-        target:
-          entity_id: media_player.living_room_speaker
-        data:
-          message: >
-            Attention! Emergency Alert.
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-            detected {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres
-            to the {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'direction') }}.
-            Please check ABC Emergency for more information.
-
-  # Announce on Amazon Alexa
-  - id: abc_emergency_tts_alexa
-    alias: "ABC Emergency - TTS Announcement (Alexa)"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_watch_and_act
-        to: "on"
-    action:
-      - service: notify.alexa_media
-        data:
-          target: media_player.kitchen_echo
-          message: >
-            <voice name="Nicole">
-            <amazon:emotion name="excited" intensity="high">
-            Attention! Emergency Alert!
-            </amazon:emotion>
-            {{ state_attr('sensor.abc_emergency_home_nearest_incident', 'event_type') }}
-            detected {{ states('sensor.abc_emergency_home_nearest_incident') }} kilometres away.
-            </voice>
-          data:
-            type: announce
-```
+Disable copies of `abc_emergency_tts_google` and `abc_emergency_tts_alexa`
+that announce Nearest Incident details. Updates do not change copies.
 
 ---
 
 ## Smart Light Alerts
 
-Use your lights to indicate emergency status.
+**Do not use the Light Alert blueprint or older Warning Level Light Color
+copies to track a Person.** They can switch off after the person enters a
+warning polygon or loses GPS. Re-importing the blueprint does not fix this.
+Check official warnings.
+
+For the **Warning Level Light Color YAML below**, replace `REPLACE_LOCATION_SOURCE`
+with the exact `person.*` entity ID tracked by the entry, or `fixed_zone`
+only for a fixed Zone. The placeholder blocks switch-off. A wrong choice can
+allow a false clear. The example skips switch-off if the person is unavailable,
+has no coordinates or has updated since the level changed, even for unrelated
+updates. It cannot detect unreported or later moves. It disables stored traces
+for this automation, not old traces or Recorder history.
+
+The Light Alert blueprint and the pulsing example below alternate bright and
+dimmer red without turning the light off. If a run is interrupted after an on
+command succeeds, the last commanded setting can remain. The pulse requires
+brightness control, and red requires color control: a dimmable white light can
+pulse without changing color, while an on/off-only light stays steadily on.
+Device behavior and availability vary; this cannot keep a light lit through
+power loss, failed commands, or other automations changing it.
+
+The blueprint and warning-level example check that the same `none` transition
+still holds after a short pause and that the emergency warning sensor is `off`
+before turning a light off. Use Highest Alert Level and Emergency Warning
+from the **same ABC Emergency entry**. Both must have the same registered
+entry for the off command. This blocks a false clear if one ID moves to
+another entry. It does not verify sensor roles, detect both IDs moving to
+another location or check a person's live position. Check both IDs after
+renaming or replacing sensors. Other light commands do not check ownership.
+A new warning or confirmed clear can supersede a running pulse; if the emergency
+binary sensor starts a pulse before the level sensor reports `extreme`, the
+level change can replace that pulse with steady red. Attribute-only updates do
+not interrupt a pulse. An automation that stops or cannot confirm a clear may
+leave the previous light setting in place. Do not use a light as proof of safety.
+
+Existing Home Assistant installations keep their local blueprint copy. Re-import
+the updated blueprint to overwrite that copy, then reload automations. For
+automations or scripts copied from the examples, update their YAML and reload
+them separately.
 
 ```yaml
 automation:
@@ -400,9 +367,12 @@ automation:
                 color_name: red
                 brightness: 255
             - delay: "00:00:01"
-            - service: light.turn_off
+            - service: light.turn_on
               target:
                 entity_id: light.living_room
+              data:
+                color_name: red
+                brightness: 128
             - delay: "00:00:01"
       - service: light.turn_on
         target:
@@ -417,9 +387,13 @@ automation:
   # Set light color based on warning level
   - id: abc_emergency_lights_color
     alias: "ABC Emergency - Warning Level Light Color"
+    trace:
+      stored_traces: 0
+    mode: restart
     trigger:
       - platform: state
         entity_id: sensor.abc_emergency_home_highest_alert_level
+        to: ["extreme", "severe", "moderate", "none"]
     action:
       - choose:
           - conditions:
@@ -460,6 +434,21 @@ automation:
                 entity_id: sensor.abc_emergency_home_highest_alert_level
                 state: "none"
             sequence:
+              - delay:
+                  milliseconds: 100
+              - condition: template
+                value_template: >-
+                  {% set entry = config_entry_id(trigger.entity_id) %}
+                  {% set warning = 'binary_sensor.abc_emergency_home_emergency_warning' %}
+                  {% set source = 'REPLACE_LOCATION_SOURCE' %}
+                  {{ (source == 'fixed_zone' or
+                      (source.startswith('person.') and has_value(source) and
+                       state_attr(source, 'latitude') is number and
+                       state_attr(source, 'longitude') is number and
+                       states[source].last_updated < trigger.to_state.last_changed)) and
+                     entry is not none and config_entry_id(warning) == entry and
+                     is_state(warning, 'off') and is_state(trigger.entity_id, 'none') and
+                     states[trigger.entity_id].last_changed == trigger.to_state.last_changed }}
               - service: light.turn_off
                 target:
                   entity_id: light.status_lamp
@@ -516,95 +505,43 @@ automation:
 
 ## Siren/Alarm Activation
 
-Activate external sirens for critical emergencies.
+**Disable copies of ABC Emergency - Activate Siren** (`abc_emergency_siren`).
+If the automation is running, check the switch after disabling it. Stopping
+the automation during its 30-second delay can leave the siren on because
+Home Assistant never sends the command to switch off. Follow the device’s
+instructions and check official warnings. Updates do not change copies.
 
-```yaml
-automation:
-  - id: abc_emergency_siren
-    alias: "ABC Emergency - Activate Siren"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        to: "on"
-    condition:
-      # Only during waking hours unless very close
-      - condition: or
-        conditions:
-          - condition: time
-            after: "07:00:00"
-            before: "22:00:00"
-          - condition: numeric_state
-            entity_id: sensor.abc_emergency_home_nearest_incident
-            below: 5
-    action:
-      - service: switch.turn_on
-        target:
-          entity_id: switch.emergency_siren
-      - delay: "00:00:30"  # Sound for 30 seconds
-      - service: switch.turn_off
-        target:
-          entity_id: switch.emergency_siren
-```
+The withdrawn example can stay silent overnight even when an Emergency
+Warning covers the location. The nearest incident centre can be far away.
+An unrelated incident within 5 km can make the same warning sound the alarm.
 
 ---
 
 ## All-Clear Notification
 
-Notify when an emergency threat has passed.
+**Disable all copies of ABC Emergency - All Clear** (`abc_emergency_all_clear`),
+including the version that asks for a person ID or `fixed_zone`. Check official warnings.
+Integration updates do not change your copies.
 
-```yaml
-automation:
-  - id: abc_emergency_all_clear
-    alias: "ABC Emergency - All Clear"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_active_alert
-        from: "on"
-        to: "off"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "All Clear"
-          message: >
-            No active emergencies near your location.
-            Stay safe and remain vigilant.
-```
+The withdrawn automation can send “No active emergencies near your location”
+even after the integration has detected a new warning area covering a fixed
+Zone. If another refresh starts during the delay, all four sensors can still
+show the previous result while Home Assistant saves incident history. The
+100 ms delay and location checks do not guarantee an all-clear. Older copies
+can also miss a person moving into a warning area or losing GPS.
 
 ---
 
 ## Multi-Zone Monitoring
 
-Monitor multiple locations and summarize.
+**Disable copies of ABC Emergency - Multi-Zone Summary**
+(`abc_emergency_multi_zone_summary`). Integration updates do not change your copy.
 
-```yaml
-automation:
-  - id: abc_emergency_multi_zone_summary
-    alias: "ABC Emergency - Multi-Zone Summary"
-    trigger:
-      - platform: time
-        at: "08:00:00"  # Daily morning summary
-    condition:
-      - condition: or
-        conditions:
-          - condition: state
-            entity_id: binary_sensor.abc_emergency_home_active_alert
-            state: "on"
-          - condition: state
-            entity_id: binary_sensor.abc_emergency_office_active_alert
-            state: "on"
-          - condition: state
-            entity_id: binary_sensor.abc_emergency_beach_house_active_alert
-            state: "on"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "Morning Emergency Summary"
-          message: >
-            Active emergencies:
-            Home: {{ states('sensor.abc_emergency_home_nearby_incidents') }} nearby
-            Office: {{ states('sensor.abc_emergency_office_nearby_incidents') }} nearby
-            Beach House: {{ states('sensor.abc_emergency_beach_house_nearby_incidents') }} nearby
-```
+The withdrawn **Morning Emergency Summary** could say `0 nearby` for a location
+inside an Emergency Warning polygon. The nearby count uses distance to the
+incident centre, not the boundary. If you used a Person entry, the summary
+could also stay silent while the person was inside the polygon. Check official warnings
+for each location. Neither zero nor silence means it is safe.
 
 ---
 
@@ -692,66 +629,15 @@ automation:
 
 ## Severe Hazard With No Official Tier
 
-Raw hazard severity can be `extreme` while no Australian Warning System tier is confirmed. This automation is high priority, gives source instructions, and makes no official-tier claim. It never says "Emergency Warning" and is not an all-clear.
+**Do not use ABC Emergency - Severe Hazard, No Official Tier**
+(`abc_emergency_untiered_extreme`). Disable copies. Check official warnings.
 
-It uses one template trigger that becomes true only when hazard severity is `extreme`, `active_alert` is ON, both `emergency_warning` and `watch_and_act` are OFF, and at least one nearby incident has `extreme` hazard severity with no `official_warning_tier`. An extreme incident that carries an official tier, such as Advice, never fires it: that incident already has a confirmed warning level. The trigger fires only when it changes to true. It covers a new untiered extreme hazard, and the withdrawal of an official Emergency Warning or Watch and Act while the hazard stays `extreme`. It sends no message when another untiered extreme incident is already present and the trigger stays true. It is delayed while another incident holds Watch and Act, because Watch and Act must be OFF. If the withdrawal and the hazard change arrive in the same poll, the template changes from false to true once, so one state change sends exactly one message.
-
-The message names the nearest incident (the list is sorted nearest first) in the `incidents` attribute of the Nearby Incidents sensor (`nearby_incidents`) that has `extreme` hazard severity and no official warning tier. An incident with an official tier, such as Advice, is never named here. If no incident qualifies, the message describes the hazard without a name.
-
-```yaml
-automation:
-  - id: abc_emergency_untiered_extreme
-    alias: "ABC Emergency - Severe Hazard, No Official Tier"
-    description: "Urgent notice for an extreme hazard with no confirmed AWS tier"
-    trigger:
-      # One trigger: true only while a nearby incident is extreme with no official tier.
-      # An extreme incident with an official tier (such as Advice) does not count.
-      # Arrival and tier withdrawal in the same poll fire it once, not twice.
-      - platform: template
-        value_template: >-
-          {{ is_state('sensor.abc_emergency_home_highest_hazard_severity', 'extreme')
-             and is_state('binary_sensor.abc_emergency_home_active_alert', 'on')
-             and is_state('binary_sensor.abc_emergency_home_emergency_warning', 'off')
-             and is_state('binary_sensor.abc_emergency_home_watch_and_act', 'off')
-             and (state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') or [])
-                 | selectattr('hazard_severity', 'eq', 'extreme')
-                 | rejectattr('official_warning_tier') | list | count > 0 }}
-    condition:
-      - condition: state
-        entity_id: sensor.abc_emergency_home_highest_hazard_severity
-        state: "extreme"
-      - condition: state
-        entity_id: binary_sensor.abc_emergency_home_active_alert
-        state: "on"
-      - condition: state
-        entity_id: binary_sensor.abc_emergency_home_emergency_warning
-        state: "off"
-      - condition: state
-        entity_id: binary_sensor.abc_emergency_home_watch_and_act
-        state: "off"
-      - condition: template
-        value_template: >-
-          {{ (state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') or [])
-             | selectattr('hazard_severity', 'eq', 'extreme')
-             | rejectattr('official_warning_tier') | list | count > 0 }}
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "Extreme hazard nearby - check source"
-          message: >
-            {% set extreme = (state_attr('sensor.abc_emergency_home_nearby_incidents', 'incidents') or [])
-               | selectattr('hazard_severity', 'eq', 'extreme')
-               | rejectattr('official_warning_tier') | list %}
-            An extreme hazard is reported near your location, but no official warning level
-            is confirmed. Check the source instructions now{% if extreme %}:
-            {{ extreme[0].headline }}{% if extreme[0].distance_km is not none %}
-            ({{ extreme[0].distance_km | round(1) }} km away){% endif %}{% endif %}.
-            Follow the issuing authority's advice.
-          data:
-            priority: high
-            ttl: 0
-            channel: emergency
-```
+This example can stay silent when a warning polygon covers your location but
+its centre is outside the configured radius. It can also say “no official
+warning level is confirmed” while a separate Emergency Warning covers the
+same location. Home Assistant can update the sensors at different times.
+Neither silence nor that message rules out danger. Updating the integration
+does not change automations you copied.
 
 ---
 
@@ -764,6 +650,8 @@ When you're not just *near* an emergency, but actually **inside** the warning zo
 > **Note:** Containment detection is only available for Zone and Person modes, not State mode.
 
 ### Critical Alert: Inside Emergency Warning Zone
+
+Unlike the imported blueprint, this YAML example omits the button when `warning_url` is empty. The alert still fires. Updating the integration does not replace an imported blueprint or a copied automation.
 
 This automation fires when the Emergency Warning containment sensor turns on. Check the official warning for protective actions; the automation does not infer evacuation or shelter instructions.
 
@@ -948,7 +836,10 @@ automation:
 
 ### Periodic Reminder While Inside Zone
 
-The `abc_emergency_inside_polygon` event fires on each update while inside a zone. Use it for periodic reminders:
+Use `abc_emergency_inside_polygon` for periodic reminders. For a Person during
+an incomplete update, Inside can stay on for a retained warning even when the
+latest GPS fix is outside its polygon. That warning no longer sends a reminder
+at that fix. **Silence is not an exit or an all-clear.** Check official warnings.
 
 ```yaml
 automation:
@@ -1321,6 +1212,26 @@ automation:
 
 > **Note:** Type-specific events use a slugified version of the incident type (lowercase, spaces replaced with underscores). Containment events (entered/exited/inside_polygon/containment_severity_changed) are only fired for Zone and Person modes, not State mode.
 
+#### Person event interruptions
+
+If a Home Assistant event listener changes or loses the person's location while
+events are being sent, the integration stops sending events from that poll,
+even if the fix returns immediately. An event already sent, such as the first
+polygon exit, is not withdrawn. Home Assistant may still run other listeners
+for that event. A generic new-incident event can be sent without its
+type-specific companion; the integration does not replay that pair on recovery.
+
+Later incident IDs that had not been sent and unsent containment changes can
+be reported on the next verified poll, if that poll still confirms them.
+On a partial feed, an old retained polygon cannot by itself reverse an exit
+that was already sent. Do not treat a missing event as proof of safety or
+assume a location change detected after dispatch can undo an automation action.
+If a `notice_id` was already published before dispatch stopped, the number is
+not reused; the notification sensor can skip a number on recovery.
+A fresh report that puts the person back inside a polygon whose exit was
+already sent can receive a new `notice_id` when selected. An unsent exit does
+not reset the coverage notice for that polygon.
+
 #### Event Data Fields
 
 New-incident events include the following data fields. Containment events carry a different set: see
@@ -1347,7 +1258,9 @@ the [containment event data](containment-safety.md#event-data-fields).
 | `size` | string \| null | Incident size (e.g., "500 ha") |
 | `source` | string \| null | Data source agency (e.g., "NSW Rural Fire Service") |
 | `updated` | string \| null | ISO 8601 timestamp of the source's last update, or null when the source gave no usable time (missing, malformed, without a time zone, or implausibly far in the future). Null means the age is unknown, not current; guard templates, for example `as_timestamp(trigger.event.data.updated, default=none)` |
-| `warning_url` | string \| null | Exact, validated ABC warning link for this incident, or null when the source carried no safe link (issue #140) |
+| `notice_effective` | string \| null | When the notice takes effect according to the source, in the `updated` format. **Not when the hazard starts.** Do not delay or silence an alert because of it. Null when unusable, and always null for a person entry. See [Notice times](entities.md#notice-times) |
+| `notice_sent` | string \| null | When the source sent the notice, in the `updated` format. Null when unusable, and always null for a person entry |
+| `warning_url` | string \| null | ABC link from the record, checked for host and path format only, or null when missing or rejected (issue #140) |
 
 #### Severity Changed Event Additional Fields
 
@@ -1379,7 +1292,75 @@ The visual automation editor offers these choices for one ABC Emergency entry:
 - **Warning escalated while covering this location** (`warning_escalated`): a covering warning moves to a higher alert level.
 - **Currently covered by a warning** (`currently_covered`): true while the latest snapshot shows a covering warning. It never fetches the feed. It raises an explicit error when the data is unavailable.
 
+After changing entry data or options, **Currently covered** treats the old
+snapshot as unavailable, even if you undo the change. Neither the condition
+nor its negation passes during that gap. Wait for the entry to reload and
+publish a new snapshot. Actions skipped during reload do not replay.
+
+A Zone poll that detects changed settings before publishing containment
+fails rather than reporting entry, escalation or exit for the old location.
+This does not cancel a dispatch already underway. A new-incident event may
+already have fired before the integration finishes saving its history.
+
+For a Zone or Person, the last published result can still say no warning
+covers the location. Once the first state response or error arrives, neither
+**Currently covered** nor its negation passes on that earlier miss while
+other states are outstanding or new polygons are being prepared. This applies
+even with a hazard filter. Before any response or error, the previous check
+still applies. During a history save, the earlier miss is withheld if the
+incoming poll shows a matching area or is incomplete.
+An existing published match still counts. Actions skipped here do not replay.
+Use the covering-area trigger rather than filtering a new-incident event to
+detect entry into a warning area.
+
 Each option takes a config entry and an optional hazard (`event_type`).
+Omit the hazard or use an empty string (`""`) to match all hazards for that
+entry. Other values must match exactly, including case and spaces. A space
+is not an empty string. An incorrect filter can silence warnings.
+
+**Before upgrading**, check automations with `event_type: ""` in these three
+options. They previously matched only an empty hazard. Actions may now start
+running, and a negated condition may stop passing. Disable the automation if
+you do not want it to run. Set a specific hazard if you only want one type.
+
+For simultaneous warnings use `queued` mode if actions must run in order.
+The default `single` mode can skip actions. Queues have a limit and do not
+survive a restart. In an action, `trigger.incident_id` and `trigger.headline`
+refer to the warning that caused that run.
+
+**Do not use this condition to declare an all-clear or to suppress a warning.**
+It checks the last published result, not the person's position right now.
+A warning area can expand over a stationary person. A source can also send an
+older warning area after a newer one. An exit does not prove the danger ended.
+
+Use a Zone or Person entry. A State entry has no point to test. If a poll
+failed or the snapshot has no location, the condition reports an error.
+Otherwise a matching warning covering the polled position still counts, even
+if a Person tracker has since stopped reporting. That is not proof of current
+coverage.
+
+**Zone and Person automation change:** If reports share an ID, more than one
+hazard can pass this condition even though Inside lists only one. For example,
+a Flood condition can pass while Inside lists a bushfire with a higher tier
+from this or an earlier update. The flood polygon must itself cover the
+polled position. Do not use the bushfire's tier, headline or link for the
+flood. This does not create another entry or escalation event.
+
+For a Person, Inside can stay on during an incomplete update for an earlier
+polygon that no longer covers the polled position. That polygon alone no
+longer passes this condition. Review actions that depend on this condition:
+they may start or stop running. A missing match on a partial update never
+confirms an exit.
+
+If there is no match, an incomplete feed or a Person location that no longer
+matches the accepted poll also causes an error. This can happen after a small
+move, a tracker change or a location update at the same coordinates. Wait for
+a successful check at the new position. During an error, neither this condition
+nor a simple `not` around it passes. Home Assistant may log the error.
+
+Zone containment events use the new result. Entity states can still lag these
+events. A generic `abc_emergency_new_incident` event can arrive before the new
+result. Delayed actions can read a later poll.
 
 Decision: the minimum Home Assistant Core is the repository floor 2024.12.0 (set by #133), because the floor is already the supported minimum. Where that Core lacks the class-based trigger and condition API, the module does not import, nothing is registered, and the blueprints remain the fallback.
 

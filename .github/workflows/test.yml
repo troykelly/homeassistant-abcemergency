@@ -44,7 +44,7 @@ jobs:
         run: mypy --python-version "${{ matrix.python-version }}" custom_components/abcemergency
 
       - name: Run mypy on developer scripts
-        run: MYPYPATH=. mypy --python-version "${{ matrix.python-version }}" --explicit-package-bases scripts/refresh_benchmark.py
+        run: MYPYPATH=. mypy --python-version "${{ matrix.python-version }}" --explicit-package-bases scripts/refresh_benchmark.py scripts/diagnostics_summary.py
 
       - name: Run tests
         run: pytest tests/ --cov=custom_components.abcemergency --cov-report=xml --cov-fail-under=100

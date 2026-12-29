@@ -1,0 +1,25 @@
+# WITHDRAWN: historical #154 regression fixture only. Do not install.
+automation:
+  - id: abc_emergency_dad_entered_zone
+    alias: "Dad Entered Emergency Zone"
+    # Not every warning is certain to run: Home Assistant refuses runs above max,
+    # and waiting runs are lost at a restart. Check the warning entities too.
+    mode: queued
+    max: 100
+    trigger:
+      - platform: event
+        event_type: abc_emergency_entered_polygon
+        event_data:
+          instance_type: "person"
+    condition:
+      - condition: template
+        value_template: "{{ 'dad' in trigger.event.data.instance_name | lower }}"
+    action:
+      - service: notify.family_group
+        data:
+          title: "Dad is in an Emergency Zone"
+          message: >
+            Dad has entered {{ trigger.event.data.headline }}.
+            Alert level: {{ trigger.event.data.alert_text }}
+          data:
+            priority: high

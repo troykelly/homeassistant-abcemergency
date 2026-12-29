@@ -45,6 +45,8 @@ This matters because:
 
 One-click import these safety blueprints into your Home Assistant:
 
+> **Inside Emergency Warning:** The button can open a link built from the incident ID if the feed link is missing or rejected. It can also open the ABC Emergency homepage. Do not assume the page matches the alert. Keep official warnings enabled and check your location directly with the issuing authority. This applies to existing imports too.
+
 | Blueprint | Description | Import |
 |-----------|-------------|--------|
 | **Entered Zone Alert** | Notify when entering any emergency zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_entered_zone.yaml) |
@@ -115,6 +117,8 @@ All containment events include:
 | `monitored_longitude` | float or none | Zone longitude. Always none for a person entry |
 | `latitude` | float or none | Incident centroid latitude. None for a person entry |
 | `longitude` | float or none | Incident centroid longitude. None for a person entry |
+| `notice_effective` | string or none | When the notice takes effect according to the source; not when the hazard starts. Never a reason to wait. None for a person entry. See [Notice times](entities.md#notice-times) |
+| `notice_sent` | string or none | When the source sent the notice. None for a person entry |
 
 ### Severity Changed Event Additional Fields
 
@@ -162,6 +166,8 @@ Events are NOT fired on the first data load after startup. This prevents false "
 ## Safety Automations
 
 ### Maximum Urgency: Inside Emergency Warning Zone
+
+Unlike the imported blueprint, this YAML example omits the button when `warning_url` is empty. The alert still fires. A link that passes the format check can still lead to a different warning. Check the location and headline. Updating the integration does not replace an imported blueprint or a copied automation.
 
 This is the most critical alert automation. It reports an Emergency Warning (red level) containment sensor and directs you to the issuing authority for protective actions. It does not infer evacuation or shelter instructions.
 
@@ -361,34 +367,18 @@ automation:
 
 ### Alert Family When Member Enters Zone
 
-For Person mode instances tracking family members:
+**Disable copies of Dad Entered Emergency Zone** (`abc_emergency_dad_entered_zone`).
+Updates do not change copies. Check official warnings.
 
-```yaml
-automation:
-  - id: abc_emergency_dad_entered_zone
-    alias: "Dad Entered Emergency Zone"
-    # Not every warning is certain to run: Home Assistant refuses runs above max,
-    # and waiting runs are lost at a restart. Check the warning entities too.
-    mode: queued
-    max: 100
-    trigger:
-      - platform: event
-        event_type: abc_emergency_entered_polygon
-        event_data:
-          instance_type: "person"
-    condition:
-      - condition: template
-        value_template: "{{ 'dad' in trigger.event.data.instance_name | lower }}"
-    action:
-      - service: notify.family_group
-        data:
-          title: "Dad is in an Emergency Zone"
-          message: >
-            Dad has entered {{ trigger.event.data.headline }}.
-            Alert level: {{ trigger.event.data.alert_text }}
-          data:
-            priority: high
-```
+The withdrawn example searched the entry title for “Dad”. It can tell the
+family that Dad entered a warning area when the entry was Grandad’s, revealing
+someone else's incident location. Renaming Dad's entry to “Parent A” can
+silence the notice entirely.
+
+Review who receives these notifications. Check the exact `config_entry_id`
+on `abc_emergency_entered_polygon` events, not a name. An entry ID identifies
+the configuration. It does not prove that the entry still tracks the intended
+person or that the recipients have permission to see their location.
 
 ### Family Member Inside Emergency Warning
 
@@ -448,7 +438,12 @@ automation:
 
 ## Periodic Reminders While Inside Zone
 
-The `abc_emergency_inside_polygon` event fires on each data update (every 5 minutes) while you're inside a zone. Use this for periodic reminders:
+Use `abc_emergency_inside_polygon` for periodic reminders, not to detect an
+exit. During an incomplete update, a Person's Inside sensor may retain a
+warning but its reminder requires the latest fix to lie inside that warning's
+polygon. A small GPS change can pause reminders. A retained higher tier can
+also hide a different report with the same ID. **Do not treat silence as an
+all-clear.** Check official warnings.
 
 ```yaml
 automation:
@@ -580,9 +575,12 @@ automation:
                         color_name: red
                         brightness: 255
                     - delay: "00:00:00.5"
-                    - service: light.turn_off
+                    - service: light.turn_on
                       target:
                         entity_id: light.living_room
+                      data:
+                        color_name: red
+                        brightness: 128
                     - delay: "00:00:00.5"
               - service: light.turn_on
                 target:
@@ -620,25 +618,11 @@ automation:
 
 ### Siren Activation
 
-Trigger a siren when inside a red-level zone:
-
-```yaml
-automation:
-  - id: abc_emergency_siren_containment
-    alias: "Siren for Emergency Warning Containment"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_home_inside_emergency_warning
-        to: "on"
-    action:
-      - service: switch.turn_on
-        target:
-          entity_id: switch.emergency_siren
-      - delay: "00:00:30"
-      - service: switch.turn_off
-        target:
-          entity_id: switch.emergency_siren
-```
+**Disable copies of Siren for Emergency Warning Containment**
+(`abc_emergency_siren_containment`). If the automation is running, check the switch
+after disabling it. Stopping it during the 30-second delay can leave the siren
+on because Home Assistant never sends the command to switch off. Follow the
+device’s instructions and check official warnings. Updates do not change copies.
 
 ### Climate Control
 
@@ -747,7 +731,6 @@ Don't rely on a single notification. Use multiple channels:
 - Mobile push notifications
 - TTS announcements
 - Visual indicators (lights)
-- External sirens for critical alerts
 
 ### 2. Use Critical Notifications Wisely
 

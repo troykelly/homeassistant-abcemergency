@@ -7,14 +7,18 @@ as markers on the Home Assistant map.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from homeassistant.components.geo_location import GeolocationEvent
-from homeassistant.const import UnitOfLength
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import STATE_UNAVAILABLE, UnitOfLength
+from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import slugify
+from homeassistant.util.hass_dict import HassKey
 
 from .const import (
     CONF_INSTANCE_TYPE,
@@ -25,8 +29,9 @@ from .const import (
     GeoJSONPolygon,
 )
 from .coordinator import ABCEmergencyCoordinator
-from .entity import entity_source_for_entry
-from .models import CoordinatorData, EmergencyIncident
+from .entity import entity_source_for_entry, scoped_marker_entity_id, scoped_marker_prefix
+from .marker_retirement import MarkerIdentity, MarkerRetirement
+from .models import CoordinatorData, EmergencyIncident, notice_time_attributes
 from .warning_levels import format_warning_age, warning_status_label
 
 if TYPE_CHECKING:
@@ -114,6 +119,7 @@ class ABCEmergencyGeolocationEvent(
 ):
     """Geo location event for an emergency incident."""
 
+    _attr_unique_id: str
     _attr_should_poll = False
     _attr_unit_of_measurement = UnitOfLength.KILOMETERS
     # Keep geometry and derived warning age live, but not in Recorder history.
@@ -136,10 +142,11 @@ class ABCEmergencyGeolocationEvent(
                 (e.g. when an entity is constructed outside the manager, such as in tests).
         """
         super().__init__(coordinator)
-        self._incident = incident
+        self._incident_id = incident.id
+        self._incident: EmergencyIncident | None = incident
+        self._omitted_state: State | None = None
         self._index = index if index is not None else _MarkerIndex()
         self._instance_source = instance_source
-        self._present_in_snapshot = True
         self._attr_unique_id = f"{instance_source}_{incident.id}"
         self._attr_name = incident.headline
         # Force predictable entity_id from unique incident ID to match sensor entity_ids
@@ -154,14 +161,14 @@ class ABCEmergencyGeolocationEvent(
     @property
     def latitude(self) -> float | None:
         """Return latitude of the event when the incident is in this snapshot."""
-        if not self._present_in_snapshot:
+        if self._incident is None:
             return None
         return self._incident.location.latitude
 
     @property
     def longitude(self) -> float | None:
         """Return longitude of the event when the incident is in this snapshot."""
-        if not self._present_in_snapshot:
+        if self._incident is None:
             return None
         return self._incident.location.longitude
 
@@ -179,19 +186,19 @@ class ABCEmergencyGeolocationEvent(
         if not super().available:
             return False
         data = self.coordinator.data
-        return self._present_in_snapshot and (data is None or data.location_available)
+        return self._incident is not None and (data is None or data.location_available)
 
     @property
     def distance(self) -> float | None:
         """Return distance from home when the incident is in this snapshot."""
-        if not self._present_in_snapshot:
+        if self._incident is None:
             return None
         return self._incident.distance_km
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return extra state attributes."""
-        if not self._present_in_snapshot:
+        if self._incident is None:
             return {}
 
         attrs: dict[str, Any] = {
@@ -213,6 +220,7 @@ class ABCEmergencyGeolocationEvent(
             "agency": self._incident.source,  # Renamed from 'source' to avoid conflict with geo_location source property
             "direction": self._incident.direction,
             "updated": self._incident.updated.isoformat() if self._incident.updated else None,
+            **notice_time_attributes(self._incident),
             "warning_url": self._incident.warning_url,
         }
         if self._incident.size:
@@ -256,7 +264,7 @@ class ABCEmergencyGeolocationEvent(
         Returns:
             GeoJSON Polygon or MultiPolygon geometry, or None if no polygon data.
         """
-        polygons = self._incident.polygons
+        polygons = self._incident.polygons if self._incident is not None else None
         if not polygons:
             return None
 
@@ -285,37 +293,90 @@ class ABCEmergencyGeolocationEvent(
         HA removes and re-adds an entity on rename, so this also covers renames.
         """
         await super().async_added_to_hass()
+        if (pending := self.coordinator.hass.data.get(_PENDING)) and pending.get(
+            self._attr_unique_id
+        ) is self:
+            del pending[self._attr_unique_id]
+        self._omitted_state = None
+        # Admission can follow a poll we missed while detached. Sync before
+        # publishing the reference or letting HA write the first state.
+        self._sync_incident()
         self.async_on_remove(
-            self.coordinator.marker_ids.async_add(self._incident.id, self.entity_id)
+            self.coordinator.marker_ids.async_add(self._incident_id, self.entity_id)
         )
 
     @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
+        self._sync_incident()
+        # Do not report thousands of unchanged omissions on every poll. Only
+        # skip our own unavailable state; repair removed or replaced states.
+        if (
+            self._incident is None
+            and self._omitted_state is not None
+            and self.coordinator.hass.states.get(self.entity_id) is self._omitted_state
+        ):
+            return
+        self._omitted_state = None
+        self.async_write_ha_state()
+        if self._incident is None:
+            state = self.coordinator.hass.states.get(self.entity_id)
+            if state is not None and state.state == STATE_UNAVAILABLE:
+                self._omitted_state = state
+
+    def _sync_incident(self) -> None:
+        """Read the current snapshot without publishing an intermediate state."""
         # Look up this incident in the shared per-refresh index (issue #135)
         # instead of scanning the feed for this marker's own ID.
-        incident = self._index.lookup(self.coordinator.data).get(self._incident.id)
-        self._present_in_snapshot = incident is not None
-        if incident is not None:
-            self._incident = incident
-            self._attr_name = incident.headline
-        self.async_write_ha_state()
+        # Preserve identity and the last display name, not the entire omitted
+        # incident (including its polygon rings) for the lifetime of the entry.
+        self._incident = self._index.lookup(self.coordinator.data).get(self._incident_id)
+        if self._incident is not None:
+            self._attr_name = self._incident.headline
 
 
 class ABCEmergencyPersonGeolocationEvent(ABCEmergencyGeolocationEvent):
-    """Person-mode marker with direction excluded from Recorder history."""
+    """Keep the incident point and identifying details out of distance attributes."""
 
     _unrecorded_attributes = ABCEmergencyGeolocationEvent._unrecorded_attributes | frozenset(
-        {"direction"}
+        {
+            "direction",
+            "latitude",
+            "longitude",
+            # Geometry classification can narrow a match to a public report.
+            "has_polygon",
+            "geometry_type",
+            "friendly_name",
+            # The entry label, free-form card fields and exact source time
+            # can identify a public warning even on a renamed marker.
+            "source",
+            "hazard_severity",
+            "event_type",
+            "event_icon",
+            "status",
+            "size",
+            "updated",
+            "notice_effective",
+            "notice_sent",
+            "warning_url",
+            "agency",
+            "area_description",
+            "summary",
+            "source_name",
+            "source_url",
+            "abc_radio_station",
+            "abc_radio_url",
+        }
     )
 
 
-class ABCEmergencyGeoLocationManager:
-    """Manager for geo location entities.
+_PENDING: HassKey[WeakValueDictionary[str, ABCEmergencyGeolocationEvent]] = HassKey(
+    f"{DOMAIN}_pending_markers"
+)
 
-    This class manages the lifecycle of geo location entities, adding new
-    entities when incidents appear and tracking existing ones.
-    """
+
+class ABCEmergencyGeoLocationManager:
+    """Submit new geo location entities to Home Assistant once per entry load."""
 
     def __init__(
         self,
@@ -324,6 +385,7 @@ class ABCEmergencyGeoLocationManager:
         async_add_entities: AddEntitiesCallback,
         instance_source: str = "abc_emergency",
         person_mode: bool = False,
+        entry_id: str | None = None,
     ) -> None:
         """Initialize the manager.
 
@@ -334,14 +396,18 @@ class ABCEmergencyGeoLocationManager:
             instance_source: The source identifier for this instance (e.g., abc_emergency_your_zone).
         """
         self._hass = hass
+        self._entry_id = entry_id
+        self._pending = hass.data.setdefault(_PENDING, WeakValueDictionary())
         self._coordinator = coordinator
         self._async_add_entities = async_add_entities
         self._instance_source = instance_source
         self._entity_class = (
             ABCEmergencyPersonGeolocationEvent if person_mode else ABCEmergencyGeolocationEvent
         )
-        self._entities: dict[str, ABCEmergencyGeolocationEvent] = {}
+        self._submitted_ids: set[str] = set()
         self._index = _MarkerIndex()
+        # Runs after each update; set only by a loaded config entry (#124).
+        self.after_update: Callable[[], None] | None = None
 
     @callback
     def async_update(self) -> None:
@@ -350,11 +416,7 @@ class ABCEmergencyGeoLocationManager:
             return
 
         by_id = self._index.lookup(self._coordinator.data)
-        current_ids = set(by_id)
-        existing_ids = set(self._entities.keys())
-
-        # Add new incidents
-        new_ids = current_ids - existing_ids
+        new_ids = {incident_id for incident_id in by_id if incident_id not in self._submitted_ids}
         if new_ids:
             new_entities = [
                 self._entity_class(
@@ -365,12 +427,49 @@ class ABCEmergencyGeoLocationManager:
                 )
                 for incident_id in new_ids
             ]
+            if self._entry_id is not None:
+                for marker in new_entities:
+                    self._reserve_identity(marker, self._entry_id)
             self._async_add_entities(new_entities)
-            for entity in new_entities:
-                self._entities[entity._incident.id] = entity
+            # HA owns admitted entities. Keep the IDs across omissions, until
+            # retirement deletes the marker (#124). Hold no rejected objects.
+            self._submitted_ids.update(new_ids)
+        if self.after_update is not None:
+            self.after_update()
 
-        # ABC does not guarantee a successful snapshot includes every live
-        # incident. Retain absent entities and their registry rows (#124).
+    @callback
+    def async_forget(self, incident_id: str) -> None:
+        """Let a returning incident get a new marker after its row was deleted."""
+        self._submitted_ids.discard(incident_id)
+
+    def _reserve_identity(self, marker: ABCEmergencyGeolocationEvent, entry_id: str) -> None:
+        """Resolve ownership before HA can adopt another entry's registry row."""
+        registry = er.async_get(self._hass)
+        legacy = marker._attr_unique_id
+        scoped = scoped_marker_prefix(entry_id) + marker._incident_id.encode().hex()
+        # Keep a scoped identity even when the original owner has since gone.
+        # Core also restores customizations for recently deleted unique IDs.
+        deleted = registry.deleted_entities
+        existing = registry.async_get_entity_id("geo_location", DOMAIN, legacy)
+        if existing is not None:
+            if registry.entities[existing].config_entry_id == entry_id:
+                return
+        elif (
+            (prior := deleted.get(("geo_location", DOMAIN, legacy))) is None
+            or prior.config_entry_id == entry_id
+        ) and not (
+            legacy in self._pending
+            or registry.async_get_entity_id("geo_location", DOMAIN, scoped)
+            or ("geo_location", DOMAIN, scoped) in deleted
+        ):
+            # Two callbacks can submit before either entity is registered.
+            # Do not keep rejected or detached marker payloads alive.
+            self._pending[legacy] = marker
+            return
+
+        marker._attr_unique_id = scoped
+        # A rename can free the original slug while its history still exists.
+        marker.entity_id = scoped_marker_entity_id(marker.entity_id, scoped)
 
 
 async def async_setup_entry(
@@ -396,6 +495,7 @@ async def async_setup_entry(
         async_add_entities,
         instance_source=instance_source,
         person_mode=entry.data.get(CONF_INSTANCE_TYPE) == INSTANCE_TYPE_PERSON,
+        entry_id=entry.entry_id,
     )
 
     # Initial population
@@ -405,3 +505,15 @@ async def async_setup_entry(
     entry.async_on_unload(
         coordinator.async_add_listener(manager.async_update, MARKER_MANAGER_CONTEXT)
     )
+
+    # Delete unchanged markers absent from complete checks for 30 days (#124).
+    retirement = MarkerRetirement(
+        hass,
+        entry,
+        coordinator,
+        MarkerIdentity(entry.entry_id, instance_source),
+        manager.async_forget,
+    )
+    retirement.async_register()
+    manager.after_update = retirement.async_schedule
+    retirement.async_schedule()

@@ -202,11 +202,35 @@ async def test_first_check_unknown_until_recovery(
         await release.wait()
         return await fetch(state)
 
+    # Core restores the entry registry before it validates saved automations.
+    # The coordinator, unlike the entry, must still be absent at this point.
+    if person:
+        hass.states.async_set(PERSON, "home", FIX)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="watched",
+        version=3,
+        data=(
+            {
+                CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+                CONF_PERSON_ENTITY_ID: PERSON,
+                CONF_PERSON_NAME: "Example",
+            }
+            if person
+            else {
+                CONF_INSTANCE_TYPE: INSTANCE_TYPE_ZONE,
+                CONF_ZONE_NAME: "Test Zone",
+                CONF_LATITUDE: BORDER[0],
+                CONF_LONGITUDE: BORDER[1],
+            }
+        ),
+    )
+    entry.add_to_hass(hass)
     ran = await _listen(hass, {"trigger": "event", "event_type": RUN}, "Bushfire")
     with patch("custom_components.abcemergency.ABCEmergencyClient") as client:
         client.return_value.async_get_emergencies_by_state = AsyncMock(side_effect=delayed)
         setup = hass.async_create_background_task(
-            _add_person(hass) if person else _add_zone(hass, BORDER), "first check"
+            hass.config_entries.async_setup(entry.entry_id), "first check"
         )
         try:
             await asyncio.wait_for(started.wait(), timeout=5)
@@ -220,7 +244,7 @@ async def test_first_check_unknown_until_recovery(
             assert ran == []
         finally:
             release.set()
-            entry = await setup
+            await setup
     assert entry.entry_id not in hass.data[DOMAIN]
     hass.bus.async_fire(RUN)
     await hass.async_block_till_done()

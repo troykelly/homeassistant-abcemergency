@@ -70,10 +70,10 @@ The current blueprint can announce a new nearby or covering warning even when an
 
 Limits of the current blueprint:
 
-- **Restart and reload.** After Home Assistant starts, it sends the selected warning once even if it was sent before. It does not replay secondary warnings that appeared before the automation started. Reloading the integration can number present warnings again.
+- **Restart and reload.** Each automation records its own successful calls to the mobile app action. Home Assistant keeps up to 4,096 receipts in memory. A restart, integration reload, or receipt eviction can cause a repeat.
 - **Lower levels.** A lower notification is not confirmation that danger has eased. Check the issuing authority’s current instructions.
-- **Queue.** It runs in `queued` mode with at most 10 runs: one that is running and up to 9 that wait. Home Assistant drops and logs any more.
-- **Turned off.** If you turn the automation off, a warning that is selected meanwhile is not sent when you turn it on again. It is sent when Home Assistant next starts, if it is still selected. Check for current warnings when you turn the automation on.
+- **Queue and batch.** The primary action runs first. Each run considers up to ten secondary records in official tier, coverage, and distance order. If that batch exceeds 32,000 rendered characters, the run skips it. Home Assistant keeps at most ten runs and logs excess runs as dropped.
+- **Turned off.** A later update can announce a warning that still applies if this automation missed its earlier run. The blueprint does not replay ended warnings. Check official warnings when you turn the automation on.
 - **Delivery.** A sent notification is not a delivered one. Identity relies on the source ID; a warning reissued under the same ID at the same level and coverage is not sent again ([#282](https://github.com/troykelly/homeassistant-abcemergency/issues/282)).
 
 Already imported it? In Home Assistant, open **Settings → Automations & scenes → Blueprints** and look for **ABC Emergency - Tiered Notifications**. An automation made from it may have a different name; in its YAML, look for a `use_blueprint.path` ending in `abc_emergency_tiered_notifications.yaml`.

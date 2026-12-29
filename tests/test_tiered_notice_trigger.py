@@ -155,8 +155,67 @@ async def test_second_warning_is_announced_while_a_stays_selected(
     assert "Fire B" in messages[1][1]
     assert "includes your location" not in messages[1][1]
     assert await _poll(hass, zone_entry, secondary, A_COVERING) == ("RED-A", 1)
-    await _poll(hass, zone_entry, secondary)
+    # The original selected-only blueprint must still see a fresh number.
+    assert await _poll(hass, zone_entry, secondary) == ("RED-B", 2)
     assert _messages(calls) == messages
+
+
+async def test_secondary_coverage_transition_while_a_stays_selected(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    calls = await _setup_tiered(hass, zone_entry, None)
+    assert await _poll(hass, zone_entry, A_COVERING, B_WATCH) == ("RED-A", 1)
+    covering = {**B_COVERING, "alertLevelInfoPrepared": B_WATCH["alertLevelInfoPrepared"]}
+    assert await _poll(hass, zone_entry, A_COVERING, covering) == ("RED-A", 1)
+    assert await _poll(hass, zone_entry, A_COVERING, covering) == ("RED-A", 1)
+    messages = _messages(calls)
+    assert len(messages) == 3, messages
+    assert "Fire B" in messages[2][1] and "includes your location" in messages[2][1]
+
+
+async def test_second_automation_catches_up_without_repeating_first(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    inputs = {
+        "advice_sensor": _entity(hass, zone_entry, "binary_sensor", "advice"),
+        "watch_and_act_sensor": _entity(hass, zone_entry, "binary_sensor", "watch_and_act"),
+        "emergency_warning_sensor": _entity(hass, zone_entry, "binary_sensor", "emergency_warning"),
+        "nearest_incident_sensor": _entity(hass, zone_entry, "sensor", "nearest_incident"),
+        "notify_device": "test-device",
+    }
+    first = _automation_from_blueprint(TIERED, inputs, None)
+    first.update(id="first", alias="First")
+    second = {**first, "id": "second", "alias": "Second", "initial_state": False}
+    calls = async_mock_service(hass, "test", "notify")
+    assert await async_setup_component(hass, "automation", {"automation": [first, second]})
+    await hass.async_block_till_done()
+    await _poll(hass, zone_entry, A_COVERING, B)
+    await _poll(hass, zone_entry, A_COVERING, B)
+    assert sum("Fire B" in text for _, text in _messages(calls)) == 1
+    await hass.services.async_call(
+        "automation", "turn_on", {"entity_id": "automation.second"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    await _poll(hass, zone_entry, B)
+    await _poll(hass, zone_entry, B)
+    assert sum("Fire B" in text for _, text in _messages(calls)) == 2
+    assert not any("Fire A" in text for _, text in _messages(calls)[2:])
+
+
+async def test_large_secondary_batch_cannot_block_primary(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    calls = await _setup_tiered(hass, zone_entry, None)
+    many = [
+        _emergency(f"B-{i}", f"Fire {i}", "Bushfire", "severe", "Watch and Act", FIRE_LAT)
+        for i in range(1_000)
+    ]
+    assert await _poll(hass, zone_entry, A_COVERING, *many) == ("RED-A", 1)
+    assert calls and "Fire A" in _messages(calls)[0][1]
+    assert len(calls) <= 11
 
 
 @pytest.mark.parametrize("mode", MODES)

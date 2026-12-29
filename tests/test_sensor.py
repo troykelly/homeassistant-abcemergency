@@ -52,6 +52,8 @@ class TestSensorDescriptions:
                 "incidents",
                 "notification_incident",
                 "secondary_notices",
+                "handoff_id",
+                "handoff_epoch",
                 "warning_age_seconds",
                 "warning_age_text",
             }

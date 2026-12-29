@@ -89,78 +89,116 @@ variables:
     {%- else -%}
       {{ selected.get('official_warning_tier') != previous_incident.get('official_warning_tier') }}
     {%- endif -%}
-  notices: >-
-    {%- set current = [] -%}
-    {%- set previous = [] -%}
-    {%- if trigger.id != 'start' and trigger.to_state -%}
-      {%- set current = trigger.to_state.attributes.get('secondary_notices', []) -%}
-    {%- endif -%}
-    {%- if trigger.id != 'start' and trigger.from_state -%}
-      {%- set previous = trigger.from_state.attributes.get('secondary_notices', []) | map(attribute='notice_id') | list -%}
-    {%- endif -%}
-    {{ ([selected] if selected_is_new else []) + (current | rejectattr('notice_id', 'in', previous) | list) }}
+
+  handoff: >-
+    {{ state_attr(nearest_sensor, 'handoff_id') if trigger.id == 'start'
+       else trigger.to_state.attributes.get('handoff_id') if trigger.to_state else none }}
+  epoch: >-
+    {{ state_attr(nearest_sensor, 'handoff_epoch') if trigger.id == 'start'
+       else trigger.to_state.attributes.get('handoff_epoch') if trigger.to_state else none }}
 
 condition:
   - condition: template
-    value_template: "{{ notices | count > 0 }}"
+    value_template: >-
+      {{ selected_is_new or handoff is not none }}
 
 action:
   - repeat:
-      for_each: "{{ notices }}"
+      # The primary action runs before any secondary list is rendered.
+      for_each: [true, false]
       sequence:
-        - variables:
-            incident: "{{ repeat.item }}"
-            tier: "{{ incident.get('official_warning_tier') or '' }}"
-            # No tier is inferred here.
-            summary: >-
-              {{ incident.get('official_warning_tier') }}: {{ incident.get('headline') or ('Incident ' ~ incident.get('id', 'unknown')) }}
-              ({{ incident.get('event_type') or 'Incident' }}).
-              {% if incident.get('contains_point') %}Warning area includes your location.{% endif %}
-              {% if incident.get('distance_km') is not none %}{{ incident.get('distance_km') }} km away.{% else %}Distance unknown.{% endif %}
-            # The selected record's own warning_url is already validated (only
-            # /emergency/ paths or https://www.abc.net.au/ links; see
-            # official_warning_url, issue #140). A missing or unsafe value is None
-            # here, so the action is omitted entirely rather than guessing a link.
-            warning_url: "{{ incident.get('warning_url') }}"
-            warning_action: >-
-              {{ [{'action': 'URI', 'title': 'Open ABC warning', 'uri': warning_url}] if warning_url else [] }}
-        - choose:
-            - conditions:
-                - condition: template
-                  value_template: "{{ tier == 'Emergency Warning' }}"
-              sequence:
-                - device_id: !input notify_device
-                  domain: mobile_app
-                  type: notify
-                  title: "EMERGENCY WARNING"
-                  message: "ACT IMMEDIATELY! {{ summary }}"
-                  data:
-                    actions: "{{ warning_action }}"
-                    priority: critical
-                    ttl: 0
-                    channel: alarm_stream
-            - conditions:
-                - condition: template
-                  value_template: "{{ tier == 'Watch and Act' }}"
-              sequence:
-                - device_id: !input notify_device
-                  domain: mobile_app
-                  type: notify
-                  title: "WATCH AND ACT"
-                  message: "Take action now! {{ summary }}"
-                  data:
-                    actions: "{{ warning_action }}"
-                    priority: high
-                    ttl: 0
-                    channel: alerts
-            - conditions:
-                - condition: template
-                  value_template: "{{ tier == 'Advice' }}"
-              sequence:
-                - device_id: !input notify_device
-                  domain: mobile_app
-                  type: notify
-                  title: "Emergency Advice"
-                  message: "{{ summary }}"
-                  data:
-                    actions: "{{ warning_action }}"
+        - repeat:
+            for_each: >-
+              {%- if repeat.item -%}
+                {{ [selected] }}
+              {%- else -%}
+                {%- set current = state_attr(nearest_sensor, 'secondary_notices') if trigger.id == 'start'
+                  else trigger.to_state.attributes.get('secondary_notices', []) -%}
+                {%- set batch = (current or [])[:10] -%}
+                {{ batch if batch | string | length <= 32000 else [] }}
+              {%- endif -%}
+            sequence:
+              - variables:
+                  number: "{{ handoff if repeat.item == selected else epoch ~ ':' ~ repeat.item.get('notice_id') }}"
+              - if:
+                  - condition: template
+                    value_template: "{{ number is not none and handoff is not none }}"
+                then:
+                  - service: abcemergency.tiered_handoff
+                    data:
+                      sensor: !input nearest_incident_sensor
+                      automation: "{{ this.entity_id }}"
+                      number: "{{ number }}"
+                      acknowledge: false
+                    response_variable: receipt
+              - if:
+                  - condition: template
+                    value_template: "{{ receipt is not defined or not receipt.sent }}"
+                then:
+                  - variables:
+                      incident: "{{ repeat.item }}"
+                      tier: "{{ incident.get('official_warning_tier') or '' }}"
+                      # No tier is inferred here.
+                      summary: >-
+                        {{ incident.get('official_warning_tier') }}: {{ incident.get('headline') or ('Incident ' ~ incident.get('id', 'unknown')) }}
+                        ({{ incident.get('event_type') or 'Incident' }}).
+                        {% if incident.get('contains_point') %}Warning area includes your location.{% endif %}
+                        {% if incident.get('distance_km') is not none %}{{ incident.get('distance_km') }} km away.{% else %}Distance unknown.{% endif %}
+                      # The selected record's own warning_url is already validated (only
+                      # /emergency/ paths or https://www.abc.net.au/ links; see
+                      # official_warning_url, issue #140). A missing or unsafe value is None
+                      # here, so the action is omitted entirely rather than guessing a link.
+                      warning_url: "{{ incident.get('warning_url') }}"
+                      warning_action: >-
+                        {{ [{'action': 'URI', 'title': 'Open ABC warning', 'uri': warning_url}] if warning_url else [] }}
+                  - choose:
+                      - conditions:
+                          - condition: template
+                            value_template: "{{ tier == 'Emergency Warning' }}"
+                        sequence:
+                          - device_id: !input notify_device
+                            domain: mobile_app
+                            type: notify
+                            title: "EMERGENCY WARNING"
+                            message: "ACT IMMEDIATELY! {{ summary }}"
+                            data:
+                              actions: "{{ warning_action }}"
+                              priority: critical
+                              ttl: 0
+                              channel: alarm_stream
+                      - conditions:
+                          - condition: template
+                            value_template: "{{ tier == 'Watch and Act' }}"
+                        sequence:
+                          - device_id: !input notify_device
+                            domain: mobile_app
+                            type: notify
+                            title: "WATCH AND ACT"
+                            message: "Take action now! {{ summary }}"
+                            data:
+                              actions: "{{ warning_action }}"
+                              priority: high
+                              ttl: 0
+                              channel: alerts
+                      - conditions:
+                          - condition: template
+                            value_template: "{{ tier == 'Advice' }}"
+                        sequence:
+                          - device_id: !input notify_device
+                            domain: mobile_app
+                            type: notify
+                            title: "Emergency Advice"
+                            message: "{{ summary }}"
+                            data:
+                              actions: "{{ warning_action }}"
+                  - if:
+                      - condition: template
+                        value_template: "{{ number is not none and handoff is not none }}"
+                    then:
+                      - service: abcemergency.tiered_handoff
+                        data:
+                          sensor: !input nearest_incident_sensor
+                          automation: "{{ this.entity_id }}"
+                          number: "{{ number }}"
+                          acknowledge: true
+                        response_variable: acknowledged

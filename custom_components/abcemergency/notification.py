@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from itertools import chain
+from uuid import uuid4
 
 from .models import CoordinatorData, EmergencyIncident, NotificationIncident
 
@@ -88,6 +89,8 @@ class AnnouncedWarnings:
         self._known: dict[str, tuple[str, bool]] = {}
         self._count = 0
         self._secondary_count = 0
+        self._epoch = uuid4().hex
+        self._active: dict[str, tuple[str, bool, int]] = {}
         # (source ID, number) while an announced warning stays selected
         self._selected: tuple[str, int] | None = None
 
@@ -105,30 +108,51 @@ class AnnouncedWarnings:
 
     def record_delivered_exit(self, incident_id: str) -> None:
         """Allow a new coverage notice without forgetting the announced tier."""
+        if active := self._active.get(incident_id):
+            self._active[incident_id] = (active[0], False, active[2])
         if known := self._known.get(incident_id):
             self._known[incident_id] = (known[0], False)
 
     def mark(self, data: CoordinatorData) -> CoordinatorData:
-        """Number the selected record and newly relevant secondary warnings."""
+        """Keep legacy selection numbering independent of automation handoffs."""
         data = self._mark_selected(data)
         selected = data.notification_incident
-        if selected is None or data.feed_incomplete:
+        if selected is None or selected.official_warning_tier is None:
+            if not data.feed_incomplete:
+                self._active.clear()
             return data
+        active = self._active.copy() if data.feed_incomplete else {}
         secondary: list[NotificationIncident] = []
+        seen: set[str] = set()
         for incident in sorted(chain(data.containing_incidents, data.incidents), key=_rank_key):
             tier = incident.official_warning_tier
-            if (
-                tier not in _OFFICIAL_TIER_RANK
-                or incident.id == selected.id
-                or incident.id in self._known
-            ):
+            if tier is None or tier not in _OFFICIAL_TIER_RANK or incident.id in seen:
                 continue
-            self._known[incident.id] = (tier, incident.contains_point is True)
-            self._secondary_count += 1
-            secondary.append(
-                replace(_notification_record(incident), notice_id=self._secondary_count)
-            )
-        return replace(data, secondary_notices=tuple(secondary)) if secondary else data
+            seen.add(incident.id)
+            known = self._active.get(incident.id)
+            covering = incident.contains_point is True
+            if data.feed_incomplete:
+                if incident.id != selected.id or selected.notice_id is None:
+                    continue
+                covering = covering or bool(known and known[1])
+            if known is None or known[0] != tier or (covering and not known[1]):
+                self._secondary_count += 1
+                number = self._secondary_count
+            else:
+                number = known[2]
+            active[incident.id] = (tier, covering, number)
+            if incident.id != selected.id and len(secondary) < 10:
+                secondary.append(replace(_notification_record(incident), notice_id=number))
+        self._active = active
+        handoff = active.get(selected.id)
+        return replace(
+            data,
+            secondary_notices=tuple(secondary),
+            handoff_id=handoff[2]
+            if handoff and handoff[0] == selected.official_warning_tier
+            else None,
+            handoff_epoch=self._epoch,
+        )
 
     def _mark_selected(self, data: CoordinatorData) -> CoordinatorData:
         """Return the snapshot with ``notice_id`` set on its selected record."""

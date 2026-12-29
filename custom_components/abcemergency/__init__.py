@@ -321,11 +321,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """
     hass.data.get(SETUP_FAILURES, {}).pop(entry.entry_id, None)
 
-    hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
-
     async def remove_storage() -> None:
         await async_remove_entry_journal(hass, entry)
         await ABCEmergencyCoordinator.async_remove_entry_storage(hass, entry.entry_id)
+        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
 
     # HA can cancel the removal caller after registry deletion. Keep both cleanups
     # together so cancellation while draining the journal cannot strand history.

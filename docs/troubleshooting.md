@@ -461,6 +461,23 @@ The `data` section does not contain coordinates, zone or person names, person en
 
 This integration asks Home Assistant to redact the area names in that section. Home Assistant 2026.12.2 and earlier releases ignore the request. The change that reads it is in the Home Assistant development code ([home-assistant/core#196585](https://github.com/home-assistant/core/pull/196585)). The entry ID stays in the section even then.
 
+### Check a private copy for repair details
+
+If you need to inspect more than the [offline summary](#create-an-offline-summary-for-sharing) shows, work offline on a local copy outside any synced folder. Keep the original private. Never paste the file into an online JSON editor or change Home Assistant's stored repairs: you may need the restore instructions later.
+
+1. In a local editor, check the top-level `issues` list. In each repair, `issue_id` can contain another entry's ID (`legacy_v2_restore_<entry_id>`), and `translation_placeholders.restore` can name its zone or states. A hidden zone name does not hide the ID.
+2. Omit the **entire** `issues` section, not just the restore text. For example, with `jq` in a local POSIX shell, run this in a new private directory with your copy named `copy.json`:
+
+   ```sh
+   (umask 077; set -C; jq -es '
+     if length == 1 and (.[0].data | type == "object")
+     then .[0] | del(.issues)
+     else error("Expected one diagnostics object with data") end
+   ' copy.json > review.json) && echo 'Ready for private review'
+   ```
+
+3. Stop unless you see `Ready for private review`. An error can leave an empty file or an older copy. Open the new `review.json` locally. Check that `issues` is absent and look throughout for entry IDs, area names and other private details, even if the original had no `issues` section. The command keeps all other sections, including system details and any `selected_state`. **Keep both files private.** For a support report, use only the reviewed summary below, not this review copy.
+
 ### Create an offline summary for sharing
 
 If you choose to share diagnostics, use the standalone script from this repository. Download the ABC Emergency diagnostics file and keep it private. On your computer, with Python 3 installed, run this in a shell from the repository directory (replace the input path with your download):

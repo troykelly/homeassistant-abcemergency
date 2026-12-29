@@ -1778,10 +1778,20 @@ class TestDisconnectDuringRealSetup:
                 fetched = fetch.await_count
                 await coordinator.async_refresh()
                 assert fetch.await_count == fetched
-                await hass.config_entries.async_reload(entry.entry_id)
-                assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
-                assert hass.data[DOMAIN][entry.entry_id] is coordinator
-                assert entity_state(entry, "binary_sensor", "emergency_warning") == after_cancel
+                registry = er.async_get(hass)
+                before = {
+                    item.entity_id
+                    for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+                }
+                assert await hass.config_entries.async_reload(entry.entry_id)
+                assert entry.state is config_entries.ConfigEntryState.LOADED
+                assert hass.config_entries.async_get_entry(entry.entry_id) is entry
+                assert hass.data[DOMAIN][entry.entry_id] is not coordinator
+                assert before == {
+                    item.entity_id
+                    for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+                }
+                assert entity_state(entry, "binary_sensor", "emergency_warning") == STATE_OFF
                 assert await hass.config_entries.async_unload(entry.entry_id)
                 if _is_open(hass, flow_id):
                     hass.config_entries.flow.async_abort(flow_id)
@@ -1806,11 +1816,12 @@ class TestDisconnectDuringRealSetup:
         self,
         hass: HomeAssistant,
         held_feed: _HeldFeed,
+        hass_storage: dict[str, object],
         stage: str,
         warm: bool,
         new_dialog: bool,
     ) -> None:
-        """The next submit says so; it does not replace or report success."""
+        """The next submit finishes setup without replacing the entry."""
         if warm:
             assert await async_setup_component(hass, DOMAIN, {})
         held_feed.release.set()
@@ -1825,18 +1836,47 @@ class TestDisconnectDuringRealSetup:
             return {item.entity_id for item in entities}, {item.id for item in devices}
 
         before = registered()
+        original = (
+            {key: value for key, value in entry.data.items() if key != "interrupted_setup_flow"},
+            dict(entry.options),
+        )
+        original_flow = flow_id
         if new_dialog or not lost_flow_open:
             flow_id = await _state_flow(hass)
 
         result = await hass.config_entries.flow.async_configure(flow_id, {CONF_STATE: "nsw"})
 
         assert result["type"] is FlowResultType.ABORT
-        # A lost flow that is still open holds the target for a new dialog.
-        assert result["reason"] == (
-            "already_in_progress" if new_dialog and lost_flow_open else "already_configured"
-        )
+        assert result["reason"] == "already_configured"
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        assert not _is_open(hass, flow_id)
         assert hass.config_entries.async_entries(DOMAIN) == [entry]
-        assert registered() == before
+        assert await _saved_entry_ids(hass, hass_storage) == [entry.entry_id]
+        assert original == (entry.data, entry.options)
+        assert not _is_open(hass, original_flow)
+        after = registered()
+        assert before[0] <= after[0] and before[1] <= after[1]
+        await _stop_refresh(hass)
+
+    async def test_retry_leaves_unrelated_setup_error_untouched(self, hass: HomeAssistant) -> None:
+        """A setup error that was not a lost creating submit is not retried."""
+        assert await async_setup_component(hass, DOMAIN, {})
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            unique_id="abc_emergency_state_nsw",
+            data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "nsw"},
+            version=3,
+        )
+        entry.add_to_hass(hass)
+        with patch.object(
+            hass.config_entries, "async_forward_entry_setups", side_effect=RuntimeError
+        ):
+            assert not await hass.config_entries.async_setup(entry.entry_id)
+        result = await hass.config_entries.flow.async_configure(
+            await _state_flow(hass), {CONF_STATE: "nsw"}
+        )
+        assert result["reason"] == "already_configured"
+        assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
         await _stop_refresh(hass)
 
     @pytest.mark.parametrize("action", ["disable", "reload"])
@@ -1975,7 +2015,10 @@ class TestDisconnectDuringRealSetup:
         ):
             assert not await hass.config_entries.async_setup(entry.entry_id)
         assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
-        assert not _live_domains(hass, entry)
+        assert _live_domains(hass, entry) == {"sensor"}  # Early Data Check only.
+        with patch.object(hass.config_entries, "async_unload_platforms", return_value=False):
+            assert not await hass.config_entries.async_reload(entry.entry_id)
+        assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
         assert {"sensor", "binary_sensor"} <= _live_domains(hass, entry)

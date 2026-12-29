@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant import data_entry_flow as _core_flow
 from homeassistant.config_entries import (
     ConfigEntry,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
@@ -45,6 +46,7 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.util import slugify
 
+from . import CREATING_FLOW, INTERRUPTED_FLOW
 from .api import ABCEmergencyClient
 from .const import (
     CONF_ENTITY_SOURCE,
@@ -454,6 +456,8 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
             if self._removed.is_set() and result["type"] is not _core_flow.FlowResultType.ABORT:
                 raise UnknownFlow
             ends_flow = result["type"] is not _core_flow.FlowResultType.FORM
+            if result["type"] is _core_flow.FlowResultType.CREATE_ENTRY:
+                CREATING_FLOW.set((self.hass, self.unique_id, self.flow_id))
             outcome = None if ends_flow else result
             return result
         except AbortFlow:
@@ -473,6 +477,24 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         self._submit = None
         if self.unique_id != self._submit_unique_id:
             self.context["unique_id"] = self._submit_unique_id
+
+    async def _retry_interrupted_entry(self, unique_id: str) -> None:
+        """Retry the existing enabled entry without modifying its configuration."""
+        entries = self.hass.config_entries
+        entry = entries.async_entry_for_domain_unique_id(DOMAIN, unique_id)
+        if entry is None or entry.disabled_by or entry.state is not ConfigEntryState.SETUP_ERROR:
+            return
+        previous_flow = entry.data.get(INTERRUPTED_FLOW)
+        if not isinstance(previous_flow, str):
+            return
+        # Core serializes reload, removal and setup for the original entry ID.
+        if await entries.async_reload(entry.entry_id) and not entry.disabled_by:
+            if previous_flow != self.flow_id:
+                for flow in entries.flow.async_progress_by_handler(DOMAIN):
+                    if flow["flow_id"] == previous_flow:
+                        entries.flow.async_abort(previous_flow)
+                        break
+            raise AbortFlow("already_configured")
 
     def _submit_was_lost(
         self, running: asyncio.Future[ConfigFlowResult | Exception | None]
@@ -581,6 +603,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
 
             # Create unique ID for state instance
             unique_id = f"abc_emergency_state_{state}"
+            await self._retry_interrupted_entry(unique_id)
             await self.async_set_unique_id(unique_id)
             self._abort_if_unique_id_configured()
 
@@ -665,6 +688,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 else:
                     # Check for duplicate zone name
                     unique_id = f"abc_emergency_zone_{slugify(zone_name)}"
+                    await self._retry_interrupted_entry(unique_id)
                     await self.async_set_unique_id(unique_id)
                     self._abort_if_unique_id_configured()
 
@@ -723,7 +747,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Set each radius of the zone separately; submit creates the entry."""
-        return await self._submit_once(self._radius_separate, user_input)
+        return await self._submit_once(self._submit_radius_separate, user_input)
 
     async_step_zone_radius_all = _RadiusSteps._radius_all
 
@@ -731,7 +755,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Run the zone review action; confirm creates the entry."""
-        return await self._submit_once(self._radius_act, user_input)
+        return await self._submit_once(self._submit_radius_act, user_input)
 
     async_step_zone_radius_edit = _RadiusSteps._radius_edit
 
@@ -751,6 +775,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 # Check for duplicate person
                 entity_slug = slugify(person_entity_id.replace(".", "_"))
                 unique_id = f"abc_emergency_person_{entity_slug}"
+                await self._retry_interrupted_entry(unique_id)
                 await self.async_set_unique_id(unique_id)
                 self._abort_if_unique_id_configured()
 
@@ -793,7 +818,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Set each radius of the person separately; submit creates the entry."""
-        return await self._submit_once(self._radius_separate, user_input)
+        return await self._submit_once(self._submit_radius_separate, user_input)
 
     async_step_person_radius_all = _RadiusSteps._radius_all
 
@@ -801,7 +826,23 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Run the person review action; confirm creates the entry."""
-        return await self._submit_once(self._radius_act, user_input)
+        return await self._submit_once(self._submit_radius_act, user_input)
+
+    async def _submit_radius_separate(
+        self, user_input: dict[str, object] | None
+    ) -> ConfigFlowResult:
+        if user_input is not None and self.unique_id is not None:
+            await self._retry_interrupted_entry(self.unique_id)
+        return await self._radius_separate(user_input)
+
+    async def _submit_radius_act(self, user_input: dict[str, object] | None) -> ConfigFlowResult:
+        if (
+            user_input is not None
+            and user_input.get(_ACTION_FIELDS[self._radius_conflicts]) == "confirm"
+            and self.unique_id is not None
+        ):
+            await self._retry_interrupted_entry(self.unique_id)
+        return await self._radius_act(user_input)
 
     async_step_person_radius_edit = _RadiusSteps._radius_edit
 

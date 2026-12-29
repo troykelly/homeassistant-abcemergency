@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextvars import ContextVar
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
@@ -63,6 +64,19 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
+CREATING_FLOW: ContextVar[tuple[HomeAssistant, str | None, str] | None] = ContextVar(
+    "abc_emergency_creating_flow", default=None
+)
+INTERRUPTED_FLOW = "interrupted_setup_flow"
+
+
+def _remember_interruption(hass: HomeAssistant, entry: ConfigEntry, flow_id: str | None) -> None:
+    """Persist a newly added entry even if Core's adding request was cancelled."""
+    if flow_id is not None:
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, INTERRUPTED_FLOW: flow_id}
+        )
+
 
 # Per-incident-type radius keys carried over verbatim from a v2 entry to the
 # migrated v3 instance (issue #134 finding 1). These keys and their meaning
@@ -86,20 +100,28 @@ PLATFORMS: list[Platform] = [
 ]
 
 
-async def _async_recover_detached_setup(
+async def _async_recover_interrupted_setup(
     hass: HomeAssistant, entry: ConfigEntry, previous: ABCEmergencyCoordinator
 ) -> bool:
     """Release a stopped coordinator only when its platforms cannot add more entities."""
     if not previous.setup_forwarding_done:
         return False
-    detached = [
+    platforms = [
         platform for platform in async_get_platforms(hass, DOMAIN) if platform.config_entry is entry
     ]
-    if any(platform.entities for platform in detached):
-        return False
+    # Core skips the integration's unload hook in SETUP_ERROR. Drain the
+    # old coordinator before unloading these specific partial platforms.
+    await async_withdraw_attempt_owner(hass, entry)
+    await async_stop_marker_retirement(hass, entry.entry_id)
     await previous.async_retire_history()
-    return await hass.config_entries.async_unload_platforms(
-        entry, [platform.domain for platform in detached]
+    if not await hass.config_entries.async_unload_platforms(
+        entry, {platform.domain for platform in platforms}
+    ):
+        return False
+    return not any(
+        platform.entities
+        for platform in async_get_platforms(hass, DOMAIN)
+        if platform.config_entry is entry
     )
 
 
@@ -136,9 +158,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """
     coordinators: dict[str, ABCEmergencyCoordinator] = hass.data.setdefault(DOMAIN, {})
     previous = coordinators.get(entry.entry_id)
+    creating = CREATING_FLOW.get()
+    flow_id = None
+    if creating is not None and creating[:2] == (hass, entry.unique_id):
+        CREATING_FLOW.set(None)
+        flow_id = creating[2]
     if previous is not None and previous.setup_interrupted:
-        # Disable detaches entities, but Core can retain their empty platform.
-        if not await _async_recover_detached_setup(hass, entry, previous):
+        if not await _async_recover_interrupted_setup(hass, entry, previous):
             return False
         coordinators.pop(entry.entry_id)
     # The code of an earlier attempt does not describe this one
@@ -210,6 +236,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         failures[entry.entry_id] = failure_reason(coordinator)
         data_check.async_set(first_check_failure(coordinator))
         raise
+    except asyncio.CancelledError:
+        data_check.async_set(FAILED)
+        _remember_interruption(hass, entry, flow_id)
+        raise
     except BaseException:
         # Nothing runs any more, so the status must not say that a check does.
         data_check.async_set(FAILED)
@@ -232,7 +262,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
             ),
         )
-    except (asyncio.CancelledError, Exception):
+    except asyncio.CancelledError:
+        data_check.async_set(FAILED)
+        _remember_interruption(hass, entry, flow_id)
+        await coordinator.async_interrupt_setup()
+        raise
+    except Exception:
+        data_check.async_set(FAILED)
         await coordinator.async_interrupt_setup()
         raise
 
@@ -241,6 +277,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     coordinator.async_register_history_stop()
     entry.async_on_unload(partial(async_close_entry_journal, hass, entry))
+
+    if INTERRUPTED_FLOW in entry.data:
+        data = dict(entry.data)
+        data.pop(INTERRUPTED_FLOW)
+        hass.config_entries.async_update_entry(entry, data=data)
 
     # Register update listener for options
     entry.async_on_unload(entry.add_update_listener(async_update_options))

@@ -467,6 +467,64 @@ async def test_person_events_do_not_depend_on_the_position(
     assert {row.split(" ", 1)[0] for row in first} == {event.event_type for event in live}
 
 
+@pytest.mark.parametrize(
+    "recorder_config",
+    [{"include": {"entities": ["sensor.abc_emergency_alex_warning_activity"]}}],
+)
+async def test_person_activity_choice_is_per_entry_not_per_warning(
+    hass: HomeAssistant, recorder_mock: Recorder, feed: Feed, rows: Rows
+) -> None:
+    """Only Alex allows Activity; both people still receive position-free alerts (#306)."""
+    entries = []
+    for name in ("Alex", "Sam"):
+        tracker = f"person.{name.lower()}"
+        hass.states.async_set(tracker, "not_home", {"latitude": SYDNEY[0], "longitude": SYDNEY[1]})
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            version=3,
+            title=f"ABC Emergency ({name})",
+            unique_id=f"abc_emergency_person_{name.lower()}",
+            data={
+                CONF_INSTANCE_TYPE: INSTANCE_TYPE_PERSON,
+                CONF_PERSON_ENTITY_ID: tracker,
+                CONF_PERSON_NAME: name,
+            },
+        )
+        entry.add_to_hass(hass)
+        entries.append(entry)
+    await _setup(hass, *entries)
+    # Keep both anchors enabled: unlinked events bypass Recorder entity filters.
+    for name in ("alex", "sam"):
+        assert hass.states.get(f"sensor.abc_emergency_{name}_warning_activity") is not None
+    live: list[Event] = []
+
+    @callback
+    def capture(event: Event) -> None:
+        live.append(event)
+
+    suffixes = ("entered_polygon", "inside_polygon", "new_bushfire", "new_incident")
+    for suffix in suffixes:
+        hass.bus.async_listen(f"abc_emergency_{suffix}", capture)
+    feed.incidents = [_nearby(_incident("shared306", ADVICE, "Synthetic Road"))]
+    for entry in entries:
+        await _poll(hass, entry)
+
+    activity = await rows()
+    assert [row["entity_id"] for row in activity] == ["sensor.abc_emergency_alex_warning_activity"]
+    assert "Sam" not in json.dumps(activity)
+    stored = await recorder_mock.async_add_executor_job(_stored_events, hass)
+    expected = [f"abc_emergency_{suffix}" for suffix in suffixes]
+    assert sorted(kind for kind, _ in stored) == expected
+    assert {json.loads(data)["config_entry_id"] for _, data in stored} == {entries[0].entry_id}
+    assert "Sam" not in json.dumps(stored)
+    for entry in entries:
+        alerts = [event for event in live if event.data["config_entry_id"] == entry.entry_id]
+        assert sorted(event.event_type for event in alerts) == expected
+        for event in alerts:
+            assert all(event.data.get(key) is None for key in POSITION_FIELDS)
+            assert entry.data[CONF_PERSON_ENTITY_ID] not in json.dumps(dict(event.data))
+
+
 async def test_person_sighting_keeps_one_anchor_across_inline_rename(
     hass: HomeAssistant, feed: Feed, recorder_mock: Recorder
 ) -> None:

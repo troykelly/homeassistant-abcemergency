@@ -118,6 +118,71 @@ def _automation_from_blueprint(
     return dict(_capture_device_notify(config))
 
 
+async def test_entered_zone_delivers_overlapping_warnings_in_order(hass: HomeAssistant) -> None:
+    """The shipped blueprint must keep each warning's payload while a run is busy."""
+    name = "abc_emergency_entered_zone.yaml"
+    config = _automation_from_blueprint(name, {"notify_device": "test-device"}, SHIPPED_MODE)
+    config["alias"] = "Queue contract"
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    burst_settled = asyncio.Event()
+    messages: list[str] = []
+
+    async def capture_notification(call: ServiceCall) -> None:
+        messages.append(call.data["message"])
+        if len(messages) == 1:
+            first_started.set()
+            await release_first.wait()
+
+    hass.services.async_register("test", "notify", capture_notification)
+    assert await async_setup_component(hass, "automation", {"automation": [config]})
+    await hass.async_block_till_done()
+
+    @callback
+    def fire_warning(headline: str) -> None:
+        hass.bus.async_fire(
+            "abc_emergency_entered_polygon",
+            {
+                "config_entry_id": "synthetic-entry",
+                "headline": headline,
+                "alert_level": "extreme",
+                "alert_text": "Emergency Warning",
+                "event_type": "Flood",
+            },
+        )
+
+    headlines = ("Synthetic warning A", "Synthetic warning B", "Synthetic warning C")
+
+    @callback
+    def record_queue_depth(event: Event[EventStateChangedData]) -> None:
+        state = event.data["new_state"]
+        if (
+            event.data["entity_id"] == "automation.queue_contract"
+            and state is not None
+            and state.attributes.get("current") == len(headlines)
+        ):
+            burst_settled.set()
+
+    unsubscribe = hass.bus.async_listen("state_changed", record_queue_depth)
+    try:
+        fire_warning(headlines[0])
+        async with asyncio.timeout(5):
+            await first_started.wait()
+        for headline in headlines[1:]:
+            fire_warning(headline)
+        async with asyncio.timeout(5):
+            await burst_settled.wait()
+        assert len(messages) == 1
+    finally:
+        unsubscribe()
+        release_first.set()
+        await hass.async_block_till_done()
+
+    assert [message.strip().splitlines()[0] for message in messages] == [
+        f"You are now inside: {headline}" for headline in headlines
+    ]
+
+
 def _entity(hass: HomeAssistant, entry: MockConfigEntry, platform: str, key: str) -> str:
     entity_id = er.async_get(hass).async_get_entity_id(platform, DOMAIN, f"{entry.entry_id}_{key}")
     assert entity_id is not None

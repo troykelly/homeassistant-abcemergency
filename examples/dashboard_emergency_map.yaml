@@ -168,16 +168,19 @@ views:
           {%- set ws = 'sensor.' ~ e ~ 'warning_state' %}
           {%- set lc = 'sensor.' ~ e ~ 'last_successful_feed_check' %}
           {%- set inside = 'binary_sensor.' ~ e ~ 'inside_emergency_zone' %}
-          {#- A State entry has none of these four sensors, and its Total Incidents sensor has no containing_count. #}
-          {%- set whole_state = expand(lc) | count > 0 and expand([ws, inside, 'sensor.' ~ e ~ 'nearest_incident', 'sensor.' ~ e ~ 'nearby_incidents']) | count == 0
-                and state_attr('sensor.' ~ e ~ 'total_incidents', 'containing_count') is none %}
+          {#- State entries have no location sensors and publish a null containing_count. #}
+          {%- set total = 'sensor.' ~ e ~ 'total_incidents' %}
+          {%- set whole_state = expand([ws, inside, 'sensor.' ~ e ~ 'nearest_incident', 'sensor.' ~ e ~ 'nearby_incidents']) | count == 0
+                and (expand(lc) | count > 0 or (expand(total) | count > 0 and 'containing_count' in states[total].attributes))
+                and state_attr(total, 'containing_count') is none %}
           {%- set ns = namespace(lost=[], c=[], ids=[], s=[], l=[]) %}
           {%- macro hm(t) %}{{ t | timestamp_custom('%-I:%M %p' if t | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}{% endmacro %}
           {%- set at = states(lc) | as_timestamp(0) %}
           {%- set when = hm(at) %}
           {%- set age = now().timestamp() - at %}
           {%- set flags = ['active_alert', 'emergency_warning', 'watch_and_act', 'advice'] | map('regex_replace', '^', 'binary_sensor.' ~ e) | map('states') | list %}
-          {%- set complete = at > 0 and -120 <= age < 600 and ('off' in flags or (is_state_attr(ws, 'location_available', true) and is_state_attr(ws, 'feed_complete', true))) %}
+          {%- set complete = at > 0 and -120 <= age < 600 and (is_state('sensor.' ~ e ~ 'data_check', 'complete') if whole_state
+                else 'off' in flags or (is_state_attr(ws, 'location_available', true) and is_state_attr(ws, 'feed_complete', true))) %}
           {%- set why = 'The last check time (' ~ when ~ ') is ahead of the Home Assistant clock.' if at > 0 and age < -120
                else 'No complete check since ' ~ when ~ '.' if at > 0 and age >= 600
                else 'The last check failed or had no location.' if is_state_attr(ws, 'location_available', false)
@@ -274,16 +277,19 @@ views:
           {%- set ws = 'sensor.' ~ e ~ 'warning_state' %}
           {%- set lc = 'sensor.' ~ e ~ 'last_successful_feed_check' %}
           {%- set inside = 'binary_sensor.' ~ e ~ 'inside_emergency_zone' %}
-          {#- A State entry has none of these four sensors, and its Total Incidents sensor has no containing_count. #}
-          {%- set whole_state = expand(lc) | count > 0 and expand([ws, inside, 'sensor.' ~ e ~ 'nearest_incident', 'sensor.' ~ e ~ 'nearby_incidents']) | count == 0
-                and state_attr('sensor.' ~ e ~ 'total_incidents', 'containing_count') is none %}
+          {#- State entries have no location sensors and publish a null containing_count. #}
+          {%- set total = 'sensor.' ~ e ~ 'total_incidents' %}
+          {%- set whole_state = expand([ws, inside, 'sensor.' ~ e ~ 'nearest_incident', 'sensor.' ~ e ~ 'nearby_incidents']) | count == 0
+                and (expand(lc) | count > 0 or (expand(total) | count > 0 and 'containing_count' in states[total].attributes))
+                and state_attr(total, 'containing_count') is none %}
           {%- set ns = namespace(lost=[], c=[], ids=[], s=[], l=[]) %}
           {%- macro hm(t) %}{{ t | timestamp_custom('%-I:%M %p' if t | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}{% endmacro %}
           {%- set at = states(lc) | as_timestamp(0) %}
           {%- set when = hm(at) %}
           {%- set age = now().timestamp() - at %}
           {%- set flags = ['active_alert', 'emergency_warning', 'watch_and_act', 'advice'] | map('regex_replace', '^', 'binary_sensor.' ~ e) | map('states') | list %}
-          {%- set complete = at > 0 and -120 <= age < 600 and ('off' in flags or (is_state_attr(ws, 'location_available', true) and is_state_attr(ws, 'feed_complete', true))) %}
+          {%- set complete = at > 0 and -120 <= age < 600 and (is_state('sensor.' ~ e ~ 'data_check', 'complete') if whole_state
+                else 'off' in flags or (is_state_attr(ws, 'location_available', true) and is_state_attr(ws, 'feed_complete', true))) %}
           {%- set why = 'The last check time (' ~ when ~ ') is ahead of the Home Assistant clock.' if at > 0 and age < -120
                else 'No complete check since ' ~ when ~ '.' if at > 0 and age >= 600
                else 'The last check failed or had no location.' if is_state_attr(ws, 'location_available', false)
@@ -357,16 +363,19 @@ views:
           {%- set ws = 'sensor.' ~ e ~ 'warning_state' %}
           {%- set lc = 'sensor.' ~ e ~ 'last_successful_feed_check' %}
           {%- set inside = 'binary_sensor.' ~ e ~ 'inside_emergency_zone' %}
-          {#- A State entry has none of these four sensors, and its Total Incidents sensor has no containing_count. #}
-          {%- set whole_state = expand(lc) | count > 0 and expand([ws, inside, 'sensor.' ~ e ~ 'nearest_incident', 'sensor.' ~ e ~ 'nearby_incidents']) | count == 0
-                and state_attr('sensor.' ~ e ~ 'total_incidents', 'containing_count') is none %}
+          {#- State entries have no location sensors and publish a null containing_count. #}
+          {%- set total = 'sensor.' ~ e ~ 'total_incidents' %}
+          {%- set whole_state = expand([ws, inside, 'sensor.' ~ e ~ 'nearest_incident', 'sensor.' ~ e ~ 'nearby_incidents']) | count == 0
+                and (expand(lc) | count > 0 or (expand(total) | count > 0 and 'containing_count' in states[total].attributes))
+                and state_attr(total, 'containing_count') is none %}
           {%- set ns = namespace(lost=[], c=[], ids=[], s=[], l=[]) %}
           {%- macro hm(t) %}{{ t | timestamp_custom('%-I:%M %p' if t | timestamp_custom('%Y%m%d') == now().strftime('%Y%m%d') else '%-d %b %-I:%M %p') }}{% endmacro %}
           {%- set at = states(lc) | as_timestamp(0) %}
           {%- set when = hm(at) %}
           {%- set age = now().timestamp() - at %}
           {%- set flags = ['active_alert', 'emergency_warning', 'watch_and_act', 'advice'] | map('regex_replace', '^', 'binary_sensor.' ~ e) | map('states') | list %}
-          {%- set complete = at > 0 and -120 <= age < 600 and ('off' in flags or (is_state_attr(ws, 'location_available', true) and is_state_attr(ws, 'feed_complete', true))) %}
+          {%- set complete = at > 0 and -120 <= age < 600 and (is_state('sensor.' ~ e ~ 'data_check', 'complete') if whole_state
+                else 'off' in flags or (is_state_attr(ws, 'location_available', true) and is_state_attr(ws, 'feed_complete', true))) %}
           {%- set why = 'The last check time (' ~ when ~ ') is ahead of the Home Assistant clock.' if at > 0 and age < -120
                else 'No complete check since ' ~ when ~ '.' if at > 0 and age >= 600
                else 'The last check failed or had no location.' if is_state_attr(ws, 'location_available', false)

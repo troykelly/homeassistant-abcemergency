@@ -104,6 +104,7 @@ def _scene(
         else (lambda items: str(len(items)) if items else "unknown")
     )
     if state_entry:
+        scene[f"sensor.{E}data_check"] = ("complete" if complete else "incomplete", {})
         scene[f"sensor.{E}total_incidents"] = (
             count(nearby),
             {"incidents": nearby, "containing_count": None},
@@ -485,6 +486,104 @@ async def test_state_entry(hass: HomeAssistant) -> None:
         assert "cannot find" in rendered[name]
 
 
+@pytest.mark.parametrize(
+    ("check", "age", "healthy"),
+    [
+        ("complete", timedelta(seconds=30), True),
+        (None, timedelta(seconds=30), False),
+        ("unavailable", timedelta(seconds=30), False),
+        ("incomplete", timedelta(seconds=30), False),
+        ("failed", timedelta(seconds=30), False),
+        ("stale", timedelta(seconds=30), False),
+        ("complete", timedelta(minutes=15), False),
+    ],
+)
+async def test_state_all_alerts_on_uses_data_check(
+    hass: HomeAssistant, check: str | None, age: timedelta, healthy: bool
+) -> None:
+    """Data Check confirms coverage, not safety, and never filters positive warnings."""
+    fire = {**_incident("STATE FIRE", False, km=None), "contains_point": None}
+    flood = {**fire, "event_type": "Flood"}
+    for item in (fire, flood):
+        scene = _scene(state_entry=True, nearby=[item], check_age=age)
+        if check is None:
+            scene.pop(f"sensor.{E}data_check")
+        else:
+            scene[f"sensor.{E}data_check"] = (check, {})
+        _load(hass, scene)
+        rendered = _render_cards(hass)
+        assert ("Status not known" not in rendered["Nearest Incident"]) is healthy
+        assert ("Status not known" not in rendered["Nearby Incidents"]) is healthy
+        if not healthy:
+            _assert_never_reassuring(rendered)
+        if item is fire:
+            assert (
+                "| Synthetic STATE FIRE | Emergency Warning | Not shown |"
+                in rendered["Active Bushfires"]
+            )
+            assert ("This list may be incomplete" not in rendered["Active Bushfires"]) is healthy
+        elif healthy:
+            assert (
+                "No bushfires listed for this state in the check at" in rendered["Active Bushfires"]
+            )
+            assert "This does not confirm that you are safe." in rendered["Active Bushfires"]
+        else:
+            assert "Status not known" in rendered["Active Bushfires"]
+
+
+@pytest.mark.parametrize("timestamp", ["missing", "unknown"])
+async def test_state_missing_timestamp_retains_warning(hass: HomeAssistant, timestamp: str) -> None:
+    """An absent timestamp must not make a State card require location entities."""
+    fire = {**_incident("STATE FIRE", False, km=None), "contains_point": None}
+    scene = _scene(state_entry=True, nearby=[fire])
+    key = f"sensor.{E}last_successful_feed_check"
+    if timestamp == "missing":
+        scene.pop(key)
+    else:
+        scene[key] = ("unknown", {})
+    _load(hass, scene)
+    rendered = _render_cards(hass)
+    _assert_never_reassuring(rendered)
+    assert (
+        "| Synthetic STATE FIRE | Emergency Warning | Not shown |" in rendered["Active Bushfires"]
+    )
+    assert "This list may be incomplete" in rendered["Active Bushfires"]
+    for title in ("Nearest Incident", "Nearby Incidents"):
+        assert "watches a whole state" in rendered[title]
+        assert "Status not known" in rendered[title]
+    for text in rendered.values():
+        assert OFFICIAL in text
+
+
+@pytest.mark.parametrize("check", [None, "incomplete", "stale", "unavailable", "failed"])
+async def test_state_off_is_not_proof_of_coverage(hass: HomeAssistant, check: str | None) -> None:
+    """Older replies can give zero and all off despite missing State metadata."""
+    scene = _scene(state_entry=True)
+    if check is None:
+        scene.pop(f"sensor.{E}data_check")
+    else:
+        scene[f"sensor.{E}data_check"] = (check, {})
+    _load(hass, scene)
+    rendered = _render_cards(hass)
+    _assert_never_reassuring(rendered)
+    for text in rendered.values():
+        assert "Status not known" in text
+
+
+async def test_location_cards_do_not_infer_location_coverage_from_data_check(
+    hass: HomeAssistant,
+) -> None:
+    """A Data Check alone does not establish which location was checked."""
+    scene = _scene(nearby=[_incident("NEAR", False)], complete=False)
+    scene[f"sensor.{E}data_check"] = ("complete", {})
+    _load(hass, scene)
+    rendered = _render_cards(hass)
+    _assert_never_reassuring(rendered)
+    assert "This may not be the nearest incident" in rendered["Nearest Incident"]
+    for title in ("Active Bushfires", "Nearby Incidents"):
+        assert "This list may be incomplete" in rendered[title]
+
+
 @pytest.mark.parametrize("output", [*CARD_TITLES, "docs nearest", "docs nearby", "docs bushfires"])
 async def test_missing_check_keeps_known_warning(hass: HomeAssistant, output: str) -> None:
     """A missing timestamp must not hide a known non-covering warning."""
@@ -639,7 +738,7 @@ def _summary_conditions() -> list[dict[str, object]]:
 
 
 def _condition_holds(scene: Scene, condition: Mapping[str, object]) -> bool:
-    """Home Assistant frontend state-condition rules: missing reads unavailable."""
+    """Home Assistant frontend state-condition rules: missing reads unknown."""
     if condition.get("condition") == "or":
         return any(
             _condition_holds(scene, c)
@@ -647,15 +746,11 @@ def _condition_holds(scene: Scene, condition: Mapping[str, object]) -> bool:
         )
     state = scene.get(cast(str, condition["entity"]))
     if state is None:
-        value = "unavailable"
+        value = "unknown"
     elif "attribute" in condition:
         raw = state[1].get(cast(str, condition["attribute"]))
         value = (
-            "unavailable"
-            if raw is None
-            else str(raw).lower()
-            if isinstance(raw, bool)
-            else str(raw)
+            "unknown" if raw is None else str(raw).lower() if isinstance(raw, bool) else str(raw)
         )
     else:
         value = state[0]
@@ -687,6 +782,33 @@ def test_summary_rows_show_until_a_check_is_known_complete() -> None:
     assert row["name"] == "Complete check"
     assert "look at this row" in SUMMARY.read_text()
     assert "Last complete check" not in SUMMARY.read_text()
+
+
+@pytest.mark.parametrize("all_on", [False, True])
+def test_documented_state_summary_conditions(all_on: bool) -> None:
+    """The documented State configuration keeps both existing caution rows."""
+    snippet = _yaml_after(DASHBOARD.parent / "README.md", "### Incident Summary for a State entry")
+    summary = SUMMARY.read_text()
+    before, after = summary.split("    conditions: &incomplete\n", 1)
+    rows = yaml.safe_load(before + snippet + "    row:" + after.split("    row:", 1)[1])["entities"]
+    conditions = [r["conditions"] for r in rows if r.get("type") == "conditional"]
+    assert len(conditions) == 2
+    state = _scene(state_entry=True, nearby=[_incident("FIRE", False)] if all_on else [])
+    state.pop(f"sensor.{E}data_check")
+    for check in (
+        None,
+        "starting",
+        "unknown",
+        "unavailable",
+        "incomplete",
+        "failed",
+        "stale",
+        "complete",
+    ):
+        if check is not None:
+            state[f"sensor.{E}data_check"] = (check, {})
+        for group in conditions:
+            assert all(_condition_holds(state, c) for c in group) == (check != "complete")
 
 
 def test_changelog_asks_users_to_copy_the_cards_again() -> None:

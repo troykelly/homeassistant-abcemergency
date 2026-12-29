@@ -187,6 +187,57 @@ async def _passes(hass: HomeAssistant, hazard: str | None = None) -> tuple[bool,
     return "covered" in ran, "negated" in ran
 
 
+@pytest.mark.parametrize("person", [False, True], ids=["zone", "person"])
+async def test_first_check_unknown_until_recovery(
+    hass: HomeAssistant, feed: Feed, person: bool
+) -> None:
+    """Neither polarity can run during startup or retry; both work after recovery."""
+    feed.failed = {"nsw", "vic"}
+    started = asyncio.Event()
+    release = asyncio.Event()
+    fetch = feed.fetch
+
+    async def delayed(state: str) -> FeedResponse:
+        started.set()
+        await release.wait()
+        return await fetch(state)
+
+    ran = await _listen(hass, {"trigger": "event", "event_type": RUN}, "Bushfire")
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client:
+        client.return_value.async_get_emergencies_by_state = AsyncMock(side_effect=delayed)
+        setup = hass.async_create_background_task(
+            _add_person(hass) if person else _add_zone(hass, BORDER), "first check"
+        )
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            for name in ("covered", "negated"):
+                await hass.services.async_call(
+                    "automation",
+                    "trigger",
+                    {"entity_id": f"automation.{name}", "skip_condition": False},
+                    blocking=True,
+                )
+            assert ran == []
+        finally:
+            release.set()
+            entry = await setup
+    assert entry.entry_id not in hass.data[DOMAIN]
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == []
+
+    feed.failed.clear()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ["negated"]
+    feed.warnings = [_warning(BORDER)]
+    await hass.data[DOMAIN][entry.entry_id].async_refresh()
+    hass.bus.async_fire(RUN)
+    await hass.async_block_till_done()
+    assert ran == ["negated", "covered"]
+
+
 @pytest.mark.parametrize(
     ("hazard", "partial", "prior", "expected"),
     [

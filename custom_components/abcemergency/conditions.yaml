@@ -1,7 +1,4 @@
 currently_covered:
-  target:
-    entity:
-      integration: abcemergency
   fields:
     monitored_location_device_id:
       required: true

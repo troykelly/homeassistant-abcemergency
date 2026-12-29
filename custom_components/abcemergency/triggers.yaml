@@ -1,7 +1,4 @@
 warning_entered:
-  target:
-    entity:
-      integration: abcemergency
   fields:
     monitored_location_device_id:
       required: true
@@ -17,9 +14,6 @@ warning_entered:
         text:
 
 warning_escalated:
-  target:
-    entity:
-      integration: abcemergency
   fields:
     monitored_location_device_id:
       required: true

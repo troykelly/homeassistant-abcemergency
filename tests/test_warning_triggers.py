@@ -153,6 +153,8 @@ def test_selector_metadata() -> None:
     strings = json.loads((root / "translations/en.json").read_text())
     for platform in ("triggers", "conditions"):
         for key, form in yaml.safe_load((root / f"{platform}.yaml").read_text()).items():
+            assert "target" not in form  # The option is a location, not an HA target.
+            assert "ABC Emergency" in strings[platform][key]["description"]
             fields = form["fields"]
             assert set(fields) == {"monitored_location_device_id", "event_type"}
             assert fields["monitored_location_device_id"]["selector"]["device"]["filter"] == [

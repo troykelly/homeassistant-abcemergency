@@ -415,7 +415,7 @@
   "triggers": {
     "warning_entered": {
       "name": "Warning area started covering this location",
-      "description": "Runs when a warning area starts to cover the monitored point, even if the point does not move.",
+      "description": "Runs when an ABC Emergency warning area starts to cover the monitored point, even if the point does not move.",
       "fields": {
         "monitored_location_device_id": {
           "name": "Monitored location",
@@ -429,7 +429,7 @@
     },
     "warning_escalated": {
       "name": "Warning escalated while covering this location",
-      "description": "Runs when a warning that covers the monitored point rises to a higher warning level.",
+      "description": "Runs when an ABC Emergency warning that covers the monitored point rises to a higher warning level.",
       "fields": {
         "monitored_location_device_id": {
           "name": "Monitored location",
@@ -445,7 +445,7 @@
   "conditions": {
     "currently_covered": {
       "name": "Currently covered by a warning",
-      "description": "Checks the latest valid warning data for this point. If coverage is unknown, the condition cannot confirm either covered or not covered.",
+      "description": "Checks the latest valid ABC Emergency warning data for this point. If coverage is unknown, the condition cannot confirm either covered or not covered.",
       "fields": {
         "monitored_location_device_id": {
           "name": "Monitored location",

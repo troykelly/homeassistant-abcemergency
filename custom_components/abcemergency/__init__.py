@@ -27,6 +27,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.entity_component import DATA_INSTANCES
 from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.util import slugify
 
@@ -106,17 +107,22 @@ async def _async_recover_interrupted_setup(
     """Release a stopped coordinator only when its platforms cannot add more entities."""
     if not previous.setup_forwarding_done:
         return False
-    platforms = [
-        platform for platform in async_get_platforms(hass, DOMAIN) if platform.config_entry is entry
-    ]
     # Core skips the integration's unload hook in SETUP_ERROR. Drain the
     # old coordinator before unloading these specific partial platforms.
     await async_withdraw_attempt_owner(hass, entry)
     await async_stop_marker_retirement(hass, entry.entry_id)
     await previous.async_retire_history()
-    if not await hass.config_entries.async_unload_platforms(
-        entry, {platform.domain for platform in platforms}
-    ):
+    # The diagnostic list can retain reset platforms indefinitely. Core has no
+    # public lookup for a registered platform with zero entities; use the same
+    # registration map as EntityComponent.async_unload_entry, without mutating it.
+    components = hass.data.get(DATA_INSTANCES, {})
+    domains = [
+        domain
+        for domain in PLATFORMS
+        if (component := components.get(domain)) is not None
+        and entry.entry_id in component._platforms
+    ]
+    if not await hass.config_entries.async_unload_platforms(entry, domains):
         return False
     return not any(
         platform.entities

@@ -2016,12 +2016,88 @@ class TestDisconnectDuringRealSetup:
             assert not await hass.config_entries.async_setup(entry.entry_id)
         assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
         assert _live_domains(hass, entry) == {"sensor"}  # Early Data Check only.
-        with patch.object(hass.config_entries, "async_unload_platforms", return_value=False):
-            assert not await hass.config_entries.async_reload(entry.entry_id)
-        assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
         assert {"sensor", "binary_sensor"} <= _live_domains(hass, entry)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+    @pytest.mark.parametrize("start", ["initial-cancel", "loaded-cancel", "loaded-error"])
+    @pytest.mark.parametrize("disable", [False, True])
+    async def test_recovery_after_successive_partial_setups(
+        self, hass: HomeAssistant, held_feed: _HeldFeed, start: str, disable: bool
+    ) -> None:
+        """Reset diagnostic platforms do not prevent recovery after repeated failures."""
+        for domain in (DOMAIN, *PLATFORMS):
+            assert await async_setup_component(hass, domain, {})
+        held_feed.release.set()
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            unique_id="abc_emergency_state_nsw",
+            data={CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "nsw"},
+            version=3,
+        )
+        entry.add_to_hass(hass)
+        if start != "initial-cancel":
+            assert await hass.config_entries.async_setup(entry.entry_id)
+
+        reached, release = asyncio.Event(), asyncio.Event()
+
+        async def hold_geo(*args: object) -> None:
+            reached.set()
+            await release.wait()
+
+        if start == "loaded-error":
+            with patch.object(
+                hass.config_entries, "async_forward_entry_setups", side_effect=RuntimeError("test")
+            ):
+                assert not await hass.config_entries.async_reload(entry.entry_id)
+        else:
+            with patch("custom_components.abcemergency.geo_location.async_setup_entry", hold_geo):
+                operation = (
+                    hass.config_entries.async_setup
+                    if start == "initial-cancel"
+                    else hass.config_entries.async_reload
+                )
+                task = asyncio.create_task(operation(entry.entry_id))
+                try:
+                    async with asyncio.timeout(10):
+                        await reached.wait()
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    release.set()
+                    await hass.async_block_till_done()
+        assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
+        partial = hass.data[DOMAIN][entry.entry_id]
+        for failure in (False, ValueError("unrelated unload failure")):
+            with patch.object(
+                hass.config_entries,
+                "async_unload_platforms",
+                return_value=False,
+                side_effect=failure if isinstance(failure, ValueError) else None,
+            ):
+                assert not await hass.config_entries.async_reload(entry.entry_id)
+            assert hass.data[DOMAIN][entry.entry_id] is partial
+        with patch.object(
+            hass.config_entries, "async_forward_entry_setups", side_effect=RuntimeError("test")
+        ) as forward:
+            assert not await hass.config_entries.async_reload(entry.entry_id)
+            forward.assert_awaited_once()
+        assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
+        assert hass.data[DOMAIN][entry.entry_id] is not partial
+
+        if disable:
+            assert await hass.config_entries.async_set_disabled_by(
+                entry.entry_id, ConfigEntryDisabler.USER
+            )
+            assert await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+        else:
+            assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert hass.config_entries.async_entries(DOMAIN) == [entry]
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        assert _live_domains(hass, entry) == {"sensor", "binary_sensor"}
+        # Unload all three, including the registered geo platform with zero entities.
         assert await hass.config_entries.async_unload(entry.entry_id)
 
     @pytest.mark.parametrize("stage", ["first_refresh", "sensor", "binary_sensor"])

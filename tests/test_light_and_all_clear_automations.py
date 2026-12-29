@@ -551,6 +551,57 @@ async def test_clear_notice_needs_explicit_outside(scenario: _Scenario, inside: 
     assert not scenario.notices
 
 
+async def test_same_tier_replacement_keeps_household_alert_active(scenario: _Scenario) -> None:
+    """A → B at the same tier must still announce entry to B while C persists (#307)."""
+    await scenario.load_automations()
+    lon, lat = _FIX["longitude"], _FIX["latitude"]
+    ring = [[lon - 0.01, lat - 0.01], [lon + 0.01, lat - 0.01], [lon, lat + 0.01]]
+
+    def warning(key: str) -> dict[str, object]:
+        row = _emergency(key, f"Synthetic {key}", "Flood", "extreme", "Emergency", lat)
+        row["geometry"] = {
+            "type": "GeometryCollection",
+            "geometries": [
+                {"type": "Point", "coordinates": [lon, lat]},
+                {"type": "Polygon", "coordinates": [[*ring, ring[0]]]},
+            ],
+        }
+        return row
+
+    entered: list[str] = []
+    exited: list[str] = []
+
+    @callback
+    def record(event: Event) -> None:
+        target = entered if event.event_type == "abc_emergency_entered_polygon" else exited
+        target.append(event.data["incident_id"])
+
+    scenario.hass.bus.async_listen("abc_emergency_entered_polygon", record)
+    scenario.hass.bus.async_listen("abc_emergency_exited_polygon", record)
+    first, second, ongoing = (warning(key) for key in ("A", "B", "C"))
+    await scenario.poll(_response(first, ongoing))
+    assert sorted(entered) == ["A", "C"]
+    assert scenario.light_calls[-1].data["color_name"] == "red"
+    scenario.assert_no_clear()
+    entered.clear()
+    scenario.light_calls.clear()
+
+    for feed in (_response(ongoing, second), _response(second, ongoing), _response(second)):
+        await scenario.poll(feed)
+        assert entered == ["B"]
+        assert scenario.state("sensor", "highest_alert_level") == "extreme"
+        assert scenario.state("binary_sensor", "active_alert") == "on"
+        assert scenario.state("binary_sensor", "emergency_warning") == "on"
+        scenario.assert_no_clear()
+        assert not scenario.light_calls
+    assert exited == ["A", "C"]
+
+    await scenario.poll(_response())
+    assert exited == ["A", "C", "B"]
+    assert [call.service for call in scenario.light_calls] == ["turn_off"]
+    assert [notice.data["title"] for notice in scenario.notices] == ["All Clear"]
+
+
 async def test_confirmed_clear_supersedes_running_pulse(scenario: _Scenario) -> None:
     """A real clear turns the light off, without any later pulse switching it on."""
     await scenario.poll(_response_at_fix())

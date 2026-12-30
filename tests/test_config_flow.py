@@ -16,11 +16,13 @@ from homeassistant.const import (
     CONF_LATITUDE,
     CONF_LONGITUDE,
     EVENT_HOMEASSISTANT_FINAL_WRITE,
+    EVENT_STATE_CHANGED,
     STATE_OFF,
     STATE_ON,
     STATE_UNAVAILABLE,
     __version__,
 )
+from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResultType, InvalidData, UnknownFlow
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -66,7 +68,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Generator
 
     from homeassistant.config_entries import ConfigFlowResult
-    from homeassistant.core import HomeAssistant
+    from homeassistant.core import Event, EventStateChangedData, HomeAssistant
 
 
 async def _submit_duplicate(
@@ -1579,7 +1581,7 @@ def _stage(name: str) -> tuple[str, _Hold]:
             "async_config_entry_first_refresh",
             _Hold(ABCEmergencyCoordinator.async_config_entry_first_refresh),
         )
-    module = importlib.import_module(f"custom_components.abcemergency.{name}")
+    module = importlib.import_module(f"custom_components.{DOMAIN}" + (f".{name}" if name else ""))
     return f"{module.__name__}.async_setup_entry", _Hold(module.async_setup_entry)
 
 
@@ -1677,6 +1679,123 @@ def _is_open(hass: HomeAssistant, flow_id: str) -> bool:
 @pytest.mark.usefixtures("synthetic_feed", "socket_enabled")
 class TestDisconnectDuringRealSetup:
     """A lost creating request never removes or falsely reports an entry (#272)."""
+
+    async def test_disconnect_before_integration_hook(
+        self, hass: HomeAssistant, held_feed: _HeldFeed, hass_storage: dict[str, object]
+    ) -> None:
+        """Core can lose the client after it adds the entry but before our hook runs."""
+        assert await async_setup_component(hass, DOMAIN, {})
+        held_feed.release.set()
+        flow_id = await _state_flow(hass)
+        entry = await _lose_request_during(hass, flow_id, "")
+        assert await _saved_entry_ids(hass, hass_storage) == [entry.entry_id]
+        retry = await hass.config_entries.flow.async_configure(
+            await _state_flow(hass), {CONF_STATE: "nsw"}
+        )
+        assert retry["reason"] == "already_configured"
+        assert hass.config_entries.async_entries(DOMAIN) == [entry]
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        assert {"sensor", "binary_sensor"} <= _live_domains(hass, entry)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+    async def test_normal_setup_error_does_not_opt_into_interruption_retry(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """A failed setup with an intact submit is not part of lost-submit recovery."""
+        assert await async_setup_component(hass, DOMAIN, {})
+        held_feed.release.set()
+        with patch(
+            f"custom_components.{DOMAIN}.async_setup_entry", new=AsyncMock(return_value=False)
+        ) as setup:
+            result = await hass.config_entries.flow.async_configure(
+                await _state_flow(hass), {CONF_STATE: "nsw"}
+            )
+            assert result["type"] is FlowResultType.CREATE_ENTRY
+            entry = result["result"]
+            assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
+            retry = await hass.config_entries.flow.async_configure(
+                await _state_flow(hass), {CONF_STATE: "nsw"}
+            )
+            assert retry["reason"] == "already_configured"
+            setup.assert_awaited_once()
+        assert hass.config_entries.async_entries(DOMAIN) == [entry]
+        assert "interrupted_setup_flow" not in entry.data
+
+    @pytest.mark.parametrize("domain", ["sensor", "binary_sensor", "geo_location", "missing"])
+    async def test_lost_submit_cannot_recover_without_entities(
+        self, hass: HomeAssistant, held_feed: _HeldFeed, domain: str
+    ) -> None:
+        """Core can return normally from forwarding even when it adds no entities."""
+        for component in (DOMAIN, *PLATFORMS):
+            assert await async_setup_component(hass, component, {})
+        held_feed.release.set()
+        entry = await _lose_request_during(hass, await _state_flow(hass), "binary_sensor")
+        forward = hass.config_entries.async_forward_entry_setups
+
+        async def incomplete(entry: ConfigEntry, domains: list[str]) -> None:
+            if domain == "missing":
+                await forward(entry, [item for item in domains if item != "binary_sensor"])
+                return
+            module = importlib.import_module(f"custom_components.{DOMAIN}.{domain}")
+            real_setup = module.async_setup_entry
+
+            async def discard_entities(
+                hass: HomeAssistant, entry: ConfigEntry, add: object
+            ) -> None:
+                if domain != "geo_location":
+                    await real_setup(hass, entry, lambda entities: None)
+
+            with patch.object(module, "async_setup_entry", discard_entities):
+                await forward(entry, domains)
+
+        observed: list[str] = []
+
+        @callback
+        def state_change(event: Event[EventStateChangedData]) -> None:
+            state = event.data["new_state"]
+            if state is not None and state.entity_id.startswith("binary_sensor.abc_emergency_"):
+                observed.append(state.state)
+
+        unsubscribe = hass.bus.async_listen(EVENT_STATE_CHANGED, state_change)
+        try:
+            with patch.object(hass.config_entries, "async_forward_entry_setups", incomplete):
+                assert not await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+            assert STATE_OFF not in observed
+        finally:
+            unsubscribe()
+        assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
+        # A normal return does not rule out a timed-out Core platform task that
+        # can still run. Do not replace its coordinator on another retry.
+        coordinator = hass.data[DOMAIN][entry.entry_id]
+        assert not await hass.config_entries.async_reload(entry.entry_id)
+        assert hass.config_entries.async_entries(DOMAIN) == [entry]
+        assert hass.data[DOMAIN][entry.entry_id] is coordinator
+        assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
+        await _stop_refresh(hass)
+
+    async def test_retry_respects_disabled_and_renamed_alerts(
+        self, hass: HomeAssistant, held_feed: _HeldFeed
+    ) -> None:
+        """A disabled entity is not a dropped entity, even after it has been renamed."""
+        for component in (DOMAIN, *PLATFORMS):
+            assert await async_setup_component(hass, component, {})
+        held_feed.release.set()
+        entry = await _lose_request_during(hass, await _state_flow(hass), "binary_sensor")
+        registry = er.async_get(hass)
+        uid = f"{entry.entry_id}_emergency_warning"
+        entity_id = registry.async_get_entity_id("binary_sensor", DOMAIN, uid)
+        assert entity_id
+        custom_id = "binary_sensor.my_custom_warning"
+        registry.async_update_entity(entity_id, new_entity_id=custom_id, name="Keep this name")
+        registry.async_update_entity(custom_id, disabled_by=er.RegistryEntryDisabler.USER)
+        await hass.async_block_till_done()
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        assert registry.async_get_entity_id("binary_sensor", DOMAIN, uid) == custom_id
+        assert registry.async_get(custom_id).name == "Keep this name"
+        assert registry.async_get(custom_id).disabled_by is er.RegistryEntryDisabler.USER
+        assert await hass.config_entries.async_unload(entry.entry_id)
 
     @pytest.mark.parametrize("warning", [False, True])
     async def test_partial_setup_does_not_report_clear_or_loaded(

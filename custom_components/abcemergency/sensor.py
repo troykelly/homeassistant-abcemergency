@@ -690,9 +690,9 @@ async def async_setup_entry(
     entity_class = (
         ABCEmergencyPersonSensor if instance_type == INSTANCE_TYPE_PERSON else ABCEmergencySensor
     )
-    async_add_entities(
-        [
-            *(entity_class(coordinator, entry, description) for description in descriptions),
-            data_check_sensor(coordinator, entry),
-        ]
-    )
+    entities = [
+        *(entity_class(coordinator, entry, description) for description in descriptions),
+        data_check_sensor(coordinator, entry),
+    ]
+    async_add_entities(entities)
+    coordinator.expect_entities("sensor", entities)

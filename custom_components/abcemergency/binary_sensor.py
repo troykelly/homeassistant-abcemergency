@@ -528,3 +528,4 @@ async def async_setup_entry(
         )
 
     async_add_entities(entities)
+    coordinator.expect_entities("binary_sensor", entities)

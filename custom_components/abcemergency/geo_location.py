@@ -517,3 +517,4 @@ async def async_setup_entry(
     retirement.async_register()
     manager.after_update = retirement.async_schedule
     retirement.async_schedule()
+    coordinator.expect_entities("geo_location", ())

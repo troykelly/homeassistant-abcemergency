@@ -14,7 +14,9 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant import data_entry_flow as _core_flow
 from homeassistant.config_entries import (
+    SIGNAL_CONFIG_ENTRY_CHANGED,
     ConfigEntry,
+    ConfigEntryChange,
     ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
@@ -28,6 +30,7 @@ from homeassistant.core import callback
 from homeassistant.data_entry_flow import AbortFlow, InvalidData, UnknownFlow
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.selector import (
     EntitySelector,
     EntitySelectorConfig,
@@ -46,7 +49,7 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.util import slugify
 
-from . import CREATING_FLOW, INTERRUPTED_FLOW
+from . import ADDING_ENTRY, INTERRUPTED_FLOW
 from .api import ABCEmergencyClient
 from .const import (
     CONF_ENTITY_SOURCE,
@@ -419,11 +422,26 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
         # Request task and unique ID of the submit that claimed the flow.
         self._submit_task: asyncio.Task[object] | None = None
         self._submit_unique_id: str | None = None
+        self._accepted_entry: ConfigEntry | None = None
 
     @callback
     def async_remove(self) -> None:
         """Wake joined submits when Home Assistant removes the flow."""
         self._removed.set()
+        # On a normal completion a failed entry is not an interrupted entry.
+        # Explicit abort of another request must not modify the accepted entry.
+        task = asyncio.current_task()
+        entry = self._accepted_entry
+        if (
+            task is not None
+            and task is self._submit_task
+            and not task.cancelling()
+            and entry is not None
+            and entry.data.get(INTERRUPTED_FLOW) == self.flow_id
+        ):
+            data = dict(entry.data)
+            data.pop(INTERRUPTED_FLOW)
+            self.hass.config_entries.async_update_entry(entry, data=data)
 
     async def _submit_once(
         self,
@@ -457,7 +475,7 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 raise UnknownFlow
             ends_flow = result["type"] is not _core_flow.FlowResultType.FORM
             if result["type"] is _core_flow.FlowResultType.CREATE_ENTRY:
-                CREATING_FLOW.set((self.hass, self.unique_id, self.flow_id))
+                self._track_new_entry()
             outcome = None if ends_flow else result
             return result
         except AbortFlow:
@@ -471,6 +489,42 @@ class ABCEmergencyConfigFlow(_RadiusSteps, ConfigFlow, domain=DOMAIN):
                 # Form, error or cancellation: allow a new submit.
                 self._release_submit()
             running.set_result(outcome)
+
+    def _track_new_entry(self) -> None:
+        """Schedule persistence as soon as Core accepts this particular submission.
+
+        Core awaits setup in the submitting request and normally schedules its
+        save only afterwards. A disconnect can precede even our first hook.
+        The ADDED signal runs synchronously in the task that adds the entry.
+        Do not claim an entry from a concurrent flow or a later retry.
+        """
+        task = self._submit_task
+        assert task is not None
+        target = self.unique_id
+
+        @callback
+        def added(change: ConfigEntryChange, entry: ConfigEntry) -> None:
+            if (
+                change is ConfigEntryChange.ADDED
+                and entry.domain == DOMAIN
+                and entry.unique_id == target
+                and asyncio.current_task() is task
+            ):
+                assert task is not None
+                task.remove_done_callback(finished)
+                disconnect()
+                self._accepted_entry = entry
+                ADDING_ENTRY.set(entry.entry_id)
+                self.hass.config_entries.async_update_entry(
+                    entry, data={**entry.data, INTERRUPTED_FLOW: self.flow_id}
+                )
+
+        def finished(done: asyncio.Future[object]) -> None:
+            """No entry was added before the request ended."""
+            disconnect()
+
+        disconnect = async_dispatcher_connect(self.hass, SIGNAL_CONFIG_ENTRY_CHANGED, added)
+        task.add_done_callback(finished)
 
     def _release_submit(self) -> None:
         """Drop the claim and the unique ID that the claiming submit set."""

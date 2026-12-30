@@ -25,6 +25,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_component import DATA_INSTANCES
@@ -65,18 +66,8 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
-CREATING_FLOW: ContextVar[tuple[HomeAssistant, str | None, str] | None] = ContextVar(
-    "abc_emergency_creating_flow", default=None
-)
 INTERRUPTED_FLOW = "interrupted_setup_flow"
-
-
-def _remember_interruption(hass: HomeAssistant, entry: ConfigEntry, flow_id: str | None) -> None:
-    """Persist a newly added entry even if Core's adding request was cancelled."""
-    if flow_id is not None:
-        hass.config_entries.async_update_entry(
-            entry, data={**entry.data, INTERRUPTED_FLOW: flow_id}
-        )
+ADDING_ENTRY: ContextVar[str | None] = ContextVar("abc_emergency_adding_entry", default=None)
 
 
 # Per-incident-type radius keys carried over verbatim from a v2 entry to the
@@ -152,6 +143,36 @@ def _forwarding_finished(task: asyncio.Future[None]) -> None:
         _LOGGER.error("ABC Emergency platform setup failed after cancellation", exc_info=error)
 
 
+def _missing_setup_domains(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: ABCEmergencyCoordinator
+) -> set[str]:
+    """Check required platform admission, not just return from Core forwarding."""
+    actual: dict[str, set[str | None]] = {
+        platform.domain: {
+            entity.unique_id
+            for entity in platform.entities.values()
+            if getattr(entity, "coordinator", None) is coordinator
+        }
+        for platform in async_get_platforms(hass, DOMAIN)
+        if platform.config_entry is entry and platform.entities
+    }
+    registry = er.async_get(hass)
+    disabled = {
+        (entity.domain, entity.unique_id)
+        for entity in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if entity.disabled
+    }
+    return {
+        domain
+        for domain in PLATFORMS
+        if domain not in coordinator.expected_entities
+        or any(
+            uid not in actual.get(domain, ()) and (domain, uid) not in disabled
+            for uid in coordinator.expected_entities[domain]
+        )
+    }
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up ABC Emergency from a config entry.
 
@@ -164,11 +185,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """
     coordinators: dict[str, ABCEmergencyCoordinator] = hass.data.setdefault(DOMAIN, {})
     previous = coordinators.get(entry.entry_id)
-    creating = CREATING_FLOW.get()
-    flow_id = None
-    if creating is not None and creating[:2] == (hass, entry.unique_id):
-        CREATING_FLOW.set(None)
-        flow_id = creating[2]
+    initial = ADDING_ENTRY.get() == entry.entry_id
+    recovering = (not initial and INTERRUPTED_FLOW in entry.data) or (
+        previous is not None and previous.setup_interrupted
+    )
+    if initial:
+        ADDING_ENTRY.set(None)
     if previous is not None and previous.setup_interrupted:
         if not await _async_recover_interrupted_setup(hass, entry, previous):
             return False
@@ -242,16 +264,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         failures[entry.entry_id] = failure_reason(coordinator)
         data_check.async_set(first_check_failure(coordinator))
         raise
-    except asyncio.CancelledError:
-        data_check.async_set(FAILED)
-        _remember_interruption(hass, entry, flow_id)
-        raise
     except BaseException:
         # Nothing runs any more, so the status must not say that a check does.
         data_check.async_set(FAILED)
         raise
 
     coordinators[entry.entry_id] = coordinator
+    if recovering:
+        # Publish observed warnings but not a clear before all platforms are ready.
+        coordinator.setup_interrupted = True
+        coordinator.interrupted_setup_data = coordinator.data
 
     # Markers first, so the first state of each referencing entity names them (#255)
     try:
@@ -268,15 +290,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
             ),
         )
+        if recovering and (missing := _missing_setup_domains(hass, entry, coordinator)):
+            # Core can return after an inner timeout with the platform task
+            # still alive. Do not detach or replace an unverified owner.
+            coordinator.setup_forwarding_unverified = True
+            raise RuntimeError(
+                f"Incomplete ABC Emergency platform setup: {', '.join(sorted(missing))}"
+            )
     except asyncio.CancelledError:
         data_check.async_set(FAILED)
-        _remember_interruption(hass, entry, flow_id)
         await coordinator.async_interrupt_setup()
         raise
     except Exception:
         data_check.async_set(FAILED)
         await coordinator.async_interrupt_setup()
         raise
+
+    if recovering:
+        coordinator.interrupted_setup_data = None
+        coordinator.setup_interrupted = False
+        coordinator.async_update_listeners()
 
     # A refresh still running after unload must not write history or fire events
     entry.async_on_unload(coordinator.async_retire_history)

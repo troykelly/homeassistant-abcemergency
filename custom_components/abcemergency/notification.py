@@ -89,6 +89,7 @@ class AnnouncedWarnings:
         self._count = 0
         self._secondary_count = 0
         self._publication = 0
+        self._sole_handoff: int | None = None
         self._active: dict[str, tuple[str, bool, int]] = {}
         # (source ID, number) while an announced warning stays selected
         self._selected: tuple[str, int] | None = None
@@ -118,6 +119,7 @@ class AnnouncedWarnings:
         data = self._mark_selected(data)
         selected = data.notification_incident
         if selected is None or selected.official_warning_tier is None:
+            self._sole_handoff = None
             if not data.feed_incomplete:
                 self._active.clear()
             return data
@@ -143,9 +145,14 @@ class AnnouncedWarnings:
             active[incident.id] = (tier, covering, number)
             if incident.id != selected.id:
                 secondary.append(replace(_notification_record(incident), notice_id=number))
-        self._publication += 1
         self._active = active
         handoff = active.get(selected.id)
+        # Core compares *all* live attributes before Recorder applies its
+        # exclusions. Only a backlog needs a fresh trigger on identical polls.
+        sole = handoff[2] if handoff and not secondary else None
+        if sole is None or sole != self._sole_handoff:
+            self._publication += 1
+        self._sole_handoff = sole
         return replace(
             data,
             secondary_notices=tuple(secondary),

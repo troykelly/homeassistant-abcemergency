@@ -239,6 +239,59 @@ async def test_handoff_retention_is_bounded_and_unknown_sensor_fails_open(
         assert result == {"identified": False, "sent": False}
 
 
+async def test_private_offers_stay_off_sensor_and_bounded_on_errors(
+    hass: HomeAssistant,
+    zone_entry: MockConfigEntry,
+    client: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("custom_components.abcemergency.handoff.LIMIT", 2)
+    await _start(hass, zone_entry, client, _response())
+    await _setup_tiered(hass, zone_entry, None)
+    seen: list[ServiceCall] = []
+
+    async def fail(call: ServiceCall) -> None:
+        seen.append(call)
+        raise HomeAssistantError("Synthetic unconfirmed handoff")
+
+    hass.services.async_register("test", "notify", fail)
+    sensor = _entity(hass, zone_entry, "sensor", "nearest_incident")
+    await _poll(hass, zone_entry, A_COVERING)
+    first = hass.states.get(sensor)
+    assert first is not None
+    await _poll(hass, zone_entry, A_COVERING)
+    current = hass.states.get(sensor)
+    assert current is not None and current.attributes == first.attributes
+    assert len(seen) == 1
+    siblings = [
+        _emergency(
+            f"H-{i}", f"Synthetic sibling {i}", "Bushfire", "severe", "Watch and Act", FIRE_LAT
+        )
+        for i in range(4)
+    ]
+    await _poll(hass, zone_entry, A_COVERING, *siblings)
+    state = hass.states.get(sensor)
+    assert state is not None and state.state_info is not None
+    assert "handoff_id" in state.state_info["unrecorded_attributes"]
+    assert "secondary_notices" not in state.attributes
+    # The legacy nearest headline can legitimately describe a sibling.
+    assert sum(f"Synthetic sibling {i}" in str(state.attributes) for i in range(4)) <= 1
+    owner = hass.data[DOMAIN][zone_entry.entry_id]
+    assert len(owner.handoffs.claims) == len(owner.handoffs.attempts) == 2
+    assert not owner.handoffs.sent
+    assert all(token not in str(state.attributes) for token in owner.handoffs.claims)
+    await _poll(hass, zone_entry)
+    result = await hass.services.async_call(
+        DOMAIN,
+        "tiered_handoff",
+        {"sensor": sensor, "number": state.attributes["handoff_id"], "acknowledge": False},
+        context=seen[-1].context,
+        blocking=True,
+        return_response=True,
+    )
+    assert result == {"identified": False, "sent": False}
+
+
 async def test_direct_service_call_cannot_forge_receipt(
     hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
 ) -> None:

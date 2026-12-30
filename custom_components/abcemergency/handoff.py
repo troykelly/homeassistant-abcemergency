@@ -22,7 +22,7 @@ class Handoffs:
         self.sent: OrderedDict[tuple[str, int], None] = OrderedDict()
         self.claims: OrderedDict[str, tuple[str, str, str, int]] = OrderedDict()
         self.attempts: OrderedDict[tuple[str, int], int] = OrderedDict()
-        self.selected: OrderedDict[int, int] = OrderedDict()
+        self.selected: OrderedDict[str, int] = OrderedDict()
 
     def generation(self, publication: int) -> str:
         """Bind a trigger to the original entry and publication."""
@@ -30,11 +30,12 @@ class Handoffs:
 
     def publish(self, publication: int, number: int) -> str:
         """Keep the selected notice identity for queued state triggers."""
-        self.selected[publication] = number
-        self.selected.move_to_end(publication)
+        generation = self.generation(publication)
+        self.selected[generation] = number
+        self.selected.move_to_end(generation)
         if len(self.selected) > LIMIT:
             self.selected.popitem(last=False)
-        return self.generation(publication)
+        return generation
 
     def handle(
         self, automation: str, call: ServiceCall, data: CoordinatorData, available: bool
@@ -56,9 +57,7 @@ class Handoffs:
             if len(self.sent) > LIMIT:
                 self.sent.popitem(last=False)
             return {"sent": True}
-        # A failed refresh does not end the queued selected warning. A
-        # successful publication with no warning does end eligibility.
-        if (available and data.handoff_id is None) or call.data.get("acknowledge") is not False:
+        if call.data.get("acknowledge") is not False:
             return invalid
 
         def issue(number: int) -> str:
@@ -69,12 +68,11 @@ class Handoffs:
             return token
 
         if not call.data.get("secondary"):
-            publication = generation.partition(":")[2]
-            if not publication.isascii() or not publication.isdecimal() or len(publication) > 20:
-                return invalid
-            number = self.selected.get(int(publication))
-            if number is None or generation != self.generation(int(publication)):
-                return invalid
+            # Only the trigger's exact publication can identify its warning.
+            # A partial or failed refresh cannot confirm its withdrawal.
+            number = self.selected.get(generation)
+            if number is None:
+                return {**invalid, "stale": True}
             sent = (automation, number) in self.sent
             return {
                 "identified": True,
@@ -84,6 +82,7 @@ class Handoffs:
 
         if (
             not available
+            or data.feed_incomplete
             or data.handoff_id is None
             or generation != self.generation(data.publication)
         ):

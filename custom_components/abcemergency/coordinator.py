@@ -1594,6 +1594,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             publication = self._person_publication
             announcements = publication.announcements if publication is not None else None
             marked = (announcements or self._announced_warnings).mark(data)
+            if not marked.feed_incomplete and marked.handoff_id is None:
+                # An authoritative clear retires queued selections, but not
+                # receipts for mobile actions that have already started.
+                self.handoffs.selected.clear()
             if (
                 self._publication_cancelled or self._state_publication_pending
             ) and self._publish_lock.locked():

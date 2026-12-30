@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import Context, CoreState, Event, HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
@@ -38,6 +39,7 @@ from .test_issue286_notice_id import (
     A_COVERING,
     A_WATCH,
     B_COVERING,
+    STATES,
     A,
     B,
     _partial,
@@ -233,7 +235,7 @@ async def test_handoff_retention_is_bounded_and_unknown_sensor_fails_open(
             blocking=True,
             return_response=True,
         )
-        assert result == {"identified": False, "sent": False}
+        assert result == {"identified": False, "sent": False, "stale": True}
     for target, number in (
         ("sensor.absent", state.attributes["handoff_id"]),
         (sensor, "future"),
@@ -249,12 +251,23 @@ async def test_handoff_retention_is_bounded_and_unknown_sensor_fails_open(
         )
         assert result == {"identified": False, "sent": False}
 
+    result = await hass.services.async_call(
+        DOMAIN,
+        "tiered_handoff",
+        {"sensor": sensor, "number": state.attributes["handoff_id"], "acknowledge": "false"},
+        context=calls[-1].context,
+        blocking=True,
+        return_response=True,
+    )
+    assert result == {"identified": False, "sent": False}
+
 
 async def test_private_offers_stay_off_sensor_and_bounded_on_errors(
     hass: HomeAssistant,
     zone_entry: MockConfigEntry,
     client: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     monkeypatch.setattr("custom_components.abcemergency.handoff.LIMIT", 2)
     await _start(hass, zone_entry, client, _response())
@@ -300,7 +313,7 @@ async def test_private_offers_stay_off_sensor_and_bounded_on_errors(
         blocking=True,
         return_response=True,
     )
-    assert result == {"identified": False, "sent": False}
+    assert result == {"identified": False, "sent": False, "stale": True}
 
 
 async def test_direct_service_call_cannot_forge_receipt(
@@ -433,7 +446,10 @@ async def test_inflight_acknowledgement_prevents_repeat_after_update(
 
 
 async def test_only_nearest_changes_for_an_identical_backlog(
-    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+    hass: HomeAssistant,
+    zone_entry: MockConfigEntry,
+    client: MagicMock,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     await _start(hass, zone_entry, client, _response())
     await _poll(hass, zone_entry, A_COVERING, B)
@@ -484,6 +500,46 @@ async def test_queued_upgrade_claim_survives_outage_before_run(
     assert _titles(seen) == ["Emergency Advice", "EMERGENCY WARNING"]
     await _poll(hass, zone_entry, A_COVERING, B_WATCH)
     assert _titles(seen) == ["Emergency Advice", "EMERGENCY WARNING", "WATCH AND ACT"]
+
+
+@pytest.mark.parametrize("partial", ["omitted", "older", "clear"])
+async def test_queued_upgrade_after_degraded_or_authoritative_refresh(
+    hass: HomeAssistant, wide_entry: MockConfigEntry, client: MagicMock, partial: str
+) -> None:
+    await _start(hass, wide_entry, client, _response())
+    await _setup_tiered(hass, wide_entry, None)
+    seen: list[ServiceCall] = []
+    owner = hass.data[DOMAIN][wide_entry.entry_id]
+
+    async def degraded(state: str) -> dict[str, object]:
+        if state == STATES[-1]:
+            raise ABCEmergencyConnectionError("down")
+        return _response(A_ADVICE) if partial == "older" else _response()
+
+    async def notify(call: ServiceCall) -> None:
+        seen.append(call)
+        if len(seen) == 1:
+            owner._client.async_get_emergencies_by_state = AsyncMock(
+                return_value=_response(A_COVERING)
+            )
+            await owner.async_refresh()
+            owner._client.async_get_emergencies_by_state = (
+                AsyncMock(return_value=_response())
+                if partial == "clear"
+                else AsyncMock(side_effect=degraded)
+            )
+            await owner.async_refresh()
+
+    hass.services.async_register("test", "notify", notify)
+    await _poll(hass, wide_entry, A_ADVICE)
+    assert owner.last_update_success
+    assert owner.data.feed_incomplete == (partial != "clear")
+    if partial == "clear":
+        assert _titles(seen) == ["Emergency Advice"]
+    else:
+        assert _titles(seen) == ["Emergency Advice", "EMERGENCY WARNING"]
+        await _poll(hass, wide_entry, A_COVERING)
+        assert _titles(seen) == ["Emergency Advice", "EMERGENCY WARNING"]
 
 
 async def test_queued_identical_selected_publications_share_receipt(

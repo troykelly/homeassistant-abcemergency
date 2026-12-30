@@ -224,7 +224,7 @@ async def test_handoff_retention_is_bounded_and_unknown_sensor_fails_open(
     state = hass.states.get(sensor)
     assert state is not None
     epoch = owner.handoffs.epoch
-    for number in (f"{epoch}:bad", f"{epoch}:1", f"{epoch}:9999"):
+    for number in (f"{epoch}:bad", f"{epoch}:1", f"{epoch}:9999", f"{epoch}:03"):
         result = await hass.services.async_call(
             DOMAIN,
             "tiered_handoff",
@@ -430,6 +430,60 @@ async def test_inflight_acknowledgement_prevents_repeat_after_update(
     await _poll(hass, zone_entry, A_COVERING, B)
     assert sum("Fire A" in text for _, text in _messages(seen)) == 1
     assert sum("Fire B" in text for _, text in _messages(seen)) == 1
+
+
+async def test_only_nearest_changes_for_an_identical_backlog(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    await _poll(hass, zone_entry, A_COVERING, B)
+    nearest = _entity(hass, zone_entry, "sensor", "nearest_incident")
+    counts = [
+        _entity(hass, zone_entry, "sensor", key)
+        for key in ("incidents_total", "emergency_warnings")
+    ]
+    before = [hass.states.get(entity) for entity in counts]
+    first = hass.states.get(nearest)
+    assert first is not None
+    await _poll(hass, zone_entry, A_COVERING, B)
+    assert [
+        s.entity_id for s in hass.states.async_all("sensor") if "handoff_id" in s.attributes
+    ] == [nearest]
+    second = hass.states.get(nearest)
+    assert second is not None and first.attributes["handoff_id"] != second.attributes["handoff_id"]
+    for entity, previous in zip(counts, before, strict=True):
+        current = hass.states.get(entity)
+        assert previous is not None and current is not None
+        assert current.attributes == previous.attributes
+        assert current.last_updated == previous.last_updated
+
+
+async def test_queued_upgrade_claim_survives_outage_before_run(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    await _setup_tiered(hass, zone_entry, None)
+    seen: list[ServiceCall] = []
+    owner = hass.data[DOMAIN][zone_entry.entry_id]
+
+    async def notify(call: ServiceCall) -> None:
+        seen.append(call)
+        if len(seen) == 1:
+            owner._client.async_get_emergencies_by_state = AsyncMock(
+                return_value=_response(A_COVERING, B_WATCH)
+            )
+            await owner.async_refresh()
+            owner._client.async_get_emergencies_by_state = AsyncMock(
+                side_effect=ABCEmergencyConnectionError("down")
+            )
+            await owner.async_refresh()
+
+    hass.services.async_register("test", "notify", notify)
+    await _poll(hass, zone_entry, A_ADVICE)
+    assert not owner.last_update_success
+    assert _titles(seen) == ["Emergency Advice", "EMERGENCY WARNING"]
+    await _poll(hass, zone_entry, A_COVERING, B_WATCH)
+    assert _titles(seen) == ["Emergency Advice", "EMERGENCY WARNING", "WATCH AND ACT"]
 
 
 async def test_queued_identical_selected_publications_share_receipt(

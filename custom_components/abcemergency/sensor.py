@@ -634,7 +634,7 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
                 DOMAIN, "tiered_handoff"
             ):
                 attrs.pop("handoff_id")
-            elif self.data.handoff_id is not None:
+            elif "handoff_id" in attrs and self.data.handoff_id is not None:
                 attrs["handoff_id"] = self.coordinator.handoffs.publish(
                     self.data.publication, self.data.handoff_id
                 )

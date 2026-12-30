@@ -56,7 +56,9 @@ class Handoffs:
             if len(self.sent) > LIMIT:
                 self.sent.popitem(last=False)
             return {"sent": True}
-        if not available or data.handoff_id is None or call.data.get("acknowledge") is not False:
+        # A failed refresh does not end the queued selected warning. A
+        # successful publication with no warning does end eligibility.
+        if (available and data.handoff_id is None) or call.data.get("acknowledge") is not False:
             return invalid
 
         def issue(number: int) -> str:
@@ -71,7 +73,7 @@ class Handoffs:
             if not publication.isascii() or not publication.isdecimal() or len(publication) > 20:
                 return invalid
             number = self.selected.get(int(publication))
-            if number is None:
+            if number is None or generation != self.generation(int(publication)):
                 return invalid
             sent = (automation, number) in self.sent
             return {
@@ -80,7 +82,11 @@ class Handoffs:
                 "claim": "" if sent else issue(number),
             }
 
-        if generation != self.generation(data.publication):
+        if (
+            not available
+            or data.handoff_id is None
+            or generation != self.generation(data.publication)
+        ):
             return invalid
 
         def priority(record: NotificationIncident) -> tuple[int, int, int, str]:

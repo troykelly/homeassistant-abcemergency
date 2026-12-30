@@ -1,0 +1,119 @@
+"""Entry-local, in-memory notification claims. No device delivery inference."""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from secrets import token_hex
+
+from homeassistant.core import ServiceCall, ServiceResponse
+from homeassistant.util.json import JsonValueType
+
+from .models import CoordinatorData, NotificationIncident
+
+LIMIT = 4096
+
+
+class Handoffs:
+    """Keep run capabilities and successful action returns with their coordinator."""
+
+    def __init__(self) -> None:
+        """Start a distinct entry lifetime."""
+        self.epoch = token_hex(16)
+        self.sent: OrderedDict[tuple[str, int], None] = OrderedDict()
+        self.claims: OrderedDict[str, tuple[str, str, str, int]] = OrderedDict()
+        self.attempts: OrderedDict[tuple[str, int], int] = OrderedDict()
+
+    def generation(self, publication: int) -> str:
+        """Bind a trigger to the original entry and publication."""
+        return f"{self.epoch}:{publication}"
+
+    def handle(
+        self, automation: str, call: ServiceCall, data: CoordinatorData, available: bool
+    ) -> ServiceResponse:
+        """Issue bounded offers or consume one previously issued capability."""
+        generation = call.data.get("number")
+        invalid: dict[str, JsonValueType] = {"sent": False, "identified": False}
+        if not isinstance(generation, str) or not generation.startswith(f"{self.epoch}:"):
+            return {**invalid, "stale": True} if call.data.get("acknowledge") is False else invalid
+        if not available or data.handoff_id is None:
+            return invalid
+        run = call.context.id
+        if call.data.get("acknowledge") is True:
+            token = str(call.data.get("claim"))
+            claim = self.claims.get(token)
+            if not claim or claim[:3] != (automation, run, generation):
+                return invalid
+            del self.claims[token]
+            self.attempts.pop((automation, claim[3]), None)
+            self.sent[automation, claim[3]] = None
+            if len(self.sent) > LIMIT:
+                self.sent.popitem(last=False)
+            return {"sent": True}
+        if (
+            generation != self.generation(data.publication)
+            or call.data.get("acknowledge") is not False
+        ):
+            return invalid
+
+        def issue(number: int) -> str:
+            token = token_hex(16)
+            self.claims[token] = (automation, run, generation, number)
+            if len(self.claims) > LIMIT:
+                self.claims.popitem(last=False)
+            return token
+
+        if not call.data.get("secondary"):
+            sent = (automation, data.handoff_id) in self.sent
+            return {
+                "identified": True,
+                "sent": sent,
+                "claim": "" if sent else issue(data.handoff_id),
+            }
+
+        def priority(record: NotificationIncident) -> tuple[int, int, int, str]:
+            number = record.notice_id or 0
+            return (
+                self.attempts.get((automation, number), 0),
+                {"Emergency Warning": 0, "Watch and Act": 1}.get(
+                    record.official_warning_tier or "", 2
+                ),
+                number,
+                record.id,
+            )
+
+        pending = [
+            record
+            for record in data.secondary_notices
+            if (automation, record.notice_id) not in self.sent
+        ]
+        offers = sorted(pending, key=priority)[:10]
+        if len(pending) > 10:
+            # Reserve one slot for the oldest eligible warning, even when
+            # fresh higher-tier warnings occupy the other slots every poll.
+            oldest = min(pending, key=lambda record: (priority(record)[0], priority(record)[2]))
+            if oldest not in offers:
+                offers[-1] = oldest
+        records: list[JsonValueType] = []
+        for record in offers:
+            number = record.notice_id or 0
+            self.attempts[automation, number] = data.publication
+            self.attempts.move_to_end((automation, number))
+            if len(self.attempts) > LIMIT:
+                self.attempts.popitem(last=False)
+            records.append(
+                {
+                    "id": record.id[:256],
+                    "official_warning_tier": record.official_warning_tier,
+                    "contains_point": record.contains_point,
+                    "distance_km": round(record.distance_km, 1)
+                    if record.distance_km is not None
+                    else None,
+                    "warning_url": record.warning_url
+                    if len(record.warning_url or "") <= 1024
+                    else None,
+                    "headline": (record.headline or "")[:512],
+                    "event_type": (record.event_type or "")[:128],
+                    "claim": issue(number),
+                }
+            )
+        return {"records": records}

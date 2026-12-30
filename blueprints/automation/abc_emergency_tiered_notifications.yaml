@@ -103,47 +103,41 @@ action:
       # The primary action runs before any secondary list is rendered.
       for_each: [true, false]
       sequence:
+        - variables:
+            receipt: {}
+        - if:
+            - condition: template
+              value_template: "{{ handoff is not none }}"
+          then:
+            - service: abcemergency.tiered_handoff
+              continue_on_error: true
+              data:
+                sensor: !input nearest_incident_sensor
+                number: "{{ handoff }}"
+                acknowledge: false
+                secondary: "{{ not repeat.item }}"
+              response_variable: receipt
         - repeat:
             for_each: >-
               {%- if repeat.item -%}
-                {{ [selected] }}
+                {{ [selected] if (not receipt.get('sent', false) if receipt.get('identified') else selected_is_new and not receipt.get('stale', false)) else [] }}
               {%- else -%}
-                {%- set current = state_attr(nearest_sensor, 'secondary_notices') if trigger.id == 'start'
-                  else trigger.to_state.attributes.get('secondary_notices', []) -%}
-                {%- set page = namespace(records=[]) -%}
-                {%- for item in (current or [])[:10] -%}
-                  {%- if item | string | length <= 3000 -%}
-                    {%- set page.records = page.records + [item] -%}
-                  {%- endif -%}
-                {%- endfor -%}
-                {{ page.records }}
+                {{ receipt.get('records', []) }}
               {%- endif -%}
             sequence:
               - variables:
-                  receipt: {}
-                  number: "{{ handoff if repeat.item == selected else repeat.item.get('notice_id') }}"
+                  claim: "{{ repeat.item.get('claim', receipt.get('claim', '')) }}"
               - if:
                   - condition: template
-                    value_template: "{{ number is not none and handoff is not none }}"
-                then:
-                  - service: abcemergency.tiered_handoff
-                    continue_on_error: true
-                    data:
-                      sensor: !input nearest_incident_sensor
-                      number: "{{ number }}"
-                      acknowledge: false
-                    response_variable: receipt
-              - if:
-                  - condition: template
-                    value_template: "{{ not receipt.get('sent', false) }}"
+                    value_template: "{{ true }}"
                 then:
                   - variables:
                       incident: "{{ repeat.item }}"
                       tier: "{{ incident.get('official_warning_tier') or '' }}"
                       # No tier is inferred here.
                       summary: >-
-                        {{ incident.get('official_warning_tier') }}: {{ incident.get('headline') or ('Incident ' ~ incident.get('id', 'unknown')) }}
-                        ({{ incident.get('event_type') or 'Incident' }}).
+                        {{ incident.get('official_warning_tier') }}: {{ (incident.get('headline') or ('Incident ' ~ incident.get('id', 'unknown')))[:512] }}
+                        ({{ (incident.get('event_type') or 'Incident')[:128] }}).
                         {% if incident.get('contains_point') %}Warning area includes your location.{% endif %}
                         {% if incident.get('distance_km') is not none %}{{ incident.get('distance_km') }} km away.{% else %}Distance unknown.{% endif %}
                       # The selected record's own warning_url is already validated (only
@@ -196,12 +190,13 @@ action:
                                   actions: "{{ warning_action }}"
                       - if:
                           - condition: template
-                            value_template: "{{ number is not none and handoff is not none }}"
+                            value_template: "{{ claim | length > 0 }}"
                         then:
                           - service: abcemergency.tiered_handoff
                             data:
                               sensor: !input nearest_incident_sensor
-                              number: "{{ number }}"
+                              number: "{{ handoff }}"
+                              claim: "{{ claim }}"
                               acknowledge: true
                             response_variable: acknowledged
                     continue_on_error: true

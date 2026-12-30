@@ -88,7 +88,7 @@ class AnnouncedWarnings:
         self._known: dict[str, tuple[str, bool]] = {}
         self._count = 0
         self._secondary_count = 0
-        self._secondary_cursor = 0
+        self._publication = 0
         self._active: dict[str, tuple[str, bool, int]] = {}
         # (source ID, number) while an announced warning stays selected
         self._selected: tuple[str, int] | None = None
@@ -104,6 +104,7 @@ class AnnouncedWarnings:
         """Do not reuse a visible number when rejecting its candidate selection."""
         self._count = candidate._count
         self._secondary_count = candidate._secondary_count
+        self._publication = candidate._publication
 
     def record_delivered_exit(self, incident_id: str) -> None:
         """Allow a new coverage notice without forgetting the announced tier."""
@@ -142,17 +143,13 @@ class AnnouncedWarnings:
             active[incident.id] = (tier, covering, number)
             if incident.id != selected.id:
                 secondary.append(replace(_notification_record(incident), notice_id=number))
-        # Tier-ranked pages advance on complete checks, even when the front
-        # page is unchanged. IDs stay stable as records move between pages.
-        start = self._secondary_cursor if self._secondary_cursor < len(secondary) else 0
-        page = secondary[start : start + 10]
-        if not data.feed_incomplete:
-            self._secondary_cursor = start + len(page)
+        self._publication += 1
         self._active = active
         handoff = active.get(selected.id)
         return replace(
             data,
-            secondary_notices=tuple(page),
+            secondary_notices=tuple(secondary),
+            publication=self._publication,
             handoff_id=handoff[2]
             if handoff and handoff[0] == selected.official_warning_tier
             else None,

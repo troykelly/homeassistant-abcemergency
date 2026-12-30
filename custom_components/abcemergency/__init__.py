@@ -14,10 +14,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import OrderedDict
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
+from homeassistant.components.automation import DATA_COMPONENT as AUTOMATIONS
 from homeassistant.const import (
     CONF_LATITUDE,
     CONF_LONGITUDE,
@@ -97,7 +97,6 @@ def _register_handoffs(hass: HomeAssistant) -> None:
     """Remember successful mobile action returns separately for each automation."""
     if hass.services.has_service(DOMAIN, "tiered_handoff"):
         return
-    delivered: OrderedDict[tuple[ABCEmergencyCoordinator, str, str], None] = OrderedDict()
 
     @callback
     def observe_automation_start(event: Event) -> None:
@@ -108,45 +107,37 @@ def _register_handoffs(hass: HomeAssistant) -> None:
     hass.bus.async_listen("automation_triggered", observe_automation_start)
 
     async def handoff(call: ServiceCall) -> ServiceResponse:
+        # Core 2026.10 queues the automation start event before the first action.
+        await asyncio.sleep(0)
         origin = call.context.origin_event
+        automation = origin.data.get("entity_id") if origin else None
+        sensor = call.data.get("sensor")
+        component = hass.data.get(AUTOMATIONS)
         if (
             call.context.user_id is not None
             or origin is None
+            or origin.context is not call.context
             or origin.event_type != "automation_triggered"
-        ):
-            return {"sent": False}
-        automation = origin.data.get("entity_id")
-        sensor = call.data.get("sensor")
-        raw_number = call.data.get("number")
-        number = str(raw_number)
-        acknowledge = call.data.get("acknowledge")
-        if (
-            not isinstance(automation, str)
+            or not isinstance(automation, str)
             or not automation.startswith("automation.")
+            or component is None
+            or component.get_entity(automation) is None
+            or not hass.states.is_state(automation, "on")
+            or "automation" in call.data
             or not isinstance(sensor, str)
             or not sensor.startswith("sensor.")
             or not valid_entity_id(sensor)
-            or not number.isascii()
-            or not number.isdecimal()
-            or len(number) > 20
-            or not isinstance(acknowledge, bool)
         ):
-            return {"sent": False}
+            return {"identified": False, "sent": False}
         entity = er.async_get(hass).async_get(sensor)
         owner = hass.data[DOMAIN].get(entity.config_entry_id) if entity else None
         if (
-            owner is None
+            not isinstance(owner, ABCEmergencyCoordinator)
             or entity is None
             or entity.unique_id != f"{entity.config_entry_id}_nearest_incident"
         ):
-            return {"sent": False}
-        key = (owner, automation, number)
-        if acknowledge:
-            delivered[key] = None
-            delivered.move_to_end(key)
-            if len(delivered) > 4096:
-                delivered.popitem(last=False)
-        return {"sent": key in delivered}
+            return {"identified": False, "sent": False}
+        return owner.handoffs.handle(automation, call, owner.data, owner.last_update_success)
 
     hass.services.async_register(
         DOMAIN, "tiered_handoff", handoff, supports_response=SupportsResponse.ONLY

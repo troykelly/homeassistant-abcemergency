@@ -206,36 +206,37 @@ async def test_second_automation_catches_up_without_repeating_first(
 
 
 async def test_handoff_retention_is_bounded_and_unknown_sensor_fails_open(
-    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+    hass: HomeAssistant,
+    zone_entry: MockConfigEntry,
+    client: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("custom_components.abcemergency.handoff.LIMIT", 2)
     await _start(hass, zone_entry, client, _response())
+    calls = await _setup_tiered(hass, zone_entry, None)
     sensor = _entity(hass, zone_entry, "sensor", "nearest_incident")
-
-    context = Context()
-    Event("automation_triggered", {"entity_id": "automation.first"}, context=context)
-
-    async def sent(number: int, acknowledge: bool, entity: str = sensor) -> bool:
+    for records in ((A,), (A_COVERING,), (A_WATCH,)):
+        await _poll(hass, zone_entry, *records)
+    assert len(calls) == 3
+    owner = hass.data[DOMAIN][zone_entry.entry_id]
+    assert len(owner.handoffs.sent) == 2
+    assert all(number != 1 for _, number in owner.handoffs.sent)
+    state = hass.states.get(sensor)
+    assert state is not None
+    for target, number in (
+        ("sensor.absent", state.attributes["handoff_id"]),
+        (sensor, "future"),
+        (sensor, state.attributes["handoff_id"]),
+    ):
         result = await hass.services.async_call(
             DOMAIN,
             "tiered_handoff",
-            {
-                "sensor": entity,
-                "automation": "automation.first",
-                "number": str(number),
-                "acknowledge": acknowledge,
-            },
-            context=context,
+            {"sensor": target, "number": number, "acknowledge": True, "claim": "never-issued"},
+            context=calls[-1].context,
             blocking=True,
             return_response=True,
         )
-        assert result is not None
-        return result["sent"] is True
-
-    assert not await sent(1, True, "sensor.absent")
-    for number in range(4097):
-        assert await sent(number, True)
-    assert not await sent(0, False)
-    assert await sent(4096, False)
+        assert result == {"identified": False, "sent": False}
 
 
 async def test_direct_service_call_cannot_forge_receipt(
@@ -250,7 +251,7 @@ async def test_direct_service_call_cannot_forge_receipt(
         blocking=True,
         return_response=True,
     )
-    assert result == {"sent": False}
+    assert result == {"identified": False, "sent": False}
 
 
 @pytest.mark.parametrize(
@@ -281,15 +282,45 @@ async def test_invalid_or_user_origin_cannot_acknowledge(
         blocking=True,
         return_response=True,
     )
-    assert result == {"sent": False}
+    assert result == {"identified": False, "sent": False}
 
 
 def test_handoff_metadata_exposes_only_blueprint_inputs() -> None:
     service = yaml_util.load_yaml_dict(
         BLUEPRINTS.parents[1] / "custom_components" / DOMAIN / "services.yaml"
     )["tiered_handoff"]
-    assert set(service["fields"]) == {"sensor", "number", "acknowledge"}
-    assert all(field["required"] for field in service["fields"].values())
+    assert set(service["fields"]) == {"sensor", "number", "acknowledge", "secondary", "claim"}
+    assert {key for key, field in service["fields"].items() if field.get("required")} == {
+        "sensor",
+        "number",
+        "acknowledge",
+    }
+
+
+async def test_six_headlines_one_handoff(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    calls = await _setup_tiered(hass, zone_entry, None)
+    for index in range(6):
+        await _poll(hass, zone_entry, {**A_COVERING, "headline": f"Update {index}"})
+    assert len(calls) == 1
+
+
+async def test_transient_emergency_preempts_backlog(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    calls = await _setup_tiered(hass, zone_entry, None)
+    records = [
+        _emergency(f"B-{i}", f"Fire {i}", "Bushfire", "severe", "Watch and Act", FIRE_LAT)
+        for i in range(21)
+    ]
+    await _poll(hass, zone_entry, A_COVERING, *records)
+    assert len(calls) == 11
+    urgent = _emergency("Z", "Transient fire", "Bushfire", "extreme", "Emergency", FIRE_LAT)
+    await _poll(hass, zone_entry, A_COVERING, *reversed(records), urgent)
+    assert any("Transient fire" in text for _, text in _messages(calls))
 
 
 async def test_notify_context_identifies_real_automation(
@@ -302,6 +333,43 @@ async def test_notify_context_identifies_real_automation(
     assert origin is not None and origin.event_type == "automation_triggered"
     assert origin.data["entity_id"].startswith("automation.")
     assert origin.context is calls[0].context
+
+
+async def test_unchanged_backlog_drains_with_alternating_input(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    calls = await _setup_tiered(hass, zone_entry, None)
+    records = [
+        _emergency(f"B-{i}", f"Fire {i}", "Bushfire", "severe", "Watch and Act", FIRE_LAT)
+        for i in range(27)
+    ]
+    for index in range(6):
+        await _poll(hass, zone_entry, A_COVERING, *records[:: 1 if index % 2 else -1])
+    assert len(calls) == 28
+    assert len(set(_messages(calls))) == 28
+
+
+async def test_oldest_pending_has_a_slot_under_sustained_arrivals(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    calls = await _setup_tiered(hass, zone_entry, None)
+    low = _emergency("LOW", "Persistent advice", "Bushfire", "moderate", "Advice", FIRE_LAT)
+    for index in range(4):
+        front = [
+            _emergency(
+                f"B-{index}-{i}",
+                f"Fire {index}-{i}",
+                "Bushfire",
+                "severe",
+                "Watch and Act",
+                FIRE_LAT,
+            )
+            for i in range(11)
+        ]
+        await _poll(hass, zone_entry, A_COVERING, *front, low)
+    assert sum("Persistent advice" in text for _, text in _messages(calls)) == 1
 
 
 async def test_new_lower_tier_progresses_past_sent_front_page(
@@ -410,6 +478,75 @@ async def test_queued_runs_describe_their_own_warning(
     assert "Fire A" in texts[0] and "includes your location" not in texts[0]
     assert "Fire B" in texts[1]
     assert "Fire A" in texts[2] and "includes your location" in texts[2]
+
+
+async def test_queue_pressure_recovers_current_publication(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    await _setup_tiered(hass, zone_entry, None)
+    release = asyncio.Event()
+    seen: list[ServiceCall] = []
+
+    async def notify(call: ServiceCall) -> None:
+        seen.append(call)
+        await release.wait()
+
+    hass.services.async_register("test", "notify", notify)
+    owner = hass.data[DOMAIN][zone_entry.entry_id]
+    try:
+        for index in range(14):
+            owner._client.async_get_emergencies_by_state = AsyncMock(
+                return_value=_response({**A_COVERING, "headline": f"Queue {index}"})
+            )
+            await owner.async_refresh()
+        assert len(seen) == 1
+    finally:
+        release.set()
+    await hass.async_block_till_done()
+    await _poll(hass, zone_entry, {**A_COVERING, "headline": "Queue 13"}, B_WATCH)
+    assert len(seen) == 2
+    assert "Fire B" in _messages(seen)[1][1]
+
+
+async def test_wrong_run_and_prior_epoch_cannot_acknowledge_a_live_offer(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    await _setup_tiered(hass, zone_entry, None)
+    sensor = _entity(hass, zone_entry, "sensor", "nearest_incident")
+    seen: list[ServiceCall] = []
+    token = generation = ""
+
+    async def notify(call: ServiceCall) -> None:
+        nonlocal token, generation
+        seen.append(call)
+        if len(seen) == 1:
+            owner = hass.data[DOMAIN][zone_entry.entry_id]
+            token, (_, _, generation, _) = next(iter(owner.handoffs.claims.items()))
+            raise HomeAssistantError("Leave the real offer unconfirmed")
+
+    async def acknowledge(context: Context) -> None:
+        result = await hass.services.async_call(
+            DOMAIN,
+            "tiered_handoff",
+            {"sensor": sensor, "number": generation, "acknowledge": True, "claim": token},
+            context=context,
+            blocking=True,
+            return_response=True,
+        )
+        assert result == {"identified": False, "sent": False}
+
+    hass.services.async_register("test", "notify", notify)
+    await _poll(hass, zone_entry, A_COVERING)
+    await _poll(hass, zone_entry, A_COVERING, B_WATCH)
+    assert len(seen) == 3  # Retry the first warning and send the second one.
+    await acknowledge(seen[-1].context)
+    client.async_get_emergencies_by_state = AsyncMock(return_value=_response(A_COVERING))
+    assert await hass.config_entries.async_reload(zone_entry.entry_id)
+    await hass.async_block_till_done()
+    await acknowledge(seen[0].context)
+    assert len(seen) == 4 and "Fire A" in _messages(seen)[-1][1]
 
 
 @pytest.mark.parametrize("mode", MODES)

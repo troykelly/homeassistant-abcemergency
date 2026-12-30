@@ -109,10 +109,6 @@ def _get_nearest_incident_attrs(data: CoordinatorData) -> dict[str, Any]:
     }
     if data.handoff_id is not None:
         attrs["handoff_id"] = data.handoff_id
-    if data.secondary_notices:
-        attrs["secondary_notices"] = [
-            _notification_incident_attr(record) for record in data.secondary_notices
-        ]
     # Affected area, plain-text summary, and attributed source for this one
     # incident's detail view. Missing fields are omitted, not shown blank
     # (issue #141). This sensor describes a single incident, so the detail
@@ -538,7 +534,6 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         {
             "incidents",
             "notification_incident",
-            "secondary_notices",
             "handoff_id",
             "warning_age_seconds",
             "warning_age_text",
@@ -639,7 +634,8 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
                 DOMAIN, "tiered_handoff"
             ):
                 attrs.pop("handoff_id")
-                attrs.pop("secondary_notices", None)
+            elif "handoff_id" in attrs:
+                attrs["handoff_id"] = self.coordinator.handoffs.generation(self.data.publication)
             # Add entity_ids for any sensor that has an incidents list
             if "incidents" in attrs:
                 attrs["entity_ids"] = self._marker_entity_ids(attrs["incidents"])

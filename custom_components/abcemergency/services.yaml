@@ -15,7 +15,7 @@ tiered_handoff:
               integration: abcemergency
     number:
       name: Notice number
-      description: The handoff number from the triggering snapshot.
+      description: The publication token from the triggering snapshot.
       required: true
       selector:
         text:
@@ -25,3 +25,13 @@ tiered_handoff:
       required: true
       selector:
         boolean:
+    secondary:
+      name: Request secondary offers
+      description: Request the bounded list of secondary warnings.
+      selector:
+        boolean:
+    claim:
+      name: Offer token
+      description: The token from the offer issued to this run.
+      selector:
+        text:

@@ -104,6 +104,7 @@ from .exceptions import (
     PersonEntityNotFoundError,
 )
 from .feed_validation import ValidatedFeed, feature_id, geometry_valid, validate_search_feed
+from .handoff import Handoffs
 from .helpers import (
     bearing_to_direction,
     calculate_distance,
@@ -807,6 +808,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._persisted_scope_required = False
         self._verified_checkpoint = False
         self._malformed_feed: bool = False
+        self.handoffs = Handoffs()
         self._announced_warnings = AnnouncedWarnings()
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
         # Beside the entry above, only for a set with distant broken parts.

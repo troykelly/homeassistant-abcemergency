@@ -634,8 +634,10 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
                 DOMAIN, "tiered_handoff"
             ):
                 attrs.pop("handoff_id")
-            elif "handoff_id" in attrs:
-                attrs["handoff_id"] = self.coordinator.handoffs.generation(self.data.publication)
+            elif self.data.handoff_id is not None:
+                attrs["handoff_id"] = self.coordinator.handoffs.publish(
+                    self.data.publication, self.data.handoff_id
+                )
             # Add entity_ids for any sensor that has an incidents list
             if "incidents" in attrs:
                 attrs["entity_ids"] = self._marker_entity_ids(attrs["incidents"])

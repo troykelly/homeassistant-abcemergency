@@ -22,10 +22,19 @@ class Handoffs:
         self.sent: OrderedDict[tuple[str, int], None] = OrderedDict()
         self.claims: OrderedDict[str, tuple[str, str, str, int]] = OrderedDict()
         self.attempts: OrderedDict[tuple[str, int], int] = OrderedDict()
+        self.selected: OrderedDict[int, int] = OrderedDict()
 
     def generation(self, publication: int) -> str:
         """Bind a trigger to the original entry and publication."""
         return f"{self.epoch}:{publication}"
+
+    def publish(self, publication: int, number: int) -> str:
+        """Keep the selected notice identity for queued state triggers."""
+        self.selected[publication] = number
+        self.selected.move_to_end(publication)
+        if len(self.selected) > LIMIT:
+            self.selected.popitem(last=False)
+        return self.generation(publication)
 
     def handle(
         self, automation: str, call: ServiceCall, data: CoordinatorData, available: bool
@@ -35,8 +44,6 @@ class Handoffs:
         invalid: dict[str, JsonValueType] = {"sent": False, "identified": False}
         if not isinstance(generation, str) or not generation.startswith(f"{self.epoch}:"):
             return {**invalid, "stale": True} if call.data.get("acknowledge") is False else invalid
-        if not available or data.handoff_id is None:
-            return invalid
         run = call.context.id
         if call.data.get("acknowledge") is True:
             token = str(call.data.get("claim"))
@@ -49,10 +56,7 @@ class Handoffs:
             if len(self.sent) > LIMIT:
                 self.sent.popitem(last=False)
             return {"sent": True}
-        if (
-            generation != self.generation(data.publication)
-            or call.data.get("acknowledge") is not False
-        ):
+        if not available or data.handoff_id is None or call.data.get("acknowledge") is not False:
             return invalid
 
         def issue(number: int) -> str:
@@ -63,20 +67,29 @@ class Handoffs:
             return token
 
         if not call.data.get("secondary"):
-            sent = (automation, data.handoff_id) in self.sent
+            publication = generation.partition(":")[2]
+            if not publication.isascii() or not publication.isdecimal() or len(publication) > 20:
+                return invalid
+            number = self.selected.get(int(publication))
+            if number is None:
+                return invalid
+            sent = (automation, number) in self.sent
             return {
                 "identified": True,
                 "sent": sent,
-                "claim": "" if sent else issue(data.handoff_id),
+                "claim": "" if sent else issue(number),
             }
+
+        if generation != self.generation(data.publication):
+            return invalid
 
         def priority(record: NotificationIncident) -> tuple[int, int, int, str]:
             number = record.notice_id or 0
             return (
-                self.attempts.get((automation, number), 0),
                 {"Emergency Warning": 0, "Watch and Act": 1}.get(
                     record.official_warning_tier or "", 2
                 ),
+                self.attempts.get((automation, number), 0),
                 number,
                 record.id,
             )
@@ -90,7 +103,7 @@ class Handoffs:
         if len(pending) > 10:
             # Reserve one slot for the oldest eligible warning, even when
             # fresh higher-tier warnings occupy the other slots every poll.
-            oldest = min(pending, key=lambda record: (priority(record)[0], priority(record)[2]))
+            oldest = min(pending, key=lambda record: (priority(record)[1], priority(record)[2]))
             if oldest not in offers:
                 offers[-1] = oldest
         records: list[JsonValueType] = []

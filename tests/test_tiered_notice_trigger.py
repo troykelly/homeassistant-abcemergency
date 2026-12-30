@@ -223,6 +223,17 @@ async def test_handoff_retention_is_bounded_and_unknown_sensor_fails_open(
     assert all(number != 1 for _, number in owner.handoffs.sent)
     state = hass.states.get(sensor)
     assert state is not None
+    epoch = owner.handoffs.epoch
+    for number in (f"{epoch}:bad", f"{epoch}:1", f"{epoch}:9999"):
+        result = await hass.services.async_call(
+            DOMAIN,
+            "tiered_handoff",
+            {"sensor": sensor, "number": number, "acknowledge": False},
+            context=calls[-1].context,
+            blocking=True,
+            return_response=True,
+        )
+        assert result == {"identified": False, "sent": False}
     for target, number in (
         ("sensor.absent", state.attributes["handoff_id"]),
         (sensor, "future"),
@@ -374,6 +385,73 @@ async def test_transient_emergency_preempts_backlog(
     urgent = _emergency("Z", "Transient fire", "Bushfire", "extreme", "Emergency", FIRE_LAT)
     await _poll(hass, zone_entry, A_COVERING, *reversed(records), urgent)
     assert any("Transient fire" in text for _, text in _messages(calls))
+
+
+async def test_failed_secondary_emergency_retries_before_advice_backlog(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    await _setup_tiered(hass, zone_entry, None)
+    seen: list[ServiceCall] = []
+
+    async def notify(call: ServiceCall) -> None:
+        seen.append(call)
+        if "Fire B" in call.data["message"] and len(seen) == 2:
+            raise HomeAssistantError("Synthetic failure")
+
+    hass.services.async_register("test", "notify", notify)
+    advice = [
+        _emergency(f"LOW-{i}", f"Advice {i}", "Bushfire", "moderate", "Advice", FIRE_LAT)
+        for i in range(60)
+    ]
+    await _poll(hass, zone_entry, A_COVERING, B, *advice)
+    await _poll(hass, zone_entry, A_COVERING, B, *advice)
+    assert sum("Fire B" in text for _, text in _messages(seen)) == 2
+
+
+async def test_inflight_acknowledgement_prevents_repeat_after_update(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    await _setup_tiered(hass, zone_entry, None)
+    seen: list[ServiceCall] = []
+    owner = hass.data[DOMAIN][zone_entry.entry_id]
+
+    async def notify(call: ServiceCall) -> None:
+        seen.append(call)
+        if len(seen) == 1:
+            owner._client.async_get_emergencies_by_state = AsyncMock(
+                side_effect=ABCEmergencyConnectionError("down")
+            )
+            await owner.async_refresh()
+
+    hass.services.async_register("test", "notify", notify)
+    await _poll(hass, zone_entry, A_COVERING, B)
+    await _poll(hass, zone_entry, A_COVERING, B)
+    assert sum("Fire A" in text for _, text in _messages(seen)) == 1
+    assert sum("Fire B" in text for _, text in _messages(seen)) == 1
+
+
+async def test_queued_identical_selected_publications_share_receipt(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    await _start(hass, zone_entry, client, _response())
+    await _setup_tiered(hass, zone_entry, None)
+    seen: list[ServiceCall] = []
+    owner = hass.data[DOMAIN][zone_entry.entry_id]
+
+    async def notify(call: ServiceCall) -> None:
+        seen.append(call)
+        if len(seen) == 1:
+            for _ in range(2):
+                owner._client.async_get_emergencies_by_state = AsyncMock(
+                    return_value=_response(A_COVERING, B_WATCH)
+                )
+                await owner.async_refresh()
+
+    hass.services.async_register("test", "notify", notify)
+    await _poll(hass, zone_entry, A_ADVICE)
+    assert _titles(seen) == ["Emergency Advice", "EMERGENCY WARNING", "WATCH AND ACT"]
 
 
 async def test_notify_context_identifies_real_automation(

@@ -105,6 +105,10 @@ class AnnouncedWarnings:
         """Do not reuse a visible number when rejecting its candidate selection."""
         self._count = candidate._count
         self._secondary_count = candidate._secondary_count
+        if self._publication != candidate._publication:
+            # The reserved generation describes the rejected candidate, not
+            # the sole warning in the last accepted snapshot.
+            self._sole_handoff = None
         self._publication = candidate._publication
 
     def record_delivered_exit(self, incident_id: str) -> None:

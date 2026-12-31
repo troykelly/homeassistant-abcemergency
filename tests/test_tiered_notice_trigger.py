@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
-from homeassistant.core import Context, CoreState, Event, HomeAssistant, ServiceCall
+from homeassistant.core import Context, CoreState, Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 from homeassistant.util import yaml as yaml_util
@@ -628,6 +628,112 @@ async def test_new_lower_tier_progresses_past_sent_front_page(
     for _ in range(3):
         await _poll(hass, zone_entry, A_COVERING, *front, low)
     assert len(calls) == 12 and "Late fire" in _messages(calls)[-1][1]
+
+
+async def test_person_listener_rejection_never_suppresses_next_emergency(
+    hass: HomeAssistant, person_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    """A queued trigger can outlive the Person snapshot that exposed it."""
+    home = {"latitude": HOME_LAT, "longitude": HOME_LON}
+    hass.states.async_set("person.dad", "home", home)
+    await _start(hass, person_entry, client, _response())
+    calls = await _setup_tiered(hass, person_entry, None)
+    sensor = _entity(hass, person_entry, "sensor", "nearest_incident")
+    owner = hass.data[DOMAIN][person_entry.entry_id]
+    exposed: list[str] = []
+
+    @callback
+    def move(event: Event) -> None:
+        if event.data["entity_id"] != sensor or exposed:
+            return
+        state = event.data["new_state"]
+        if state and state.attributes.get("headline") == "Fire C":
+            assert state.attributes["notification_incident"]["notice_id"] == 1
+            exposed.append(state.attributes["handoff_id"])
+            hass.states.async_set("person.dad", "unknown", {})
+
+    remove = hass.bus.async_listen("state_changed", move)
+    try:
+        c = _emergency("RED-C", "Fire C", "Bushfire", "extreme", "Emergency", FIRE_LAT)
+        await _poll(hass, person_entry, c)
+    finally:
+        remove()
+    assert len(exposed) == 1 and not owner.data.location_available
+    assert len(calls) == 1 and "Fire C" in _messages(calls)[0][1]
+    assert len(owner.handoffs.sent) == 1
+    unavailable = hass.states.get(sensor)
+    assert unavailable is not None and "Fire C" not in str(unavailable.attributes)
+    assert "handoff_id" not in unavailable.attributes
+    hass.states.async_set("person.dad", "home", home)
+    d = _emergency("RED-D", "Fire D", "Bushfire", "extreme", "Emergency", FIRE_LAT)
+    for _ in range(6):
+        assert await _poll(hass, person_entry, d) == ("RED-D", 2)
+    assert sum("Fire D" in text for _, text in _messages(calls)) == 1
+    live = hass.states.get(sensor)
+    assert live is not None and live.attributes["handoff_id"] != exposed[0]
+    assert "Fire C" not in str(live.attributes)
+    assert {number for _, number in owner.handoffs.sent} == {1, 2}
+    assert all(
+        "person.dad" not in str(call.data) and str(HOME_LAT) not in str(call.data) for call in calls
+    )
+
+
+@pytest.mark.parametrize("first_fails", [False, True])
+async def test_rejected_generation_never_rebinds_to_previous_sole_warning(
+    hass: HomeAssistant, person_entry: MockConfigEntry, client: MagicMock, first_fails: bool
+) -> None:
+    home = {"latitude": HOME_LAT, "longitude": HOME_LON}
+    hass.states.async_set("person.dad", "home", home)
+    await _start(hass, person_entry, client, _response())
+    await _setup_tiered(hass, person_entry, None)
+    sensor = _entity(hass, person_entry, "sensor", "nearest_incident")
+    owner = hass.data[DOMAIN][person_entry.entry_id]
+    entered, release = asyncio.Event(), asyncio.Event()
+    seen: list[ServiceCall] = []
+    exposed: list[str] = []
+
+    async def notify(call: ServiceCall) -> None:
+        seen.append(call)
+        if len(seen) == 1:
+            entered.set()
+            await release.wait()
+            if first_fails:
+                raise HomeAssistantError("Synthetic first failure")
+
+    @callback
+    def move(event: Event) -> None:
+        if event.data["entity_id"] != sensor or exposed:
+            return
+        state = event.data["new_state"]
+        if state and state.attributes.get("headline") == "Fire C":
+            exposed.append(state.attributes["handoff_id"])
+            hass.states.async_set("person.dad", "unknown", {})
+
+    async def refresh(record: dict[str, object]) -> None:
+        owner._client.async_get_emergencies_by_state = AsyncMock(return_value=_response(record))
+        await owner.async_refresh()
+
+    hass.services.async_register("test", "notify", notify)
+    remove = hass.bus.async_listen("state_changed", move)
+    try:
+        await refresh(A_COVERING)
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        await refresh(_emergency("RED-C", "Fire C", "Bushfire", "extreme", "Emergency", FIRE_LAT))
+        assert len(exposed) == 1 and not owner.data.location_available
+        hass.states.async_set("person.dad", "home", home)
+        await refresh(A_COVERING)
+        restored = hass.states.get(sensor)
+        assert restored is not None
+    finally:
+        remove()
+        release.set()
+    await hass.async_block_till_done()
+    texts = [text for _, text in _messages(seen)]
+    assert len(texts) == (3 if first_fails else 2) and "Fire C" in texts[1]
+    assert sum("Fire A" in text for text in texts) == (2 if first_fails else 1)
+    assert restored.attributes["handoff_id"] != exposed[0]
+    assert owner.handoffs.selected[exposed[0]] == 2
+    assert {notice for _, notice in owner.handoffs.sent} == {1, 2}
 
 
 async def test_giant_secondary_does_not_hide_sibling(

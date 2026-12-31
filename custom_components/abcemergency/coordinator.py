@@ -1415,6 +1415,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     def _reject_person_publication(self, publication: _PersonPublication) -> None:
         """Republish the previously accepted positives without confirming a clear."""
+        # A state listener can already have queued the candidate before the
+        # next location check fails. Reserve its numbers, not its observations.
+        if publication.announcements is not None:
+            self._announced_warnings.reserve_published_numbers(publication.announcements)
         self._last_successful_feed_check = publication.last_feed_check
         self.data = self._unavailable_person_snapshot(publication.previous)
         self._announced_warnings.interrupt()
@@ -1464,11 +1468,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                         self._check_person_dispatch()
                         self._record_new_incidents(self.data, dispatch_containment=True)
                     except _PersonSourceChanged:
-                        # State entities already exposed the candidate's
-                        # number, even though its remaining events were stale.
-                        self._announced_warnings.reserve_published_numbers(
-                            publication.announcements
-                        )
                         self._reject_person_publication(publication)
                         self.async_update_listeners()
                     else:

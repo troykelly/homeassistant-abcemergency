@@ -570,6 +570,8 @@ class ABCEmergencySensor(ABCEmergencyEntity, SensorEntity):
         goes unavailable while the coordinator has never completed its
         first refresh, since there is no data at all to derive a value from.
         """
+        if self.coordinator.setup_interrupted:
+            return False
         if self.entity_description.reports_own_unknown:
             return self.coordinator.data is not None
         return super().available
@@ -688,9 +690,9 @@ async def async_setup_entry(
     entity_class = (
         ABCEmergencyPersonSensor if instance_type == INSTANCE_TYPE_PERSON else ABCEmergencySensor
     )
-    async_add_entities(
-        [
-            *(entity_class(coordinator, entry, description) for description in descriptions),
-            data_check_sensor(coordinator, entry),
-        ]
-    )
+    entities = [
+        *(entity_class(coordinator, entry, description) for description in descriptions),
+        data_check_sensor(coordinator, entry),
+    ]
+    async_add_entities(entities)
+    coordinator.expect_entities("sensor", entities)

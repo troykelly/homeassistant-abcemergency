@@ -139,10 +139,11 @@ from .warning_levels import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from aiohttp import ClientSession
     from homeassistant.config_entries import ConfigEntry
+    from homeassistant.helpers.entity import Entity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -836,6 +837,11 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._persisted_covering_ids: set[str] | None = set()
         self._history_removed: bool = False
         self._first_refresh: bool = True
+        self.setup_interrupted: bool = False
+        self.interrupted_setup_data: CoordinatorData | None = None
+        self.setup_forwarding: asyncio.Task[None] | None = None
+        self.setup_forwarding_unverified = False
+        self.expected_entities: dict[str, set[str | None]] = {}
         # Absence of unchanged markers from complete checks (#124). Saved with
         # the history above, never in a store of its own.
         self.marker_absence = MarkerAbsenceLedger()
@@ -1249,6 +1255,31 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 # An orderly unload/reload can persist the last accepted poll.
                 await self._checkpoint_seen_incidents(retiring=True)
 
+    def expect_entities(self, domain: str, entities: Iterable[Entity]) -> None:
+        """Record what the platform offered; Core can silently reject the batch."""
+        self.expected_entities[domain] = {entity.unique_id for entity in entities}
+
+    async def async_interrupt_setup(self) -> None:
+        """Freeze the partial entry without replacing it or clearing a warning."""
+        self.setup_interrupted = True
+        if self.last_update_success:
+            self.interrupted_setup_data = self.data
+        self.async_invalidate_geometry_cache()
+        # Disallow even a refresh already between event detection and its save.
+        self._history_removed = True
+        # A late platform listener must not schedule another poll.
+        self.update_interval = None  # type: ignore[misc, unused-ignore]  # HA stubs omit setter
+        await self.async_shutdown()
+        self.async_update_listeners()
+
+    @property
+    def setup_forwarding_done(self) -> bool:
+        """Return whether Core's forwarding wait finished without cancellation."""
+        task = self.setup_forwarding
+        return not self.setup_forwarding_unverified and (
+            task is None or (task.done() and not task.cancelled())
+        )
+
     async def async_remove_storage(self) -> None:
         """Remove storage file when config entry is removed."""
         await self.async_retire_history()
@@ -1435,6 +1466,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """
         checkpoint: asyncio.Task[None] | None = None
         async with self._publish_lock:
+            if self.setup_interrupted:
+                return
             # A shared read may already hold changed instructions before the
             # first result reaches this coordinator. Only publication of a new
             # Zone poll can restore private eligibility, even after cancellation.

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextvars import ContextVar
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
@@ -24,8 +25,11 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.entity_component import DATA_INSTANCES
+from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.util import slugify
 
 from ._attempt_lifecycle import async_withdraw_attempt_owner
@@ -57,9 +61,14 @@ from .data_check import FAILED, EarlyDataCheck, first_check_failure
 from .marker_retirement import async_stop_marker_retirement
 
 if TYPE_CHECKING:
+    from collections.abc import Coroutine
+
     from homeassistant.config_entries import ConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
+INTERRUPTED_FLOW = "interrupted_setup_flow"
+ADDING_ENTRY: ContextVar[str | None] = ContextVar("abc_emergency_adding_entry", default=None)
+
 
 # Per-incident-type radius keys carried over verbatim from a v2 entry to the
 # migrated v3 instance (issue #134 finding 1). These keys and their meaning
@@ -83,6 +92,87 @@ PLATFORMS: list[Platform] = [
 ]
 
 
+async def _async_recover_interrupted_setup(
+    hass: HomeAssistant, entry: ConfigEntry, previous: ABCEmergencyCoordinator
+) -> bool:
+    """Release a stopped coordinator only when its platforms cannot add more entities."""
+    if not previous.setup_forwarding_done:
+        return False
+    # Core skips the integration's unload hook in SETUP_ERROR. Drain the
+    # old coordinator before unloading these specific partial platforms.
+    await async_withdraw_attempt_owner(hass, entry)
+    await async_stop_marker_retirement(hass, entry.entry_id)
+    await previous.async_retire_history()
+    # The diagnostic list can retain reset platforms indefinitely. Core has no
+    # public lookup for a registered platform with zero entities; use the same
+    # registration map as EntityComponent.async_unload_entry, without mutating it.
+    components = hass.data.get(DATA_INSTANCES, {})
+    domains = [
+        domain
+        for domain in PLATFORMS
+        if (component := components.get(domain)) is not None
+        and entry.entry_id in component._platforms
+    ]
+    if not await hass.config_entries.async_unload_platforms(entry, domains):
+        return False
+    return not any(
+        platform.entities
+        for platform in async_get_platforms(hass, DOMAIN)
+        if platform.config_entry is entry
+    )
+
+
+async def _async_forward_setup(
+    hass: HomeAssistant, coordinator: ABCEmergencyCoordinator, work: Coroutine[object, object, None]
+) -> None:
+    """Keep Core's forwarding wait intact if the request is cancelled."""
+    task = hass.async_create_task(work, "ABC Emergency platform setup")
+    coordinator.setup_forwarding = task
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # The task still drains entity-add callbacks, but no next phase starts.
+        # If it fails separately after the request is gone, retrieve its error.
+        task.add_done_callback(_forwarding_finished)
+        raise
+
+
+def _forwarding_finished(task: asyncio.Future[None]) -> None:
+    """Log a forwarding error after the initiating request has gone away."""
+    if not task.cancelled() and (error := task.exception()) is not None:
+        _LOGGER.error("ABC Emergency platform setup failed after cancellation", exc_info=error)
+
+
+def _missing_setup_domains(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: ABCEmergencyCoordinator
+) -> set[str]:
+    """Check required platform admission, not just return from Core forwarding."""
+    actual: dict[str, set[str | None]] = {
+        platform.domain: {
+            entity.unique_id
+            for entity in platform.entities.values()
+            if getattr(entity, "coordinator", None) is coordinator
+        }
+        for platform in async_get_platforms(hass, DOMAIN)
+        if platform.config_entry is entry and platform.entities
+    }
+    registry = er.async_get(hass)
+    disabled = {
+        (entity.domain, entity.unique_id)
+        for entity in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if entity.disabled
+    }
+    return {
+        domain
+        for domain in PLATFORMS
+        if domain not in coordinator.expected_entities
+        or any(
+            uid not in actual.get(domain, ()) and (domain, uid) not in disabled
+            for uid in coordinator.expected_entities[domain]
+        )
+    }
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up ABC Emergency from a config entry.
 
@@ -93,7 +183,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     Returns:
         True if setup was successful.
     """
-    hass.data.setdefault(DOMAIN, {})
+    coordinators: dict[str, ABCEmergencyCoordinator] = hass.data.setdefault(DOMAIN, {})
+    previous = coordinators.get(entry.entry_id)
+    initial = ADDING_ENTRY.get() == entry.entry_id
+    recovering = (not initial and INTERRUPTED_FLOW in entry.data) or (
+        previous is not None and previous.setup_interrupted
+    )
+    if initial:
+        ADDING_ENTRY.set(None)
+    if previous is not None and previous.setup_interrupted:
+        if not await _async_recover_interrupted_setup(hass, entry, previous):
+            return False
+        coordinators.pop(entry.entry_id)
     # The code of an earlier attempt does not describe this one
     failures: dict[str, str] = hass.data.setdefault(SETUP_FAILURES, {})
     failures.pop(entry.entry_id, None)
@@ -168,20 +269,58 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         data_check.async_set(FAILED)
         raise
 
-    hass.data[DOMAIN][entry.entry_id] = coordinator
+    coordinators[entry.entry_id] = coordinator
+    if recovering:
+        # Publish observed warnings but not a clear before all platforms are ready.
+        coordinator.setup_interrupted = True
+        coordinator.interrupted_setup_data = coordinator.data
 
     # Markers first, so the first state of each referencing entity names them (#255)
-    await hass.config_entries.async_forward_entry_setups(entry, [Platform.GEO_LOCATION])
-    data_check.async_hand_over()
-    await hass.config_entries.async_forward_entry_setups(
-        entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
-    )
+    try:
+        await _async_forward_setup(
+            hass,
+            coordinator,
+            hass.config_entries.async_forward_entry_setups(entry, [Platform.GEO_LOCATION]),
+        )
+        data_check.async_hand_over()
+        await _async_forward_setup(
+            hass,
+            coordinator,
+            hass.config_entries.async_forward_entry_setups(
+                entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
+            ),
+        )
+        if recovering and (missing := _missing_setup_domains(hass, entry, coordinator)):
+            # Core can return after an inner timeout with the platform task
+            # still alive. Do not detach or replace an unverified owner.
+            coordinator.setup_forwarding_unverified = True
+            raise RuntimeError(
+                f"Incomplete ABC Emergency platform setup: {', '.join(sorted(missing))}"
+            )
+    except asyncio.CancelledError:
+        data_check.async_set(FAILED)
+        await coordinator.async_interrupt_setup()
+        raise
+    except Exception:
+        data_check.async_set(FAILED)
+        await coordinator.async_interrupt_setup()
+        raise
+
+    if recovering:
+        coordinator.interrupted_setup_data = None
+        coordinator.setup_interrupted = False
+        coordinator.async_update_listeners()
 
     # A refresh still running after unload must not write history or fire events
     entry.async_on_unload(coordinator.async_retire_history)
 
     coordinator.async_register_history_stop()
     entry.async_on_unload(partial(async_close_entry_journal, hass, entry))
+
+    if INTERRUPTED_FLOW in entry.data:
+        data = dict(entry.data)
+        data.pop(INTERRUPTED_FLOW)
+        hass.config_entries.async_update_entry(entry, data=data)
 
     # Register update listener for options
     entry.async_on_unload(entry.add_update_listener(async_update_options))
@@ -224,6 +363,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     async def remove_storage() -> None:
         await async_remove_entry_journal(hass, entry)
         await ABCEmergencyCoordinator.async_remove_entry_storage(hass, entry.entry_id)
+        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
 
     # HA can cancel the removal caller after registry deletion. Keep both cleanups
     # together so cancellation while draining the journal cannot strand history.

@@ -24,8 +24,11 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.entity_component import DATA_INSTANCES
+from homeassistant.helpers.entity_platform import SLOW_SETUP_MAX_WAIT, async_get_platforms
 from homeassistant.util import slugify
 
 from ._attempt_lifecycle import async_withdraw_attempt_owner
@@ -83,6 +86,88 @@ PLATFORMS: list[Platform] = [
 ]
 
 
+def _attached_platforms(hass: HomeAssistant, entry: ConfigEntry) -> list[Platform]:
+    """Read Core's unload membership, which includes platforms with zero entities."""
+    components = hass.data.get(DATA_INSTANCES, {})
+    return [
+        domain
+        for domain in PLATFORMS
+        if (component := components.get(domain)) is not None
+        and entry.entry_id in component._platforms
+    ]
+
+
+async def _async_detach_interrupted(
+    hass: HomeAssistant, entry: ConfigEntry, owner: ABCEmergencyCoordinator
+) -> bool:
+    """Do the targeted cleanup that Core skips for SETUP_ERROR."""
+    task = owner.setup_forwarding
+    if task is None or not task.done() or task.cancelled() or not task.result():
+        return False
+    await async_withdraw_attempt_owner(hass, entry)
+    await async_stop_marker_retirement(hass, entry.entry_id)
+    await owner.async_retire_history()
+    await owner.async_shutdown()
+    await async_close_entry_journal(hass, entry)
+    attached = _attached_platforms(hass, entry)
+    if attached and not await hass.config_entries.async_unload_platforms(entry, attached):
+        return False
+    return not _attached_platforms(hass, entry) and not any(
+        platform.entities
+        for platform in async_get_platforms(hass, DOMAIN)
+        if platform.config_entry is entry
+    )
+
+
+async def _async_forward_setup(
+    hass: HomeAssistant, entry: ConfigEntry, owner: ABCEmergencyCoordinator, *domains: Platform
+) -> bool:
+    """Keep Core's forwarding waits alive when their initiating caller goes away."""
+
+    async def forward() -> bool:
+        start = hass.loop.time()
+        try:
+            await hass.config_entries.async_forward_entry_setups(entry, list(domains))
+        except Exception:
+            # Core gathers the group; an exception need not mean its siblings exited.
+            _LOGGER.exception("ABC Emergency platform forwarding failed")
+            return False
+        # On an inner Core timeout its shielded platform task can still run.
+        # Don't replace an owner if forwarding lasted long enough for that to occur.
+        elapsed: float = hass.loop.time() - start
+        limit: float = SLOW_SETUP_MAX_WAIT
+        return elapsed < limit
+
+    task = owner.setup_forwarding = hass.async_create_task(forward())
+    return await asyncio.shield(task)
+
+
+def _setup_entities_owned(
+    hass: HomeAssistant, entry: ConfigEntry, owner: ABCEmergencyCoordinator
+) -> bool:
+    """Recovery must actually attach platforms and admit the enabled entities."""
+    if set(_attached_platforms(hass, entry)) != set(PLATFORMS):
+        return False
+    live: dict[str, set[str | None]] = {}
+    for platform in async_get_platforms(hass, DOMAIN):
+        if platform.config_entry is not entry:
+            continue
+        for entity in platform.entities.values():
+            if getattr(entity, "coordinator", None) is not owner:
+                return False
+            live.setdefault(platform.domain, set()).add(entity.unique_id)
+    disabled: dict[str, set[str | None]] = {}
+    for registered in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id):
+        if registered.disabled:
+            disabled.setdefault(registered.domain, set()).add(registered.unique_id)
+    return all(
+        domain in owner.expected_setup_entities
+        and owner.expected_setup_entities[domain]
+        <= live.get(domain, set()) | disabled.get(domain, set())
+        for domain in (Platform.SENSOR, Platform.BINARY_SENSOR)
+    )
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up ABC Emergency from a config entry.
 
@@ -93,7 +178,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     Returns:
         True if setup was successful.
     """
-    hass.data.setdefault(DOMAIN, {})
+    coordinators: dict[str, ABCEmergencyCoordinator] = hass.data.setdefault(DOMAIN, {})
+    previous = coordinators.get(entry.entry_id)
+    recovering = previous is not None and previous.setup_interrupted
+    if previous is not None and recovering:
+        if not await _async_detach_interrupted(hass, entry, previous):
+            return False
+        del coordinators[entry.entry_id]
     # The code of an earlier attempt does not describe this one
     failures: dict[str, str] = hass.data.setdefault(SETUP_FAILURES, {})
     failures.pop(entry.entry_id, None)
@@ -168,14 +259,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         data_check.async_set(FAILED)
         raise
 
-    hass.data[DOMAIN][entry.entry_id] = coordinator
+    coordinators[entry.entry_id] = coordinator
+    if recovering:
+        coordinator.setup_interrupted = True
+        coordinator.interrupted_setup_data = coordinator.data
 
     # Markers first, so the first state of each referencing entity names them (#255)
-    await hass.config_entries.async_forward_entry_setups(entry, [Platform.GEO_LOCATION])
-    data_check.async_hand_over()
-    await hass.config_entries.async_forward_entry_setups(
-        entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
-    )
+    try:
+        if not await _async_forward_setup(hass, entry, coordinator, Platform.GEO_LOCATION):
+            raise RuntimeError("ABC Emergency marker forwarding did not complete safely")
+        data_check.async_hand_over()
+        if not await _async_forward_setup(
+            hass, entry, coordinator, Platform.SENSOR, Platform.BINARY_SENSOR
+        ):
+            raise RuntimeError("ABC Emergency alert forwarding did not complete safely")
+        if recovering and not _setup_entities_owned(hass, entry, coordinator):
+            raise RuntimeError("ABC Emergency recovery did not attach all enabled entities")
+    except (asyncio.CancelledError, Exception):
+        data_check.async_set(FAILED)
+        await coordinator.async_interrupt_setup()
+        raise
+
+    coordinator.setup_forwarding = None
+    if recovering:
+        coordinator.interrupted_setup_data = None
+        coordinator.setup_interrupted = False
+        coordinator.async_update_listeners()
 
     # A refresh still running after unload must not write history or fire events
     entry.async_on_unload(coordinator.async_retire_history)

@@ -836,6 +836,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._persisted_covering_ids: set[str] | None = set()
         self._history_removed: bool = False
         self._first_refresh: bool = True
+        self.setup_interrupted = False
+        self.interrupted_setup_data: CoordinatorData | None = None
+        self.setup_forwarding: asyncio.Task[bool] | None = None
+        self.expected_setup_entities: dict[str, set[str | None]] = {}
         # Absence of unchanged markers from complete checks (#124). Saved with
         # the history above, never in a store of its own.
         self.marker_absence = MarkerAbsenceLedger()
@@ -1242,6 +1246,25 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             self._history_retirement.add_done_callback(finished)
         # Share one retirement even after caller cancellation or permanent removal.
         await asyncio.shield(self._history_retirement)
+
+    @callback
+    def async_add_listener(
+        self, update_callback: CALLBACK_TYPE, context: object = None
+    ) -> Callable[[], None]:
+        """Do not let a late first listener restart polling after shutdown."""
+        if self.setup_interrupted and self._history_removed:
+            return lambda: None
+        return super().async_add_listener(update_callback, context)
+
+    async def async_interrupt_setup(self) -> None:
+        """Stop a partial owner from publishing a new check or clearing an alert."""
+        if not self.setup_interrupted:
+            self.interrupted_setup_data = self.data
+        self.setup_interrupted = True
+        self.async_invalidate_geometry_cache()
+        self._history_removed = True
+        self.async_update_listeners()
+        await self.async_shutdown()
 
     async def _finish_history(self) -> None:
         async with self._history_lock:

@@ -29,6 +29,13 @@ _MODEL = "Emergency Data Feed"
 _CONFIGURATION_URL = "https://www.abc.net.au/emergency"
 
 
+def _model_id(config_entry: ConfigEntry) -> str:
+    """Mark only point devices for the native warning selector."""
+    if config_entry.data.get(CONF_INSTANCE_TYPE) in (INSTANCE_TYPE_ZONE, INSTANCE_TYPE_PERSON):
+        return "abc_emergency_monitored_point"
+    return "abc_emergency_state"
+
+
 def _device_name(config_entry: ConfigEntry) -> str:
     """Return the name of the device of one config entry."""
     instance_type = config_entry.data.get(CONF_INSTANCE_TYPE, INSTANCE_TYPE_STATE)
@@ -55,6 +62,7 @@ def device_info_for_entry(config_entry: ConfigEntry) -> DeviceInfo:
         name=_device_name(config_entry),
         manufacturer=_MANUFACTURER,
         model=_MODEL,
+        model_id=_model_id(config_entry),
         entry_type=DeviceEntryType.SERVICE,
         configuration_url=_CONFIGURATION_URL,
     )
@@ -74,6 +82,7 @@ def async_get_or_create_entry_device(
         name=_device_name(config_entry),
         manufacturer=_MANUFACTURER,
         model=_MODEL,
+        model_id=_model_id(config_entry),
         entry_type=DeviceEntryType.SERVICE,
         configuration_url=_CONFIGURATION_URL,
     )

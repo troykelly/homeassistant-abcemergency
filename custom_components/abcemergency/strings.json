@@ -415,17 +415,47 @@
   "triggers": {
     "warning_entered": {
       "name": "Warning area started covering this location",
-      "description": "Fires when a warning area starts covering the monitored location of the selected ABC Emergency entry."
+      "description": "Runs when an ABC Emergency warning area starts to cover the monitored point, even if the point does not move.",
+      "fields": {
+        "monitored_location_device_id": {
+          "name": "Monitored location",
+          "description": "Choose an ABC Emergency Zone or Person entry. A State entry has no single point to check."
+        },
+        "event_type": {
+          "name": "Hazard type (optional)",
+          "description": "Leave off to match any hazard. To filter, enter the exact ABC hazard label, for example Bushfire."
+        }
+      }
     },
     "warning_escalated": {
       "name": "Warning escalated while covering this location",
-      "description": "Fires when a warning covering the monitored location of the selected ABC Emergency entry escalates."
+      "description": "Runs when an ABC Emergency warning that covers the monitored point rises to a higher warning level.",
+      "fields": {
+        "monitored_location_device_id": {
+          "name": "Monitored location",
+          "description": "Choose an ABC Emergency Zone or Person entry. A State entry has no single point to check."
+        },
+        "event_type": {
+          "name": "Hazard type (optional)",
+          "description": "Leave off to match any hazard. To filter, enter the exact ABC hazard label, for example Bushfire."
+        }
+      }
     }
   },
   "conditions": {
     "currently_covered": {
       "name": "Currently covered by a warning",
-      "description": "True while a warning covers the monitored location of the selected ABC Emergency entry, from the latest snapshot."
+      "description": "Checks the latest valid ABC Emergency warning data for this point. If coverage is unknown, the condition cannot confirm either covered or not covered.",
+      "fields": {
+        "monitored_location_device_id": {
+          "name": "Monitored location",
+          "description": "Choose an ABC Emergency Zone or Person entry. A State entry has no single point to check."
+        },
+        "event_type": {
+          "name": "Hazard type (optional)",
+          "description": "Leave off to match any hazard. To filter, enter the exact ABC hazard label, for example Bushfire."
+        }
+      }
     }
   },
   "selector": {

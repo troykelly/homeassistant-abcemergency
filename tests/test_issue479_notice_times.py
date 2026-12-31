@@ -165,8 +165,17 @@ def _without_times(value: object) -> object:
 
 def _snapshot(hass: HomeAssistant, entry: MockConfigEntry) -> dict[str, object]:
     data = hass.data[DOMAIN][entry.entry_id].data
+
+    def stable_attributes(attributes: dict[str, object]) -> object:
+        # Compare the publication sequence, not the distinct entry epoch.
+        if isinstance(token := attributes.get("handoff_id"), str):
+            epoch, sequence = token.split(":")
+            assert len(epoch) == 32 and epoch.isalnum() and sequence.isdecimal()
+            attributes["handoff_id"] = sequence
+        return _without_times(attributes)
+
     states = {
-        state.entity_id: (state.state, _without_times(dict(state.attributes)))
+        state.entity_id: (state.state, stable_attributes(dict(state.attributes)))
         for state in hass.states.async_all()
         if "abc_emergency_home" in state.entity_id
     }

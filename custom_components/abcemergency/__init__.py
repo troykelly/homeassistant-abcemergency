@@ -17,13 +17,23 @@ import logging
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
+from homeassistant.components.automation import DATA_COMPONENT as AUTOMATIONS
 from homeassistant.const import (
     CONF_LATITUDE,
     CONF_LONGITUDE,
     Platform,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import (
+    Event,
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+    callback,
+    valid_entity_id,
+)
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import slugify
@@ -81,6 +91,57 @@ PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
     Platform.GEO_LOCATION,
 ]
+
+
+def _register_handoffs(hass: HomeAssistant) -> None:
+    """Remember successful mobile action returns separately for each automation."""
+    if hass.services.has_service(DOMAIN, "tiered_handoff"):
+        return
+
+    @callback
+    def observe_automation_start(event: Event) -> None:
+        """Ensure an automation start event exists even without Recorder."""
+        # Ensure Core materializes the event and records it as context.origin_event
+        # even when neither Recorder nor a user listens for automation starts.
+
+    hass.bus.async_listen("automation_triggered", observe_automation_start)
+
+    async def handoff(call: ServiceCall) -> ServiceResponse:
+        # Core 2026.10 queues the automation start event before the first action.
+        await asyncio.sleep(0)
+        origin = call.context.origin_event
+        automation = origin.data.get("entity_id") if origin else None
+        sensor = call.data.get("sensor")
+        component = hass.data.get(AUTOMATIONS)
+        if (
+            call.context.user_id is not None
+            or origin is None
+            or origin.context is not call.context
+            or origin.event_type != "automation_triggered"
+            or not isinstance(automation, str)
+            or not automation.startswith("automation.")
+            or component is None
+            or component.get_entity(automation) is None
+            or not hass.states.is_state(automation, "on")
+            or "automation" in call.data
+            or not isinstance(sensor, str)
+            or not sensor.startswith("sensor.")
+            or not valid_entity_id(sensor)
+        ):
+            return {"identified": False, "sent": False}
+        entity = er.async_get(hass).async_get(sensor)
+        owner = hass.data[DOMAIN].get(entity.config_entry_id) if entity else None
+        if (
+            not isinstance(owner, ABCEmergencyCoordinator)
+            or entity is None
+            or entity.unique_id != f"{entity.config_entry_id}_nearest_incident"
+        ):
+            return {"identified": False, "sent": False}
+        return owner.handoffs.handle(automation, call, owner.data, owner.last_update_success)
+
+    hass.services.async_register(
+        DOMAIN, "tiered_handoff", handoff, supports_response=SupportsResponse.ONLY
+    )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -169,6 +230,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise
 
     hass.data[DOMAIN][entry.entry_id] = coordinator
+    _register_handoffs(hass)
 
     # Markers first, so the first state of each referencing entity names them (#255)
     await hass.config_entries.async_forward_entry_setups(entry, [Platform.GEO_LOCATION])

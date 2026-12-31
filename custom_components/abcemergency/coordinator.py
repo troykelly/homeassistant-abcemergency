@@ -104,6 +104,7 @@ from .exceptions import (
     PersonEntityNotFoundError,
 )
 from .feed_validation import ValidatedFeed, feature_id, geometry_valid, validate_search_feed
+from .handoff import Handoffs
 from .helpers import (
     bearing_to_direction,
     calculate_distance,
@@ -807,6 +808,7 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._persisted_scope_required = False
         self._verified_checkpoint = False
         self._malformed_feed: bool = False
+        self.handoffs = Handoffs()
         self._announced_warnings = AnnouncedWarnings()
         self._prepared_geometry_by_id: dict[str, tuple[list[StoredPolygon], list[object]]] = {}
         # Beside the entry above, only for a set with distant broken parts.
@@ -1413,6 +1415,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     def _reject_person_publication(self, publication: _PersonPublication) -> None:
         """Republish the previously accepted positives without confirming a clear."""
+        # A state listener can already have queued the candidate before the
+        # next location check fails. Reserve its numbers, not its observations.
+        if publication.announcements is not None:
+            self._announced_warnings.reserve_published_numbers(publication.announcements)
         self._last_successful_feed_check = publication.last_feed_check
         self.data = self._unavailable_person_snapshot(publication.previous)
         self._announced_warnings.interrupt()
@@ -1462,11 +1468,6 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
                         self._check_person_dispatch()
                         self._record_new_incidents(self.data, dispatch_containment=True)
                     except _PersonSourceChanged:
-                        # State entities already exposed the candidate's
-                        # number, even though its remaining events were stale.
-                        self._announced_warnings.reserve_published_numbers(
-                            publication.announcements
-                        )
                         self._reject_person_publication(publication)
                         self.async_update_listeners()
                     else:
@@ -1592,6 +1593,10 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
             publication = self._person_publication
             announcements = publication.announcements if publication is not None else None
             marked = (announcements or self._announced_warnings).mark(data)
+            if not marked.feed_incomplete and marked.handoff_id is None:
+                # An authoritative clear retires queued selections, but not
+                # receipts for mobile actions that have already started.
+                self.handoffs.selected.clear()
             if (
                 self._publication_cancelled or self._state_publication_pending
             ) and self._publish_lock.locked():

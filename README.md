@@ -223,8 +223,8 @@ other examples use similar names. Updates do not change copies.
 The separate **ABC Emergency - Tiered Notifications** blueprint now sends
 same-tier replacements and newly covering warnings, but only after you
 re-import it: copies imported earlier still miss them and can repeat alerts
-after an outage. It describes one selected warning at a time. Keep other
-warnings enabled. See [Tiered Notifications limits](docs/automations.md#tiered-notifications-by-warning-level).
+after an outage. A complete check can also announce a second warning
+while the first stays selected. Keep other warnings enabled. See [Tiered Notifications limits](docs/automations.md#tiered-notifications-by-warning-level).
 
 ### Family Member Safety Alert
 

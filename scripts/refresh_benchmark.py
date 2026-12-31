@@ -513,7 +513,14 @@ def _snapshot(
     states = {
         state.entity_id: [
             None if state.attributes.get("device_class") == "timestamp" else state.state,
-            _without_clock(dict(state.attributes)),
+            # A one-refresh notification batch is not stable incident state.
+            _without_clock(
+                {
+                    k: v
+                    for k, v in state.attributes.items()
+                    if k not in {"secondary_notices", "handoff_id"}
+                }
+            ),
         ]
         for state in hass.states.async_all()
         if _is_benchmark_entity(state.entity_id)

@@ -45,10 +45,16 @@ if TYPE_CHECKING:
 class TestSensorDescriptions:
     """Test sensor entity descriptions."""
 
-    def test_recorder_excludes_incident_payload_lists_only(self) -> None:
-        """Keep bulky attributes live without repeating them in Recorder rows."""
+    def test_recorder_excludes_incident_payload_and_private_run_token(self) -> None:
+        """Keep published payloads and opaque entry lifetime out of history."""
         assert ABCEmergencySensor._unrecorded_attributes == frozenset(
-            {"incidents", "notification_incident", "warning_age_seconds", "warning_age_text"}
+            {
+                "incidents",
+                "notification_incident",
+                "handoff_id",
+                "warning_age_seconds",
+                "warning_age_text",
+            }
         )
         assert "direction" in ABCEmergencyPersonSensor._unrecorded_attributes
 

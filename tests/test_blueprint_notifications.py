@@ -319,13 +319,17 @@ async def test_tiered_containing_red_outside_radius_beats_nearer_advice(
         calls = await _setup_tiered(hass, zone_entry, mode)
         await feed.poll(_response(ADVICE_FLOOD, CONTAINING_RED))
 
-    assert len(calls) == 1, _messages(calls)
-    title, message = _messages(calls)[0]
+    messages = _messages(calls)
+    assert len(messages) == 2, messages
+    title, message = messages[0]
     assert title == "EMERGENCY WARNING"
     assert "Blue Mountains fire" in message
     assert "includes your location" in message
     assert _km(RED_LAT) in message
     assert "Neutral Bay" not in message
+    assert messages[1][0] == "Emergency Advice"
+    assert "Flood Advice Neutral Bay" in messages[1][1]
+    assert "includes your location" not in messages[1][1]
 
 
 @pytest.mark.parametrize("mode", MODES)

@@ -1,0 +1,37 @@
+tiered_handoff:
+  name: Check or record a tiered notification action
+  description: >-
+    For the Tiered Notifications blueprint only. Returns sent for the calling
+    automation. This records an action return, not delivery to a device.
+  fields:
+    sensor:
+      name: Nearest incident
+      description: The ABC Emergency sensor that published this notice.
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              integration: abcemergency
+    number:
+      name: Notice number
+      description: The publication token from the triggering snapshot.
+      required: true
+      selector:
+        text:
+    acknowledge:
+      name: Record success
+      description: Set only after the notify action returns successfully.
+      required: true
+      selector:
+        boolean:
+    secondary:
+      name: Request secondary offers
+      description: Request the bounded list of secondary warnings.
+      selector:
+        boolean:
+    claim:
+      name: Offer token
+      description: The token from the offer issued to this run.
+      selector:
+        text:

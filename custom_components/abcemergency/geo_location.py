@@ -412,7 +412,7 @@ class ABCEmergencyGeoLocationManager:
     @callback
     def async_update(self) -> None:
         """Update geo location entities based on current data."""
-        if self._coordinator.data is None:
+        if self._coordinator.data is None or self._coordinator.setup_halted is True:
             return
 
         by_id = self._index.lookup(self._coordinator.data)
@@ -485,6 +485,7 @@ async def async_setup_entry(
         async_add_entities: Callback to add entities.
     """
     coordinator: ABCEmergencyCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator.track_setup_hook()
 
     # Generate instance-specific source for map filtering
     instance_source = _get_instance_source(entry)

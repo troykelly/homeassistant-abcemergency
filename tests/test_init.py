@@ -113,7 +113,8 @@ class TestAsyncSetupEntry:
             # Markers first, so referencing entities can name them (#255)
             assert mock_forward.call_args_list == [
                 call(entry, [Platform.GEO_LOCATION]),
-                call(entry, [Platform.SENSOR, Platform.BINARY_SENSOR]),
+                call(entry, [Platform.SENSOR]),
+                call(entry, [Platform.BINARY_SENSOR]),
             ]
 
     async def test_setup_creates_coordinator_zone_mode(

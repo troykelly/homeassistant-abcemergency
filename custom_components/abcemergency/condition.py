@@ -63,15 +63,20 @@ if HAS_CLASS_CONDITION_API:
         def _async_check(self, **kwargs: Unpack[ConditionCheckParams]) -> bool:
             """Read the latest snapshot only; Core 2026.10 calls this on the condition itself."""
             coordinator = self._coordinator()
-            data = coordinator.data
+            interrupted = coordinator.setup_interrupted is True
+            data = coordinator.interrupted_setup_data if interrupted else coordinator.data
             if data is None:
                 raise ConditionErrorMessage("currently_covered", "no data snapshot available")
-            if not coordinator.last_update_success:
+            if not interrupted and not coordinator.last_update_success:
                 raise ConditionErrorMessage(
                     "currently_covered", "latest feed update failed; coverage unknown"
                 )
             if (
-                not coordinator.coverage_config_current
+                not (
+                    coordinator.coverage_settings_match
+                    if interrupted
+                    else coordinator.coverage_config_current
+                )
                 or not data.location_available
                 or coordinator.instance_type == INSTANCE_TYPE_STATE
             ):
@@ -85,6 +90,10 @@ if HAS_CLASS_CONDITION_API:
             ):
                 return True
             # A missing match on a partial poll must not satisfy a NOT condition.
+            if interrupted:
+                raise ConditionErrorMessage(
+                    "currently_covered", "setup interrupted; coverage unknown"
+                )
             if data.feed_incomplete:
                 raise ConditionErrorMessage(
                     "currently_covered", "incomplete feed; coverage unknown"

@@ -42,6 +42,7 @@ from homeassistant.core import (
     callback,
 )
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.entity_platform import current_platform
 from homeassistant.helpers.json import json_bytes
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
@@ -839,6 +840,8 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self.setup_interrupted = False
         self.interrupted_setup_data: CoordinatorData | None = None
         self.setup_forwarding: asyncio.Task[bool] | None = None
+        self.setup_hooks: set[asyncio.Task[object]] = set()
+        self.started_setup_domains: set[str] = set()
         self.expected_setup_entities: dict[str, set[str | None]] = {}
         # Absence of unchanged markers from complete checks (#124). Saved with
         # the history above, never in a store of its own.
@@ -906,11 +909,12 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
     @property
     def coverage_config_current(self) -> bool:
         """Whether this coordinator still describes the entry's coverage settings."""
-        return (
-            self._is_current_entry()
-            and self._entry.data is self._setup_data
-            and self._entry.options is self._setup_options
-        )
+        return self._is_current_entry() and self.coverage_settings_match
+
+    @property
+    def coverage_settings_match(self) -> bool:
+        """Whether the stored inputs still describe the same coverage."""
+        return self._entry.data is self._setup_data and self._entry.options is self._setup_options
 
     @property
     def instance_type(self) -> Literal["state", "zone", "person"]:
@@ -1248,11 +1252,24 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         await asyncio.shield(self._history_retirement)
 
     @callback
+    def track_setup_hook(self) -> None:
+        """Remember the actual hook task, which Core shields from its timeout."""
+        if (platform := current_platform.get()) is not None:
+            self.started_setup_domains.add(platform.domain)
+        if (task := asyncio.current_task()) is not None:
+            self.setup_hooks.add(task)
+
+    @property
+    def setup_halted(self) -> bool:
+        """Whether interrupted setup has stopped, rather than actively recovering."""
+        return self.setup_interrupted and self._history_removed
+
+    @callback
     def async_add_listener(
         self, update_callback: CALLBACK_TYPE, context: object = None
     ) -> Callable[[], None]:
         """Do not let a late first listener restart polling after shutdown."""
-        if self.setup_interrupted and self._history_removed:
+        if self.setup_halted:
             return lambda: None
         return super().async_add_listener(update_callback, context)
 

@@ -28,7 +28,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_component import DATA_INSTANCES
-from homeassistant.helpers.entity_platform import SLOW_SETUP_MAX_WAIT, async_get_platforms
+from homeassistant.helpers.entity_platform import EntityPlatform, async_get_platforms
 from homeassistant.util import slugify
 
 from ._attempt_lifecycle import async_withdraw_attempt_owner
@@ -86,15 +86,15 @@ PLATFORMS: list[Platform] = [
 ]
 
 
-def _attached_platforms(hass: HomeAssistant, entry: ConfigEntry) -> list[Platform]:
+def _attached_platforms(hass: HomeAssistant, entry: ConfigEntry) -> dict[Platform, EntityPlatform]:
     """Read Core's unload membership, which includes platforms with zero entities."""
     components = hass.data.get(DATA_INSTANCES, {})
-    return [
-        domain
+    return {
+        domain: component._platforms[entry.entry_id]
         for domain in PLATFORMS
         if (component := components.get(domain)) is not None
         and entry.entry_id in component._platforms
-    ]
+    }
 
 
 async def _async_detach_interrupted(
@@ -102,14 +102,27 @@ async def _async_detach_interrupted(
 ) -> bool:
     """Do the targeted cleanup that Core skips for SETUP_ERROR."""
     task = owner.setup_forwarding
-    if task is None or not task.done() or task.cancelled() or not task.result():
+    if task is None or not task.done() or any(not hook.done() for hook in owner.setup_hooks):
         return False
+    attached = _attached_platforms(hass, entry)
+    # A shielded hook may not yet have reached the integration at all. Until
+    # it identifies itself it could still look up a replacement coordinator.
+    if any(
+        not platform._setup_complete and domain not in owner.started_setup_domains
+        for domain, platform in attached.items()
+    ):
+        return False
+    # When Core times out a shielded hook, it skips its entity-add wait. The
+    # completed hooks can no longer append tasks, but their adds may still run.
+    if any(not add.done() for platform in attached.values() for add in platform._tasks):
+        return False
+    for platform in attached.values():
+        platform.async_cancel_retry_setup()
     await async_withdraw_attempt_owner(hass, entry)
     await async_stop_marker_retirement(hass, entry.entry_id)
     await owner.async_retire_history()
     await owner.async_shutdown()
     await async_close_entry_journal(hass, entry)
-    attached = _attached_platforms(hass, entry)
     if attached and not await hass.config_entries.async_unload_platforms(entry, attached):
         return False
     return not _attached_platforms(hass, entry) and not any(
@@ -125,18 +138,23 @@ async def _async_forward_setup(
     """Keep Core's forwarding waits alive when their initiating caller goes away."""
 
     async def forward() -> bool:
-        start = hass.loop.time()
-        try:
-            await hass.config_entries.async_forward_entry_setups(entry, list(domains))
-        except Exception:
-            # Core gathers the group; an exception need not mean its siblings exited.
-            _LOGGER.exception("ABC Emergency platform forwarding failed")
-            return False
-        # On an inner Core timeout its shielded platform task can still run.
-        # Don't replace an owner if forwarding lasted long enough for that to occur.
-        elapsed: float = hass.loop.time() - start
-        limit: float = SLOW_SETUP_MAX_WAIT
-        return elapsed < limit
+        # With a single domain per call, an exception can't abandon a sibling
+        # inside Core's gather. Our gather settles every domain before returning.
+        results = await asyncio.gather(
+            *(
+                hass.config_entries.async_forward_entry_setups(entry, [domain])
+                for domain in domains
+            ),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                _LOGGER.error("ABC Emergency platform forwarding failed", exc_info=result)
+        return not any(isinstance(result, BaseException) for result in results) and all(
+            platform._setup_complete
+            for domain, platform in _attached_platforms(hass, entry).items()
+            if domain in domains
+        )
 
     task = owner.setup_forwarding = hass.async_create_task(forward())
     return await asyncio.shield(task)
@@ -281,6 +299,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise
 
     coordinator.setup_forwarding = None
+    coordinator.setup_hooks.clear()
     if recovering:
         coordinator.interrupted_setup_data = None
         coordinator.setup_interrupted = False

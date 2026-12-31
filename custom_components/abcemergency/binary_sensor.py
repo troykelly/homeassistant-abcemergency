@@ -509,6 +509,7 @@ async def async_setup_entry(
         async_add_entities: Callback to add entities.
     """
     coordinator: ABCEmergencyCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator.track_setup_hook()
 
     entity_class = (
         ABCEmergencyPersonBinarySensor

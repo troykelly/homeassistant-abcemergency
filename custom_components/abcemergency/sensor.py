@@ -678,6 +678,7 @@ async def async_setup_entry(
         async_add_entities: Callback to add entities.
     """
     coordinator: ABCEmergencyCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator.track_setup_hook()
     instance_type = entry.data.get(CONF_INSTANCE_TYPE, INSTANCE_TYPE_STATE)
 
     # Determine which sensors to create

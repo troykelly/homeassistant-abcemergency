@@ -1765,6 +1765,11 @@ class TestDisconnectDuringRealSetup:
         finally:
             unsubscribe()
         assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
+        data_check_id = er.async_get(hass).async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.entry_id}_data_check"
+        )
+        assert data_check_id is not None
+        assert hass.states.get(data_check_id).state == "failed"
         # A normal return does not rule out a timed-out Core platform task that
         # can still run. Do not replace its coordinator on another retry.
         coordinator = hass.data[DOMAIN][entry.entry_id]
@@ -1894,6 +1899,7 @@ class TestDisconnectDuringRealSetup:
                 assert (
                     entity_state(entry, "sensor", "last_successful_feed_check") == STATE_UNAVAILABLE
                 )
+                assert entity_state(entry, "sensor", "data_check") == "failed"
                 fetched = fetch.await_count
                 await coordinator.async_refresh()
                 assert fetch.await_count == fetched
@@ -1911,6 +1917,7 @@ class TestDisconnectDuringRealSetup:
                     for item in er.async_entries_for_config_entry(registry, entry.entry_id)
                 }
                 assert entity_state(entry, "binary_sensor", "emergency_warning") == STATE_OFF
+                assert entity_state(entry, "sensor", "data_check") == "complete"
                 assert await hass.config_entries.async_unload(entry.entry_id)
                 if _is_open(hass, flow_id):
                     hass.config_entries.flow.async_abort(flow_id)

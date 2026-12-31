@@ -16,6 +16,7 @@ from homeassistant.helpers.typing import ConfigType
 from .warning_location import (
     CONF_CONFIG_ENTRY_ID,
     CONF_EVENT_TYPE,
+    is_monitored_point,
     location_entry_id,
     validate_location,
 )
@@ -70,6 +71,8 @@ if HAS_CLASS_TRIGGER_API:
                 if self._event_type is not None and data.get(CONF_EVENT_TYPE) != self._event_type:
                     return
                 if self._require_escalation and data.get("escalated") is not True:
+                    return
+                if not is_monitored_point(self._hass, self._entry_id):
                     return
                 run_action(dict(data), f"ABC Emergency {self._event_name}")
 

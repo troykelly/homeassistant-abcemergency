@@ -14,7 +14,12 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, INSTANCE_TYPE_PERSON, INSTANCE_TYPE_STATE
 from .coordinator import ABCEmergencyCoordinator
-from .warning_location import CONF_EVENT_TYPE, location_entry_id, validate_location
+from .warning_location import (
+    CONF_EVENT_TYPE,
+    is_monitored_point,
+    location_entry_id,
+    validate_location,
+)
 
 try:
     from typing import Unpack
@@ -60,7 +65,8 @@ if HAS_CLASS_CONDITION_API:
                     "currently_covered", "latest feed update failed; coverage unknown"
                 )
             if (
-                not coordinator.coverage_config_current
+                not is_monitored_point(self._hass, self._entry_id)
+                or not coordinator.coverage_config_current
                 or not data.location_available
                 or coordinator.instance_type == INSTANCE_TYPE_STATE
             ):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -12,7 +13,9 @@ import voluptuous as vol
 import yaml
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.helpers.typing import ConfigType
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
 
 from custom_components.abcemergency import condition as condition_module
 from custom_components.abcemergency import trigger as trigger_module
@@ -24,8 +27,8 @@ if not (trigger_module.HAS_CLASS_TRIGGER_API and condition_module.HAS_CLASS_COND
     )
 
 from homeassistant.exceptions import ConditionErrorMessage
-from homeassistant.helpers.condition import ConditionConfig
-from homeassistant.helpers.trigger import TriggerConfig
+from homeassistant.helpers.condition import Condition, ConditionConfig
+from homeassistant.helpers.trigger import Trigger, TriggerConfig
 
 from custom_components.abcemergency.const import DOMAIN
 from custom_components.abcemergency.device import (
@@ -91,16 +94,18 @@ async def test_reject_non_location(hass: HomeAssistant, key: str, domain: str, m
     entry = MockConfigEntry(domain=domain, data={"instance_type": mode})
     entry.add_to_hass(hass)
     device = async_get_or_create_entry_device(hass, entry)
-    operations = {
+    operations: dict[str, type[Trigger] | type[Condition]] = {
         **await trigger_module.async_get_triggers(hass),
         **await condition_module.async_get_conditions(hass),
     }
-    for options in (
-        {"config_entry_id": entry.entry_id},
-        {"monitored_location_device_id": device.id},
-    ):
+    options = {"monitored_location_device_id": device.id}
+    with pytest.raises(vol.Invalid, match="Zone or Person"):
+        await operations[key].async_validate_config(hass, {"options": options})
+    if domain != DOMAIN or mode != "state":
         with pytest.raises(vol.Invalid, match="Zone or Person"):
-            await operations[key].async_validate_config(hass, {"options": options})
+            await operations[key].async_validate_config(
+                hass, {"options": {"config_entry_id": entry.entry_id}}
+            )
 
 
 async def test_reject_stale_or_foreign_device(hass: HomeAssistant) -> None:
@@ -124,27 +129,89 @@ async def test_location_round_trip(hass: HomeAssistant, mode: str) -> None:
     entry = MockConfigEntry(domain=DOMAIN, data={"instance_type": mode})
     entry.add_to_hass(hass)
     device = async_get_or_create_entry_device(hass, entry)
-    for key, operation in {
+    operations: dict[str, type[Trigger] | type[Condition]] = {
         **await trigger_module.async_get_triggers(hass),
         **await condition_module.async_get_conditions(hass),
-    }.items():
+    }
+    for key, operation in operations.items():
         for options in (
             {"config_entry_id": entry.entry_id},
             {"monitored_location_device_id": device.id},
         ):
-            config = {"options": options}
+            config: ConfigType = {"options": options, "target": {"device_id": ["saved-target"]}}
             assert await operation.async_validate_config(hass, config) == config
-            wrapped = (
-                ConditionConfig(options=options)
-                if key == "currently_covered"
-                else TriggerConfig(key=key, options=options)
+            if key == "currently_covered":
+                config["condition"] = f"{DOMAIN}.{key}"
+            else:
+                config["platform"] = f"{DOMAIN}.{key}"
+            saved = deepcopy(config)
+            assert await operation.async_validate_complete_config(hass, config) == saved
+            assert config == saved
+            instance = (
+                operation(hass, ConditionConfig(options=options))
+                if issubclass(operation, Condition)
+                else operation(hass, TriggerConfig(key=key, options=options))
             )
-            assert operation(hass, wrapped)._entry_id == entry.entry_id
+            assert vars(instance)["_entry_id"] == entry.entry_id
     assert (
         device.model_id
         == device_info_for_entry(entry)["model_id"]
         == "abc_emergency_monitored_point"
     )
+
+
+@pytest.mark.parametrize("mode", ["deleted", "state"])
+@pytest.mark.parametrize("key", ["warning_entered", "warning_escalated", "currently_covered"])
+async def test_obsolete_legacy_location_keeps_automation_enabled(
+    hass: HomeAssistant, mode: str, key: str
+) -> None:
+    """Keep saved targets and unrelated triggers; never act on an obsolete location."""
+    entry_id = "obsolete-entry"
+    if mode == "state":
+        MockConfigEntry(
+            domain=DOMAIN, entry_id=entry_id, data={"instance_type": "state"}
+        ).add_to_hass(hass)
+    unrelated_event = "test_unrelated_trigger"
+    triggers: list[ConfigType] = [{"trigger": "event", "event_type": unrelated_event}]
+    conditions: list[ConfigType] = []
+    options = {"config_entry_id": entry_id}
+    target = {"device_id": ["saved-target"]}
+    if key == "currently_covered":
+        # A coordinator left over from before the change is not proof of no coverage.
+        hass.data[DOMAIN] = {entry_id: _coordinator(_snapshot([]))}
+        conditions.append(
+            {
+                "condition": "not",
+                "conditions": [
+                    {"condition": f"{DOMAIN}.{key}", "options": options, "target": target}
+                ],
+            }
+        )
+    else:
+        triggers.append({"trigger": f"{DOMAIN}.{key}", "options": options, "target": target})
+    config = {
+        "id": "saved_mixed",
+        "alias": "Saved mixed",
+        "triggers": triggers,
+        "conditions": conditions,
+        "actions": [{"action": "test.notify"}],
+    }
+    saved = deepcopy(config)
+    calls = async_mock_service(hass, "test", "notify")
+    assert await async_setup_component(hass, "automation", {"automation": [config]})
+    await hass.async_block_till_done()
+
+    assert (state := hass.states.get("automation.saved_mixed")) is not None
+    assert state.state == "on"
+    assert config == saved
+    for event in (ENTERED_EVENT, SEVERITY_EVENT):
+        hass.bus.async_fire(event, _event_payload(entry_id, "obsolete-warning"))
+    await hass.async_block_till_done()
+    assert not calls
+
+    hass.bus.async_fire(unrelated_event)
+    await hass.async_block_till_done()
+    assert len(calls) == (0 if conditions else 1)
 
 
 def test_selector_metadata() -> None:

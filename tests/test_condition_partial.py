@@ -141,8 +141,6 @@ async def _listen(
     hass: HomeAssistant,
     trigger: dict[str, object],
     hazard: str | None = None,
-    *,
-    enabled: bool = True,
 ) -> list[str]:
     """Run one automation behind the condition and one behind its negation."""
     options: dict[str, object] = {"config_entry_id": "watched"}
@@ -176,7 +174,7 @@ async def _listen(
     await hass.async_block_till_done()
     for name in conditions:
         state = hass.states.get(f"automation.{name}")
-        assert state is not None and state.state == ("on" if enabled else "unavailable")
+        assert state is not None and state.state == "on"
     return ran
 
 
@@ -1031,7 +1029,7 @@ async def test_location_loss_does_not_hide_reported_warning(
 
 async def test_state_entry_has_no_point_to_check(hass: HomeAssistant, feed: Feed) -> None:
     await _add_entry(hass, {CONF_INSTANCE_TYPE: INSTANCE_TYPE_STATE, CONF_STATE: "nsw"})
-    ran = await _listen(hass, {"trigger": "event", "event_type": RUN}, enabled=False)
+    ran = await _listen(hass, {"trigger": "event", "event_type": RUN})
     hass.bus.async_fire(RUN)
     await hass.async_block_till_done()
     assert not ran

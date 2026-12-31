@@ -17,7 +17,7 @@ Import these ready-to-use blueprints with one click:
 
 ### Proximity Blueprints
 
-> **Tiered Notifications: re-import it.** Copies imported before the #286 fix can stay silent when a different warning at the same tier is selected or a warning starts covering your monitored location. Updating the integration does not update an imported blueprint. The current version still describes only one selected warning. Do not rely on it as your only alert. See the [Tiered Notifications limits](#tiered-notifications-by-warning-level).
+> **Tiered Notifications: re-import it.** Copies imported before the #286 fix can stay silent when a different warning at the same tier is selected or a warning starts covering your monitored location. Updating the integration does not update an imported blueprint. After a complete check, the current blueprint can announce a second warning even if the selected warning does not change. Do not rely on it as your only alert. See the [Tiered Notifications limits](#tiered-notifications-by-warning-level).
 
 | Blueprint | Description | Import |
 |-----------|-------------|--------|

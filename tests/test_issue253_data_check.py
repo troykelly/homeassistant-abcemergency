@@ -11,16 +11,17 @@ import json
 from collections.abc import Generator
 from datetime import timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
-from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
+from homeassistant.config_entries import ConfigEntry, ConfigEntryDisabler, ConfigEntryState
 from homeassistant.const import (
     CONF_LATITUDE,
     CONF_LONGITUDE,
     EVENT_HOMEASSISTANT_START,
     EntityCategory,
+    Platform,
 )
 from homeassistant.core import (
     CoreState,
@@ -30,7 +31,13 @@ from homeassistant.core import (
     State,
     callback,
 )
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity_platform import (
+    AddEntitiesCallback,
+    EntityPlatform,
+    async_get_platforms,
+)
 from homeassistant.helpers.translation import async_get_translations
 from homeassistant.loader import DATA_CUSTOM_COMPONENTS
 from pytest_homeassistant_custom_component.common import (
@@ -40,6 +47,7 @@ from pytest_homeassistant_custom_component.common import (
     async_test_home_assistant,
 )
 
+from custom_components.abcemergency import binary_sensor, sensor
 from custom_components.abcemergency.const import (
     CONF_INSTANCE_TYPE,
     CONF_PERSON_ENTITY_ID,
@@ -53,6 +61,7 @@ from custom_components.abcemergency.const import (
 )
 from custom_components.abcemergency.coverage_status import Coverage
 from custom_components.abcemergency.data_check import current_data_check
+from custom_components.abcemergency.diagnostics import async_get_config_entry_diagnostics
 from custom_components.abcemergency.exceptions import (
     ABCEmergencyAPIError,
     ABCEmergencyConnectionError,
@@ -1029,6 +1038,304 @@ async def test_overlapping_refreshes_end_on_the_last_result(
     await second
     await hass.async_block_till_done()
     assert _status(hass, entry) == ("failed", None)
+
+
+@pytest.mark.parametrize(
+    "failure", ["markers", "timeout", "late_add", "slow_success", "cold_import"]
+)
+async def test_interrupted_platform_forwarding_failure(
+    hass: HomeAssistant, feed: Feed, failure: str
+) -> None:
+    """Only actual pending forwarding prevents replacement (#502)."""
+    entry = _entry(INSTANCE_TYPE_STATE)
+    entry.add_to_hass(hass)
+    release, reached = asyncio.Event(), asyncio.Event()
+    release_add, add_reached = asyncio.Event(), asyncio.Event()
+    setup_binary = binary_sensor.async_setup_entry
+    add_entities = EntityPlatform.async_add_entities
+    forward = hass.config_entries.async_forward_entry_setups
+
+    async def hold_binary(
+        core: HomeAssistant, target: ConfigEntry, add: AddEntitiesCallback
+    ) -> None:
+        reached.set()
+        await release.wait()
+        await setup_binary(core, target, add)
+
+    async def fail_forward(target: ConfigEntry, domains: list[Platform]) -> None:
+        if failure == "markers":
+            raise RuntimeError("synthetic forwarding failure")
+        if failure == "cold_import":
+            reached.set()
+            await release.wait()
+        if failure == "slow_success":
+            await asyncio.sleep(0.35)
+        await forward(target, domains)
+
+    async def hold_add(platform: EntityPlatform, *args: object, **kwargs: object) -> None:
+        if (
+            failure == "late_add"
+            and platform.config_entry is entry
+            and platform.domain == "binary_sensor"
+        ):
+            add_reached.set()
+            await release_add.wait()
+        await add_entities(platform, *args, **kwargs)
+
+    try:
+        if failure == "slow_success":
+            # Import delay exceeds the inner deadline but the hook itself does not.
+            with (
+                patch.object(hass.config_entries, "async_forward_entry_setups", fail_forward),
+                patch("homeassistant.helpers.entity_platform.SLOW_SETUP_MAX_WAIT", 0.25),
+            ):
+                assert await hass.config_entries.async_setup(entry.entry_id)
+            return
+        if failure in ("timeout", "late_add"):
+            with (
+                patch.object(binary_sensor, "async_setup_entry", hold_binary),
+                patch.object(EntityPlatform, "async_add_entities", hold_add),
+                patch("homeassistant.helpers.entity_platform.SLOW_SETUP_MAX_WAIT", 0.25),
+            ):
+                assert not await hass.config_entries.async_setup(entry.entry_id)
+                assert reached.is_set()
+                owner = hass.data[DOMAIN][entry.entry_id]
+                assert not await hass.config_entries.async_reload(entry.entry_id)
+                assert hass.data[DOMAIN][entry.entry_id] is owner
+                if failure == "late_add":
+                    release.set()
+                    async with asyncio.timeout(10):
+                        await add_reached.wait()
+                    assert not await hass.config_entries.async_reload(entry.entry_id)
+                    assert hass.data[DOMAIN][entry.entry_id] is owner
+                    release_add.set()
+        else:
+            with patch.object(hass.config_entries, "async_forward_entry_setups", fail_forward):
+                if failure == "cold_import":
+                    setup = asyncio.create_task(hass.config_entries.async_setup(entry.entry_id))
+                    async with asyncio.timeout(10):
+                        await reached.wait()
+                    setup.cancel()
+                    await asyncio.gather(setup, return_exceptions=True)
+                    release.set()
+                    await hass.async_block_till_done()
+                else:
+                    assert not await hass.config_entries.async_setup(entry.entry_id)
+        owner = hass.data[DOMAIN][entry.entry_id]
+        assert entry.state is ConfigEntryState.SETUP_ERROR
+        release.set()
+        await hass.async_block_till_done()
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        assert hass.data[DOMAIN][entry.entry_id] is not owner
+        assert _status(hass, entry) == ("complete", None)
+    finally:
+        release.set()
+        release_add.set()
+        await hass.async_block_till_done()
+        if entry.state is ConfigEntryState.LOADED:
+            await hass.config_entries.async_unload(entry.entry_id)
+        elif (owner := hass.data[DOMAIN].get(entry.entry_id)) is not None:
+            await owner.async_shutdown()
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        "status",
+        "warning",
+        "pending",
+        "reload",
+        "unload",
+        "missing",
+        "foreign",
+        "disabled",
+        "toggle",
+    ],
+)
+async def test_interrupted_platform_setup(
+    hass: HomeAssistant,
+    feed: Feed,
+    hass_storage: dict[str, object],
+    check: str,
+) -> None:
+    """A cancelled setup must not clear a warning or orphan platforms on reload (#502)."""
+    sibling = _entry(INSTANCE_TYPE_STATE, state="tas")
+    await _setup(hass, sibling)
+    sibling_owner = hass.data[DOMAIN][sibling.entry_id]
+    entry = _entry(INSTANCE_TYPE_STATE)
+    entry.add_to_hass(hass)
+    if check == "disabled":
+        disabled = er.async_get(hass).async_get_or_create(
+            "binary_sensor",
+            DOMAIN,
+            f"{entry.entry_id}_emergency_warning",
+            config_entry=entry,
+            disabled_by=er.RegistryEntryDisabler.USER,
+        )
+        assert disabled.disabled
+    history_key = f"{DOMAIN}_seen_incidents_{entry.entry_id}"
+    saved_history = {"prior-warning": "2999-01-01T00:00:00+00:00"}
+    hass_storage[history_key] = {
+        "version": 2,
+        "minor_version": 1,
+        "key": history_key,
+        "data": {"seen_incidents": saved_history},
+    }
+    feed.answers["nsw"] = _response(_emergency(text="Emergency"))
+    started, release = asyncio.Event(), asyncio.Event()
+    held_platform = sensor if check == "toggle" else binary_sensor
+    setup_platform = held_platform.async_setup_entry
+
+    async def hold_after_add(
+        core: HomeAssistant, target: ConfigEntry, add: AddEntitiesCallback
+    ) -> None:
+        await setup_platform(core, target, add)
+        if target is entry and not started.is_set():
+            started.set()
+            await release.wait()
+
+    def registered() -> dict[str, str]:
+        return {
+            item.unique_id: item.entity_id
+            for item in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+        }
+
+    def devices() -> set[str]:
+        return {
+            device.id
+            for device in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+        }
+
+    with patch.object(held_platform, "async_setup_entry", hold_after_add):
+        setup = asyncio.create_task(hass.config_entries.async_setup(entry.entry_id))
+        try:
+            async with asyncio.timeout(10):
+                await started.wait()
+                while not (
+                    (warning := registered().get(f"{entry.entry_id}_emergency_warning"))
+                    and (check == "disabled" or hass.states.get(warning))
+                    and (check_id := registered().get(f"{entry.entry_id}_data_check"))
+                    and hass.states.get(check_id)
+                ):
+                    await asyncio.sleep(0)
+            if check != "disabled":
+                assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
+            before = registered()
+            before_devices = devices()
+            owner = hass.data[DOMAIN][entry.entry_id]
+            setup.cancel()
+            # Minimum Core consumes the cancellation; current Core propagates it.
+            await asyncio.gather(setup, return_exceptions=True)
+            assert entry.state is ConfigEntryState.SETUP_ERROR
+            if check == "pending":
+                async with asyncio.timeout(10):
+                    reloaded = await hass.config_entries.async_reload(entry.entry_id)
+                assert hass.data[DOMAIN][entry.entry_id] is owner
+                assert not reloaded
+                return
+            release.set()
+            await hass.async_block_till_done()
+            if check == "status":
+                assert _find(hass, entry, "data_check").state == "failed"
+                diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+                assert diagnostics["last_refresh_succeeded"] is False
+                assert diagnostics["coverage_reason"] == "setup_interrupted"
+                assert diagnostics["counts_basis"] != "latest_check"
+                listener = Mock()
+                with patch.object(owner, "_schedule_refresh") as schedule:
+                    unsubscribe = owner.async_add_listener(listener)
+                    owner.async_update_listeners()
+                    listener.assert_not_called()
+                    unsubscribe()
+                    schedule.assert_not_called()
+                return
+            feed.answers["nsw"] = _response()
+            if check == "warning":
+                await _refresh(hass, entry)
+                assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
+                return
+            if check == "unload":
+                with patch.object(
+                    hass.config_entries, "async_unload_platforms", return_value=False
+                ):
+                    assert not await hass.config_entries.async_reload(entry.entry_id)
+                assert hass.data[DOMAIN][entry.entry_id] is owner
+                assert registered() == before
+                return
+            if check in ("missing", "foreign"):
+                forward = hass.config_entries.async_forward_entry_setups
+
+                async def partial_forward(target: ConfigEntry, domains: list[Platform]) -> None:
+                    if Platform.BINARY_SENSOR in domains and check == "missing":
+                        return
+                    await forward(target, domains)
+                    if Platform.BINARY_SENSOR in domains:
+                        platform = next(
+                            p
+                            for p in async_get_platforms(hass, DOMAIN)
+                            if p.config_entry is entry
+                            and p.domain == "binary_sensor"
+                            and p.entities
+                        )
+                        entity = next(iter(platform.entities.values()))
+                        entity.coordinator = owner
+
+                with patch.object(
+                    hass.config_entries, "async_forward_entry_setups", partial_forward
+                ):
+                    assert not await hass.config_entries.async_reload(entry.entry_id)
+                assert entry.state is ConfigEntryState.SETUP_ERROR
+                assert hass.data[DOMAIN][entry.entry_id].setup_interrupted
+                assert _find(hass, entry, "data_check").state == "failed"
+                return
+            if check == "toggle":
+                assert await hass.config_entries.async_set_disabled_by(
+                    entry.entry_id, ConfigEntryDisabler.USER
+                )
+                assert entry.state is ConfigEntryState.NOT_LOADED
+                assert await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+            else:
+                assert await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+            assert entry.state is ConfigEntryState.LOADED
+            assert hass.config_entries.async_get_entry(entry.entry_id) is entry
+            assert registered() == before
+            assert devices() == before_devices
+            replacement = hass.data[DOMAIN][entry.entry_id]
+            assert replacement is not owner
+            stored = hass_storage[history_key]
+            assert (
+                isinstance(stored, dict)
+                and stored["data"]["seen_incidents"].items() >= saved_history.items()
+            )
+            assert hass.data[DOMAIN][sibling.entry_id] is sibling_owner
+            assert _status(hass, sibling) == ("complete", None)
+            assert {
+                loaded_platform.domain
+                for loaded_platform in async_get_platforms(hass, DOMAIN)
+                if loaded_platform.config_entry is entry
+                and loaded_platform.entities
+                and all(
+                    getattr(entity, "coordinator", None) is replacement
+                    for entity in loaded_platform.entities.values()
+                )
+            } >= {"sensor", "binary_sensor"}
+            assert _find(hass, entry, "data_check").state == "complete"
+            if check == "disabled":
+                assert hass.states.get(disabled.entity_id) is None
+                return
+            assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "off"
+        finally:
+            release.set()
+            if not setup.done():
+                setup.cancel()
+                await asyncio.gather(setup, return_exceptions=True)
+            await hass.async_block_till_done()
+            for loaded in (entry, sibling):
+                if loaded.state is ConfigEntryState.LOADED:
+                    await hass.config_entries.async_unload(loaded.entry_id)
+            if entry.entry_id in hass.data[DOMAIN]:
+                await hass.data[DOMAIN][entry.entry_id].async_shutdown()
 
 
 async def test_cancelled_check_keeps_agreeing(hass: HomeAssistant, feed: Feed) -> None:

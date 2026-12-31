@@ -1037,6 +1037,18 @@ async def test_partial_feed_with_covering_warning_is_covered(
     assert await _passes(hass) == (True, False)
 
 
+@pytest.mark.parametrize("positive", [False, True])
+async def test_interrupted_platform_condition(
+    hass: HomeAssistant, feed: Feed, positive: bool
+) -> None:
+    """An interrupted owner may retain a positive, but cannot satisfy NOT (#502)."""
+    if positive:
+        feed.warnings = [_warning(BORDER)]
+    entry = await _add_zone(hass, BORDER)
+    await hass.data[DOMAIN][entry.entry_id].async_interrupt_setup()
+    assert await _passes(hass) == ((True, False) if positive else (False, False))
+
+
 async def test_partial_feed_with_only_another_hazard_is_unknown(
     hass: HomeAssistant, feed: Feed
 ) -> None:

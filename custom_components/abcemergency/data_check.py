@@ -82,6 +82,8 @@ def first_check_failure(coordinator: ABCEmergencyCoordinator) -> DataCheck:
 
 def current_data_check(coordinator: ABCEmergencyCoordinator) -> DataCheck:
     """Describe the last check of a loaded entry. The first match wins."""
+    if coordinator.setup_interrupted:
+        return FAILED
     if coordinator.check_overdue:
         return DataCheck("stale")
     coverage = assess_coverage(coordinator)

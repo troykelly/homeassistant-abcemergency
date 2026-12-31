@@ -429,6 +429,8 @@ class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
     @property
     def available(self) -> bool:
         """Unknown incomplete coverage is unavailable, never a false safe state."""
+        if self.coordinator.setup_interrupted is True:
+            return bool(self.is_on)
         if not super().available:
             return False
         if self.data.feed_incomplete:
@@ -442,7 +444,18 @@ class ABCEmergencyBinarySensor(ABCEmergencyEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool:
         """Return true if there is an active alert."""
+        if self.coordinator.setup_interrupted is True:
+            data = self.coordinator.interrupted_setup_data
+            return bool(data and data.location_available and self.entity_description.is_on_fn(data))
         return self.entity_description.is_on_fn(self.data)
+
+    @property
+    def data(self) -> CoordinatorData:
+        """Use the same retained snapshot for the warning and its attributes."""
+        snapshot: CoordinatorData | None = self.coordinator.interrupted_setup_data
+        if self.coordinator.setup_interrupted is True and snapshot is not None:
+            return snapshot
+        return super().data
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
@@ -496,6 +509,7 @@ async def async_setup_entry(
         async_add_entities: Callback to add entities.
     """
     coordinator: ABCEmergencyCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator.track_setup_hook()
 
     entity_class = (
         ABCEmergencyPersonBinarySensor
@@ -514,4 +528,5 @@ async def async_setup_entry(
             for description in CONTAINMENT_BINARY_SENSOR_DESCRIPTIONS
         )
 
+    coordinator.expected_setup_entities["binary_sensor"] = {entity.unique_id for entity in entities}
     async_add_entities(entities)

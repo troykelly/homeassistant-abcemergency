@@ -855,12 +855,7 @@ def _documented_event_automations() -> list[tuple[str, dict[str, object]]]:
     """Return each published automation that triggers on an integration event."""
     root = Path(__file__).parents[1]
     found: list[tuple[str, dict[str, object]]] = []
-    for name in (
-        "README.md",
-        "docs/automations.md",
-        "docs/containment-safety.md",
-        "docs/entities.md",
-    ):
+    for name in PUBLISHED_EVENT_BLOCKS:
         for block in re.findall(r"```yaml\n(.*?)```", (root / name).read_text(), re.S):
             if "event_type: abc_emergency_" not in block or "action:" not in block:
                 continue
@@ -868,7 +863,7 @@ def _documented_event_automations() -> list[tuple[str, dict[str, object]]]:
             if isinstance(parsed, dict):
                 parsed = parsed.get("automation", parsed)
             for item in parsed if isinstance(parsed, list) else [parsed]:
-                found.append((f"{name}: {item.get('alias')}", item))
+                found.append((f"{name}: {item.get('id', item.get('alias'))}", item))
     return found
 
 
@@ -883,7 +878,14 @@ def test_documented_event_automations_queue_simultaneous_events() -> None:
     """The default "single" mode runs only the first warning of a poll."""
     automations = _documented_event_automations()
 
-    assert len(automations) >= 20
+    assert sorted(label for label, _ in automations) == sorted(
+        [
+            f"{name}: {identity}"
+            for name, blocks in PUBLISHED_EVENT_BLOCKS.items()
+            for block in blocks
+            for identity in block
+        ]
+    )
     unsafe = [
         label
         for label, item in automations
@@ -995,34 +997,25 @@ def _queued_block_identities(block: str) -> tuple[str, ...]:
     return tuple(sorted(identities))
 
 
+PUBLISHED_EVENT_BLOCKS: dict[str, list[tuple[str, ...]]] = {
+    "README.md": [("New Emergency Incident",)],
+    "docs/automations.md": [
+        ("abc_emergency_new_incident",),
+        ("abc_emergency_new_bushfire", "abc_emergency_new_flood", "abc_emergency_new_storm"),
+        ("abc_emergency_new_incident_home_only",),
+        ("abc_emergency_new_incident_close",),
+        ("abc_emergency_serious_incident",),
+    ],
+    "docs/containment-safety.md": [],
+    "docs/entities.md": [],
+}
+
+
 def test_each_queued_example_states_the_queue_limits() -> None:
     """A copied example or blueprint must not read as lossless."""
     root = Path(__file__).parents[1]
-    expected: dict[str, list[tuple[str, ...]]] = {
-        "README.md": [("New Emergency Incident",)],
-        "docs/automations.md": [
-            ("abc_emergency_entered_polygon", "abc_emergency_exited_polygon"),
-            ("abc_emergency_entered_watch_and_act",),
-            ("abc_emergency_severity_deescalation", "abc_emergency_severity_escalation"),
-            ("abc_emergency_containment_comprehensive",),
-            ("abc_emergency_new_incident",),
-            ("abc_emergency_new_bushfire", "abc_emergency_new_flood", "abc_emergency_new_storm"),
-            ("abc_emergency_new_incident_home_only",),
-            ("abc_emergency_new_incident_close",),
-            ("abc_emergency_serious_incident",),
-        ],
-        "docs/containment-safety.md": [
-            ("abc_emergency_entered_zone",),
-            ("abc_emergency_exited_zone",),
-            ("abc_emergency_severity_escalated",),
-            ("abc_emergency_severity_deescalated",),
-            ("abc_emergency_containment_handler",),
-            ("abc_emergency_hvac_shutdown",),
-        ],
-        "docs/entities.md": [("Emergency Escalated While Inside",)],
-    }
     queued: dict[str, str] = {}
-    for name, identities in expected.items():
+    for name, identities in PUBLISHED_EVENT_BLOCKS.items():
         blocks = re.findall(r"```yaml\n(.*?)```", (root / name).read_text(), re.S)
         actual: list[tuple[str, ...]] = []
         for index, block in enumerate(blocks):
@@ -1057,6 +1050,7 @@ def test_each_queued_example_states_the_queue_limits() -> None:
     assert "event_type: abc_emergency_entered_polygon" in historical
     assert "mode: queued" in historical
     queued[historical_path.name] = historical
+    assert len(queued) == 11  # Six published blocks, four blueprints and Dad.
     for label, block in queued.items():
         lines = "\n".join(line.strip() for line in block.splitlines())
         assert QUEUE_WARNING in lines, label

@@ -991,33 +991,19 @@ If a dated update goes backwards, even after repeats without a usable update tim
 | `latitude` | float or none | Incident centroid latitude. None for a person entry |
 | `longitude` | float or none | Incident centroid longitude. None for a person entry |
 
-**Example automation:**
+**Check official warnings now. Disable copies of Emergency Escalated While Inside.**
+This withdrawn example had no YAML `id`. Look for the title **⚠️ EMERGENCY ESCALATED**.
+Also disable the [copy with the same alias](containment-safety.md#severity-escalation-alert)
+(ID `abc_emergency_severity_escalated`).
 
-```yaml
-automation:
-  - alias: "Emergency Escalated While Inside"
-    # Not every warning is certain to run: Home Assistant refuses runs above max,
-    # and waiting runs are lost at a restart. Check the warning entities too.
-    mode: queued
-    max: 100
-    trigger:
-      - platform: event
-        event_type: abc_emergency_containment_severity_changed
-        event_data:
-          escalated: true
-    action:
-      - service: notify.mobile_app_phone
-        data:
-          title: "⚠️ EMERGENCY ESCALATED"
-          message: >
-            {{ trigger.event.data.headline }} has escalated from
-            {{ trigger.event.data.previous_alert_text }} to
-            {{ trigger.event.data.new_alert_text }}!
-            You are INSIDE this emergency zone.
-          data:
-            priority: critical
-            channel: alarm
-```
+Neither copy checks `config_entry_id`. An event for entry B can tell the phone
+owner for entry A that they are inside B’s warning area. Messages can reveal
+private incident details. Copies with an ID can also leave saved traces.
+Disabling automations does not erase earlier messages or traces. Updates do
+not change copies. Keep independent warning channels active.
+
+Home Assistant refuses runs above `max` and drops queued runs on restart.
+Check warning entities too.
 
 ---
 

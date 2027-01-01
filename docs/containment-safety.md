@@ -45,6 +45,14 @@ This matters because:
 
 One-click import these safety blueprints into your Home Assistant:
 
+**Check official warnings now. Do not import ABC Emergency - Entered Zone Alert or ABC Emergency - Severity Escalation Alert.**
+Disable automations that already use either blueprint. The selected device does
+not limit which entry can trigger a notification. Updates do not change or
+disable installed copies. See the [containment copy notice](#entered-emergency-zone-alert).
+Check older **ABC Emergency - Exited Zone Alert** automations too. Disable
+unfiltered copies. This notice does not apply if the exit trigger filters
+`config_entry_id` to the intended entry.
+
 > **Inside Emergency Warning:** The button can open a link built from the incident ID if the feed link is missing or rejected. It can also open the ABC Emergency homepage. Do not assume the page matches the alert. Keep official warnings enabled and check your location directly with the issuing authority. This applies to existing imports too.
 
 **Do not import ABC Emergency - Periodic Zone Reminder.** Disable installed
@@ -52,9 +60,7 @@ automations that use it. See the [reminder safety notice](#periodic-reminders-wh
 
 | Blueprint | Description | Import |
 |-----------|-------------|--------|
-| **Entered Zone Alert** | Notify when entering any emergency zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_entered_zone.yaml) |
 | **Exited Zone Alert** | Notify when leaving an emergency zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_exited_zone.yaml) |
-| **Severity Escalation** | Critical alert when emergency escalates while you're inside | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_severity_escalation.yaml) |
 | **Inside Emergency Warning** | Maximum urgency when inside red-level zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_inside_emergency_warning.yaml) |
 | **Family Member Inside Zone** | Alert family when someone enters an emergency zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_family_inside_zone.yaml) |
 
@@ -228,140 +234,69 @@ automation:
 
 ### Entered Emergency Zone Alert
 
-Get notified immediately when you enter any emergency polygon:
+**Check official warnings now. Disable these standalone copies:**
 
-```yaml
-automation:
-  - id: abc_emergency_entered_zone
-    alias: "Entered Emergency Zone"
-    # Not every warning is certain to run: Home Assistant refuses runs above max,
-    # and waiting runs are lost at a restart. Check the warning entities too.
-    mode: queued
-    max: 100
-    trigger:
-      - platform: event
-        event_type: abc_emergency_entered_polygon
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: >
-            {% if trigger.event.data.alert_level == 'extreme' %}
-            ENTERED EMERGENCY ZONE
-            {% elif trigger.event.data.alert_level == 'severe' %}
-            Entered Watch and Act Zone
-            {% else %}
-            Entered Emergency Zone
-            {% endif %}
-          message: >
-            You are now inside: {{ trigger.event.data.headline }}
-            Alert Level: {{ trigger.event.data.alert_text }}
-            Type: {{ trigger.event.data.event_type }}
-          data:
-            priority: >
-              {% if trigger.event.data.alert_level == 'extreme' %}critical
-              {% elif trigger.event.data.alert_level == 'severe' %}high
-              {% else %}normal{% endif %}
-            actions:
-              - action: "URI"
-                title: "View on ABC Emergency"
-                uri: "https://www.abc.net.au/emergency"
-```
+- **Entered Emergency Zone** (`abc_emergency_entered_zone`)
 
-### Exited Emergency Zone (Relief Alert)
+An entry message does not prove that anyone moved. The warning area may have changed.
 
-Let people know when they've left a danger zone:
+The withdrawn example does not check `config_entry_id`. An event for entry B
+can reach the device you chose for entry A. Notifications and traces can expose
+another person's incident or location. Disabling the copies does not erase old
+traces or messages. Integration updates do not change your copies.
 
-```yaml
-automation:
-  - id: abc_emergency_exited_zone
-    alias: "Exited Emergency Zone"
-    # Not every warning is certain to run: Home Assistant refuses runs above max,
-    # and waiting runs are lost at a restart. Check the warning entities too.
-    mode: queued
-    max: 100
-    trigger:
-      - platform: event
-        event_type: abc_emergency_exited_polygon
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "Left Emergency Zone"
-          message: >
-            You have left: {{ trigger.event.data.headline }}
-            Stay vigilant and monitor conditions.
-```
+Keep independent warning channels active. Home Assistant refuses runs above `max` and drops queued runs on restart. Check warning entities too.
+
+### Exited Emergency Zone
+
+**Check official warnings now. Disable these standalone copies:**
+
+- **Exited Emergency Zone** (`abc_emergency_exited_zone`)
+
+Check older **ABC Emergency - Exited Zone Alert** imports. Disable unfiltered
+copies. This notice does not apply if the exit trigger filters `config_entry_id`
+to the intended entry.
+
+An exit message does not prove that anyone moved or that the danger passed.
+
+The withdrawn example does not check `config_entry_id`. An event for entry B
+can reach the device you chose for entry A. Notifications and traces can expose
+another person's incident or location. Disabling the copies does not erase old
+traces or messages. Integration updates do not change your copies.
+
+Keep independent warning channels active. Home Assistant refuses runs above `max` and drops queued runs on restart. Check warning entities too.
 
 ### Severity Escalation Alert
 
-This is critical - get notified when an emergency you're already inside gets worse:
+**Check official warnings now. Disable these standalone copies:**
 
-```yaml
-automation:
-  - id: abc_emergency_severity_escalated
-    alias: "Emergency Escalated While Inside"
-    description: >
-      Critical alert when an emergency escalates (e.g., Advice -> Watch and Act
-      or Watch and Act -> Emergency Warning) while you're inside its polygon.
-    # Not every warning is certain to run: Home Assistant refuses runs above max,
-    # and waiting runs are lost at a restart. Check the warning entities too.
-    mode: queued
-    max: 100
-    trigger:
-      - platform: event
-        event_type: abc_emergency_containment_severity_changed
-    condition:
-      - condition: template
-        value_template: "{{ trigger.event.data.escalated == true }}"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "ALERT LEVEL INCREASED"
-          message: >
-            {{ trigger.event.data.headline }} has escalated!
-            {{ trigger.event.data.previous_alert_text }} to {{ trigger.event.data.new_alert_text }}
-            Take action now!
-          data:
-            priority: critical
-            ttl: 0
-            channel: alarm_stream
+- **Emergency Escalated While Inside** (`abc_emergency_severity_escalated`)
 
-      # Also announce on speakers
-      - service: tts.google_translate_say
-        target:
-          entity_id: media_player.living_room_speaker
-        data:
-          message: >
-            Warning! {{ trigger.event.data.event_type }} alert has escalated to
-            {{ trigger.event.data.new_alert_text }}. Take action now.
-```
+Also disable the [copy with the same alias but no YAML ID](entities.md#abc_emergency_containment_severity_changed).
 
-### Severity De-escalation (Good News)
+A severity filter does not identify whose location triggered the event.
 
-Let people know when conditions are improving:
+The withdrawn example does not check `config_entry_id`. An event for entry B
+can reach the device you chose for entry A. Notifications and traces can expose
+another person's incident or location. Disabling the copies does not erase old
+traces or messages. Integration updates do not change your copies.
 
-```yaml
-automation:
-  - id: abc_emergency_severity_deescalated
-    alias: "Emergency De-escalated"
-    # Not every warning is certain to run: Home Assistant refuses runs above max,
-    # and waiting runs are lost at a restart. Check the warning entities too.
-    mode: queued
-    max: 100
-    trigger:
-      - platform: event
-        event_type: abc_emergency_containment_severity_changed
-    condition:
-      - condition: template
-        value_template: "{{ trigger.event.data.escalated == false }}"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "Alert Level Reduced"
-          message: >
-            {{ trigger.event.data.headline }} has de-escalated from
-            {{ trigger.event.data.previous_alert_text }} to {{ trigger.event.data.new_alert_text }}.
-            Continue to monitor conditions.
-```
+Keep independent warning channels active. Home Assistant refuses runs above `max` and drops queued runs on restart. Check warning entities too.
+
+### Severity De-escalation
+
+**Check official warnings now. Disable these standalone copies:**
+
+- **Emergency De-escalated** (`abc_emergency_severity_deescalated`)
+
+A downgrade does not prove the danger passed. Other warnings may remain.
+
+The withdrawn example does not check `config_entry_id`. An event for entry B
+can reach the device you chose for entry A. Notifications and traces can expose
+another person's incident or location. Disabling the copies does not erase old
+traces or messages. Integration updates do not change your copies.
+
+Keep independent warning channels active. Home Assistant refuses runs above `max` and drops queued runs on restart. Check warning entities too.
 
 ---
 
@@ -437,69 +372,18 @@ all-clear.** Check official warnings.
 
 ## Comprehensive Handler Automation
 
-Handle all containment events in a single automation:
+**Check official warnings now. Disable these standalone copies:**
 
-```yaml
-automation:
-  - id: abc_emergency_containment_handler
-    alias: "ABC Emergency - Containment Handler"
-    description: "Comprehensive handler for all containment state changes"
-    # Not every warning is certain to run: Home Assistant refuses runs above max,
-    # and waiting runs are lost at a restart. Check the warning entities too.
-    mode: queued
-    max: 100
-    trigger:
-      - platform: event
-        event_type: abc_emergency_entered_polygon
-        id: entered
-      - platform: event
-        event_type: abc_emergency_exited_polygon
-        id: exited
-      - platform: event
-        event_type: abc_emergency_containment_severity_changed
-        id: severity
-    action:
-      - choose:
-          # Handle entering a zone
-          - conditions:
-              - condition: trigger
-                id: entered
-            sequence:
-              - service: notify.mobile_app_your_phone
-                data:
-                  title: "Entered {{ trigger.event.data.alert_text }} Zone"
-                  message: "{{ trigger.event.data.headline }}"
-                  data:
-                    priority: >
-                      {% if trigger.event.data.alert_level == 'extreme' %}critical
-                      {% elif trigger.event.data.alert_level == 'severe' %}high
-                      {% else %}normal{% endif %}
+- **ABC Emergency - Containment Handler** (`abc_emergency_containment_handler`)
 
-          # Handle exiting a zone
-          - conditions:
-              - condition: trigger
-                id: exited
-            sequence:
-              - service: notify.mobile_app_your_phone
-                data:
-                  title: "Left Emergency Zone"
-                  message: "You have left {{ trigger.event.data.headline }}"
+Entry, exit and severity triggers can each report another entry. Neither an exit nor a downgrade proves safety.
 
-          # Handle severity changes
-          - conditions:
-              - condition: trigger
-                id: severity
-            sequence:
-              - service: notify.mobile_app_your_phone
-                data:
-                  title: >
-                    {% if trigger.event.data.escalated %}ALERT ESCALATED{% else %}Alert Reduced{% endif %}
-                  message: >
-                    {{ trigger.event.data.headline }}:
-                    {{ trigger.event.data.previous_alert_text }} to {{ trigger.event.data.new_alert_text }}
-                  data:
-                    priority: "{{ 'critical' if trigger.event.data.escalated else 'normal' }}"
-```
+The withdrawn example does not check `config_entry_id`. An event for entry B
+can reach the device you chose for entry A. Notifications and traces can expose
+another person's incident or location. Disabling the copies does not erase old
+traces or messages. Integration updates do not change your copies.
+
+Keep independent warning channels active. Home Assistant refuses runs above `max` and drops queued runs on restart. Check warning entities too.
 
 ---
 
@@ -586,33 +470,18 @@ device’s instructions and check official warnings. Updates do not change copie
 
 ### Climate Control
 
-Shut down HVAC to prevent smoke inhalation during bushfires:
+**Check official warnings now. Disable these standalone copies:**
 
-```yaml
-automation:
-  - id: abc_emergency_hvac_shutdown
-    alias: "HVAC Shutdown for Bushfire Zone"
-    # Not every warning is certain to run: Home Assistant refuses runs above max,
-    # and waiting runs are lost at a restart. Check the warning entities too.
-    mode: queued
-    max: 100
-    trigger:
-      - platform: event
-        event_type: abc_emergency_entered_polygon
-    condition:
-      - condition: template
-        value_template: "{{ trigger.event.data.event_type == 'Bushfire' }}"
-    action:
-      - service: climate.turn_off
-        target:
-          entity_id: climate.home
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "HVAC Shut Down"
-          message: >
-            Air conditioning turned off due to bushfire zone entry.
-            This prevents smoke being drawn into the home.
-```
+- **HVAC Shutdown for Bushfire Zone** (`abc_emergency_hvac_shutdown`)
+
+A bushfire warning for another entry can shut down your HVAC and send a misleading message. Disabling the automation does not turn the equipment back on. Check its state. Follow official advice for smoke.
+
+The withdrawn example does not check `config_entry_id`. An event for entry B
+can reach the device you chose for entry A. Notifications and traces can expose
+another person's incident or location. Disabling the copies does not erase old
+traces or messages. Integration updates do not change your copies.
+
+Keep independent warning channels active. Home Assistant refuses runs above `max` and drops queued runs on restart. Check warning entities too.
 
 ---
 

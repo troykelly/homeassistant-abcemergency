@@ -158,8 +158,13 @@ def test_automations_untiered_extreme_automation_has_no_emergency_warning_wordin
 
 
 def test_automations_exit_zone_does_not_imply_all_clear() -> None:
-    """Leaving a polygon is not an all-clear; the exit automation must say so."""
-    yaml_text = _yaml_blocks(_automation_section("## Entered/Exited Polygon Events"))
+    """Keep an explicit warning even after withdrawing the exit YAML."""
+    section = _automation_section("### Entered/Exited Polygon Events").split("\n### ", 1)[0]
+    assert "An exit is not an all-clear." in section
+    assert "does not prove that anyone moved" in section
+    assert "The warning area may have changed" in section
+    yaml_text = _yaml_blocks(section)
+    assert not yaml_text.strip()
     assert "Left Emergency Zone" not in yaml_text
     assert "all clear" not in yaml_text.lower()
 

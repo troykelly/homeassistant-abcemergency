@@ -47,6 +47,9 @@ One-click import these safety blueprints into your Home Assistant:
 
 > **Inside Emergency Warning:** The button can open a link built from the incident ID if the feed link is missing or rejected. It can also open the ABC Emergency homepage. Do not assume the page matches the alert. Keep official warnings enabled and check your location directly with the issuing authority. This applies to existing imports too.
 
+**Do not import ABC Emergency - Periodic Zone Reminder.** Disable installed
+automations that use it. See the [reminder safety notice](#periodic-reminders-while-inside-zone).
+
 | Blueprint | Description | Import |
 |-----------|-------------|--------|
 | **Entered Zone Alert** | Notify when entering any emergency zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_entered_zone.yaml) |
@@ -54,7 +57,6 @@ One-click import these safety blueprints into your Home Assistant:
 | **Severity Escalation** | Critical alert when emergency escalates while you're inside | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_severity_escalation.yaml) |
 | **Inside Emergency Warning** | Maximum urgency when inside red-level zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_inside_emergency_warning.yaml) |
 | **Family Member Inside Zone** | Alert family when someone enters an emergency zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_family_inside_zone.yaml) |
-| **Periodic Zone Reminder** | Recurring alerts while inside a zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_periodic_zone_reminder.yaml) |
 
 ---
 
@@ -405,40 +407,31 @@ the highest warning. Check official warnings even if no message arrives.
 
 ## Periodic Reminders While Inside Zone
 
-Use `abc_emergency_inside_polygon` for periodic reminders, not to detect an
-exit. During an incomplete update, a Person's Inside sensor may retain a
+**Disable copies of Periodic Inside Zone Reminder**
+(`abc_emergency_periodic_reminder`). Search for the title **STILL INSIDE EMERGENCY ZONE**
+even if you renamed the automation. Updates do not change your copies.
+
+The withdrawn example checks `abc_emergency_inside_polygon` events for `extreme` but
+never checks `config_entry_id`. A warning for entry B can reach the phone you
+intended only for entry A and tell its owner they are inside B’s zone.
+Notifications and saved traces can reveal private location or incident details.
+
+The time condition accepts only the first five minutes of each quarter hour.
+It does not count events.
+There is no guaranteed schedule. A reminder does not confirm your location.
+Silence does not confirm exit. Keep independent warning channels active.
+
+**Do not use ABC Emergency - Periodic Zone Reminder as a replacement.**
+Disable automations that use this imported blueprint
+(`abc_emergency_periodic_zone_reminder.yaml`). It filters by alert level but
+has no entry input or check. It can send the same title for another entry.
+This advisory does not change or disable your automations.
+
+During an incomplete update, a Person's Inside sensor may retain a
 warning but its reminder requires the latest fix to lie inside that warning's
 polygon. A small GPS change can pause reminders. A retained higher tier can
 also hide a different report with the same ID. **Do not treat silence as an
 all-clear.** Check official warnings.
-
-```yaml
-automation:
-  - id: abc_emergency_periodic_reminder
-    alias: "Periodic Inside Zone Reminder"
-    description: "Remind every 15 minutes while inside an Emergency Warning zone"
-    # Not every warning is certain to run: Home Assistant refuses runs above max,
-    # and waiting runs are lost at a restart. Check the warning entities too.
-    mode: queued
-    max: 100
-    trigger:
-      - platform: event
-        event_type: abc_emergency_inside_polygon
-        event_data:
-          alert_level: "extreme"
-    condition:
-      # Only trigger every 3rd event (15 minutes with 5-minute updates)
-      - condition: template
-        value_template: >
-          {{ now().minute | int % 15 < 5 }}
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "STILL INSIDE EMERGENCY ZONE"
-          message: >
-            Reminder: You are still inside {{ trigger.event.data.headline }}.
-            Alert level: {{ trigger.event.data.alert_text }}
-```
 
 ---
 

@@ -36,6 +36,9 @@ These blueprints use containment sensors. Keep official warnings enabled.
 
 See the **[Containment Safety Guide](containment-safety.md)** for comprehensive documentation.
 
+**Do not import ABC Emergency - Periodic Zone Reminder.** Disable installed
+automations that use it. See the [reminder safety notice](#periodic-reminder-while-inside-zone).
+
 | Blueprint | Description | Import |
 |-----------|-------------|--------|
 | **Entered Zone Alert** | Notify when entering any emergency zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_entered_zone.yaml) |
@@ -43,7 +46,6 @@ See the **[Containment Safety Guide](containment-safety.md)** for comprehensive 
 | **Severity Escalation** | Critical alert when emergency escalates while inside | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_severity_escalation.yaml) |
 | **Inside Emergency Warning** | Maximum urgency when inside red-level zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_inside_emergency_warning.yaml) |
 | **Family Member Inside Zone** | Alert family when someone enters a zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_family_inside_zone.yaml) |
-| **Periodic Zone Reminder** | Recurring alerts while inside a zone | [![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftroykelly%2Fhomeassistant-abcemergency%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fabc_emergency_periodic_zone_reminder.yaml) |
 
 ---
 
@@ -833,32 +835,27 @@ See [why an alert does not prove entry](#family-member-safety-alerts).
 
 ### Periodic Reminder While Inside Zone
 
-Use `abc_emergency_inside_polygon` for periodic reminders. For a Person during
-an incomplete update, Inside can stay on for a retained warning even when the
-latest GPS fix is outside its polygon. That warning no longer sends a reminder
-at that fix. **Silence is not an exit or an all-clear.** Check official warnings.
+**Disable copies of Periodic Reminder While Inside Zone**
+(`abc_emergency_periodic_inside_reminder`). Search for the title **STILL INSIDE EMERGENCY ZONE**
+even if you renamed the automation. Updates do not change your copies.
 
-```yaml
-automation:
-  - id: abc_emergency_periodic_inside_reminder
-    alias: "Periodic Reminder While Inside Zone"
-    # Not every warning is certain to run: Home Assistant refuses runs above max,
-    # and waiting runs are lost at a restart. Check the warning entities too.
-    mode: queued
-    max: 100
-    trigger:
-      - platform: event
-        event_type: abc_emergency_inside_polygon
-        event_data:
-          alert_level: "extreme"  # Only for Emergency Warning
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "STILL INSIDE EMERGENCY ZONE"
-          message: >
-            Reminder: You are still inside {{ trigger.event.data.headline }}
-            Alert level: {{ trigger.event.data.alert_text }}
-```
+The withdrawn example checks `abc_emergency_inside_polygon` events for `extreme` but
+never checks `config_entry_id`. A warning for entry B can reach the phone you
+intended only for entry A and tell its owner they are inside B’s zone.
+Notifications and saved traces can reveal private location or incident details.
+
+Each matching event can trigger a run.
+There is no guaranteed schedule. A reminder does not confirm your location.
+Silence does not confirm exit. Keep independent warning channels active.
+
+**Do not use ABC Emergency - Periodic Zone Reminder as a replacement.**
+Disable automations that use this imported blueprint
+(`abc_emergency_periodic_zone_reminder.yaml`). It filters by alert level but
+has no entry input or check. It can send the same title for another entry.
+This advisory does not change or disable your automations.
+
+For a Person during an incomplete update, Inside can stay on for a retained warning even when the
+latest GPS fix is outside its polygon. The integration does not emit that warning’s reminder event at that fix. **Silence is not an exit or an all-clear.** Check official warnings.
 
 ### Severity Escalation Alert
 

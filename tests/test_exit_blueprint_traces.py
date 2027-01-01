@@ -91,8 +91,9 @@ async def test_exit_blueprint_default_and_override(hass: HomeAssistant) -> None:
     registry = dr.async_get(hass)
     lookup = registry.async_get
 
-    def get_device(device_id: str) -> object:
-        return object() if device_id == DEVICE else lookup(device_id)
+    def get_device(device_id: str, **filters: bool) -> object:
+        # Newer Core versions pass device-kind filters during action validation.
+        return object() if device_id == DEVICE else lookup(device_id, **filters)
 
     hass.services.async_register("notify", "synthetic_exit", notify)
     with (

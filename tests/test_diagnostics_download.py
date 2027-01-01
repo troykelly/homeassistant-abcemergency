@@ -296,6 +296,33 @@ _SUMMARY_PAYLOAD = {
 _SUMMARY_INPUT = json.dumps(_SUMMARY_PAYLOAD).encode()
 
 
+def test_setup_interrupted_summary() -> None:
+    """Report interrupted setup without incident, location or registry details."""
+    payload = json.loads(_SUMMARY_INPUT)
+    expected = {
+        "coverage_status": "setup_failed",
+        "coverage_reason": "setup_interrupted",
+        "loaded": False,
+        "last_refresh_succeeded": False,
+        "feed_incomplete": True,
+    }
+    payload["data"].update(expected)
+    result = _run_summary(json.dumps(payload).encode())
+    assert result.returncode == 0 and not result.stderr
+    assert json.loads(result.stdout) == expected
+
+
+@pytest.mark.parametrize("status", ["failed", "incomplete", "not_loaded", "setup_failed"])
+def test_setup_interrupted_summary_rejects_invalid_input(status: str) -> None:
+    """Reject other statuses and a malformed setup flag without echoing input."""
+    payload = json.loads(_SUMMARY_INPUT)
+    payload["data"].update(coverage_status=status, coverage_reason="setup_interrupted")
+    if status == "setup_failed":
+        payload["data"]["loaded"] = "SECRET-MARKER"
+    result = _run_summary(json.dumps(payload).encode())
+    assert (result.returncode, result.stdout, result.stderr) == (1, b"", SUMMARY_ERROR.encode())
+
+
 @pytest.mark.parametrize(
     "reason",
     ["polygon_rejected", "source_conflict", "publication_pending", "publication_cancelled"],

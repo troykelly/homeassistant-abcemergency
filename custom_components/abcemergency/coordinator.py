@@ -907,10 +907,27 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """Whether this owner belongs to the current enabled, loaded entry."""
         entry = self._entry
         return (
-            entry.state is ConfigEntryState.LOADED
+            not self.handoffs.withdrawn
+            and entry.state is ConfigEntryState.LOADED
             and entry.disabled_by is None
             and self.hass.config_entries.async_get_entry(entry.entry_id) is entry
         )
+
+    @callback
+    def async_replay_setup_handoff(self) -> None:
+        """Replay an early offer only if Core loaded this exact owner."""
+        if self.handoff_owner_loaded and self.hass.data[DOMAIN].get(self._entry.entry_id) is self:
+            self.handoffs.replay()
+
+    @callback
+    def async_defer_setup_handoff(self, generation: object) -> None:
+        """Remember that a published setup token reached an automation early."""
+        if (
+            self._entry.state is ConfigEntryState.SETUP_IN_PROGRESS
+            and isinstance(generation, str)
+            and generation in self.handoffs.selected
+        ):
+            self.handoffs.replay_needed = True
 
     @property
     def coverage_config_current(self) -> bool:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Callable
 from secrets import token_hex
 
 from homeassistant.core import ServiceCall, ServiceResponse
@@ -23,10 +24,21 @@ class Handoffs:
         self.claims: OrderedDict[str, tuple[str, str, str, int]] = OrderedDict()
         self.attempts: OrderedDict[tuple[str, int], int] = OrderedDict()
         self.selected: OrderedDict[str, int] = OrderedDict()
+        self.withdrawn = False
+        self.replay_needed = False
+        self.write_sensor: Callable[[], None] | None = None
+        self._replayed = False
+
+    def replay(self) -> None:
+        """Publish a new token without changing the feed snapshot."""
+        if self.replay_needed and self.write_sensor is not None:
+            self.replay_needed = False
+            self._replayed = True
+            self.write_sensor()
 
     def generation(self, publication: int) -> str:
         """Bind a trigger to the original entry and publication."""
-        return f"{self.epoch}:{publication}"
+        return f"{self.epoch}:{publication}" + (":ready" if self._replayed else "")
 
     def publish(self, publication: int, number: int) -> str:
         """Keep the selected notice identity for queued state triggers."""

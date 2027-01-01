@@ -109,6 +109,8 @@ def _register_handoffs(hass: HomeAssistant) -> None:
     async def handoff(call: ServiceCall) -> ServiceResponse:
         # Core 2026.10 queues the automation start event before the first action.
         await asyncio.sleep(0)
+        offer = call.data.get("acknowledge") is False
+        stale: ServiceResponse = {"identified": False, "sent": False, "stale": True}
         origin = call.context.origin_event
         automation = origin.data.get("entity_id") if origin else None
         sensor = call.data.get("sensor")
@@ -128,7 +130,7 @@ def _register_handoffs(hass: HomeAssistant) -> None:
             or not sensor.startswith("sensor.")
             or not valid_entity_id(sensor)
         ):
-            return {"identified": False, "sent": False}
+            return stale if offer else {"identified": False, "sent": False}
         entity = er.async_get(hass).async_get(sensor)
         owner = hass.data[DOMAIN].get(entity.config_entry_id) if entity else None
         if (
@@ -136,11 +138,12 @@ def _register_handoffs(hass: HomeAssistant) -> None:
             or entity is None
             or entity.unique_id != f"{entity.config_entry_id}_nearest_incident"
         ):
-            return {"identified": False, "sent": False}
+            return stale if offer else {"identified": False, "sent": False}
         # A prior same-run receipt can still reach this owner during unload.
         # New offers require the owner to belong to a loaded, enabled entry.
-        if call.data.get("acknowledge") is False and not owner.handoff_owner_loaded:
-            return {"identified": False, "sent": False}
+        if offer and not owner.handoff_owner_loaded:
+            owner.async_defer_setup_handoff(call.data.get("number"))
+            return stale
         return owner.handoffs.handle(automation, call, owner.data, owner.last_update_success)
 
     hass.services.async_register(
@@ -252,6 +255,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Register update listener for options
     entry.async_on_unload(entry.add_update_listener(async_update_options))
 
+    # Core sets the final entry state without yielding after setup returns.
+    hass.loop.call_soon(coordinator.async_replay_setup_handoff)
     return True
 
 
@@ -266,6 +271,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         True if unload was successful.
     """
     coordinator: ABCEmergencyCoordinator | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if coordinator is not None:
+        # Older Core keeps LOADED throughout unload. Keep prior receipts,
+        # but do not issue new offers after teardown starts. Exceptions and
+        # cancellation leave this owner withdrawn: teardown may be partial.
+        coordinator.handoffs.withdrawn = True
     # First, before any await: no late caller may resolve a private grant (#304).
     await async_withdraw_attempt_owner(hass, entry)
     # No marker may be deleted while its platform unloads (#124).
@@ -274,6 +284,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if coordinator is not None:
             coordinator.async_invalidate_geometry_cache()
         hass.data[DOMAIN].pop(entry.entry_id)
+    elif coordinator is not None and coordinator.handoffs.write_sensor is not None:
+        # A clean refusal can leave the entry loaded on older Core. The
+        # nearest sensor still belongs to this owner; let Core's state decide.
+        coordinator.handoffs.withdrawn = False
 
     return unload_ok
 

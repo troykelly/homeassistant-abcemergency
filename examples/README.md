@@ -8,7 +8,7 @@ This directory contains example Lovelace dashboard configurations for displaying
 |------|-------------|
 | `dashboard_emergency_map.yaml` | Complete dashboard with 4 views: Map, Overview, Bushfires, All Incidents |
 | `cards/map_card.yaml` | Simple map card for embedding in any dashboard |
-| `cards/alert_status_card.yaml` | Color-coded alert status tiles with status message |
+| `cards/alert_status_card.yaml` | Alert Status card that can show warnings and extreme hazards together |
 | `cards/incident_summary_card.yaml` | Entity list showing incident counts |
 
 ## Usage
@@ -74,6 +74,6 @@ in the separate **Complete check** row.
 The full dashboard includes:
 
 - **Map**: Full-screen interactive map showing all incidents as markers
-- **Overview**: Dashboard with embedded map, alert tiles, and incident summary
+- **Overview**: Map, Alert Status card and incident summary
 - **Bushfires**: Focused view with map and bushfire incident table
 - **All Incidents**: Scrollable list of all nearby incidents with details

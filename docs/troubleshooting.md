@@ -121,13 +121,15 @@ Each entry has a **Data Check** sensor. Open **Settings → Devices & services �
 | First check running | Wait a minute. If it does not change, look in **Settings → System → Logs**. |
 | All data read | Nothing to repair. There can still be warnings: read them as usual. |
 | Feed check incomplete | Check your local emergency service. The next check, usually within 5 minutes, can repair this. If it stays, [download diagnostics](#download-diagnostics) and look up the [coverage code](#coverage-codes). |
-| Check failed | Check your local emergency service. Check that Home Assistant has internet access and can open `www.abc.net.au`. The integration tries again by itself. |
+| Check failed | Check your local emergency service. For a feed failure, check that Home Assistant can open `www.abc.net.au`. Feed failures can retry automatically; interrupted alert setup requires manual recovery. |
 | No recent check | Check your local emergency service. Other entities can show old values. Reload the entry. If it comes back, open the entry menu, **System options**, and see if polling for changes is switched off. |
 | Location not checked: No position | Check that the person has a device that shares its position. If you deleted the person, reconfigure the entry. |
 | Location not checked: Position changed, waiting for the next check | Wait for the next check. This is normal for a person who is moving. |
 | Location not checked: Outside the area that ABC Emergency reports on | Use a local warning service. Nothing is checked until the person comes back. |
 
 If the first check has not succeeded, Data Check is the only sensor with a result. For full details, see [data_check](entities.md#data_check).
+
+**Interrupted alert setup:** Check official warnings from your local emergency service. The entry does not poll or publish new warnings until it recovers. Reload the entry, or disable it and re-enable it. If the first retry cannot finish because setup work is still pending, try again after that work finishes. An alert already `on` can stay `on`; that does not confirm it is current.
 
 ### Entities Show "Unknown" or "Unavailable"
 
@@ -490,6 +492,7 @@ Review the printed JSON before sharing it. This is an optional local summary of 
 | `failed`, `setup_failed` | `rate_limited` | ABC Emergency asked for fewer requests. Wait. Do not reload repeatedly. |
 | `failed`, `setup_failed` | `processing_error`, `update_failed` | Check your local emergency service. If it continues, you can include a [reviewed offline summary](#create-an-offline-summary-for-sharing) of the `data` section in your report. |
 | `failed`, `setup_failed` | `location_source_missing` | The configured person entity is missing. Restore it or reconfigure the entry. |
+| `setup_failed` | `setup_interrupted` | Alert setup was interrupted. Check official warnings and [recover the entry manually](#what-data-check-tells-you). |
 | `location_unavailable` | `location_unavailable` | Home Assistant has no usable location for the person. Check whether the person entity exists and has a valid GPS fix. |
 | `location_unverified` | `location_unverified` | There is a usable location now, but the integration cannot match it to its last check. Wait for a refresh. |
 | `outside_coverage` | `outside_supported_area` | The person is outside Australia. Nothing was checked: the Person count sensors show `unknown`, not `0` ([#287](https://github.com/troykelly/homeassistant-abcemergency/issues/287)). Use a local warning service. See [Counts for a Person outside Australia](entities.md#counts-for-a-person-outside-australia). |

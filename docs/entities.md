@@ -369,7 +369,7 @@ Each incident contains: `headline`, `alert_level`, `event_type`, `distance_km`, 
 | `starting` | First check running | Home Assistant started or the entry was reloaded. There is no result yet. | Wait a minute. |
 | `complete` | All data read | The last check read all the data that ABC Emergency sent for this entry. There can still be warnings. | Read the warnings as usual. |
 | `incomplete` | Feed check incomplete | Some data was missing, unusable or could not be verified. Check the warnings that are shown. There can be more. | Check your local emergency service. |
-| `failed` | Check failed | The last check got no usable answer, or alert setup was interrupted. See below for what the entities can show. | Check your local emergency service. Then check the internet connection or recover the entry as described below. |
+| `failed` | Check failed | The last check got no usable answer. The other entities are `unavailable` or do not exist yet. Interrupted alert setup also reports `failed`, but an alert can stay `on` as described below. | Check your local emergency service. Then check the internet connection or recover the entry as described below. |
 | `stale` | No recent check | No check has finished for more than 10 minutes. The other entities can still show old values. | Check your local emergency service. Then reload the entry, and see if polling is switched off for it. |
 | `location_not_checked` | Location not checked | Person only. Warnings were not checked for where the person is now. The `reason` attribute says why. | See the reasons below. |
 

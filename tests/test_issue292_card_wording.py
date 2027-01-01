@@ -234,17 +234,8 @@ async def test_guard_is_identical_in_every_card_with_one_line_to_edit() -> None:
     cards = _cards()
     assert len(cards) == 3
     guards = []
-    for title, body in cards.items():
+    for body in cards.values():
         guard = body.split("{%- set sensor", 1)[0]
-        if title == "Active Bushfires":
-            # This card-only presentation helper does not change the shared guard.
-            guard = re.sub(
-                r"\{#- Keep names[^\n]*\n\{%- macro literal\(name\).*?\{%- endmacro %\}\n",
-                "",
-                guard,
-                flags=re.S,
-            )
-            guard = guard.replace("literal(i.headline)", "i.headline or 'Unnamed incident'")
         guards.append(guard)
     assert guards[0] == guards[1] == guards[2]
     assert guards[0].count(EDIT_LINE) == 1
@@ -741,6 +732,51 @@ async def test_headlines_cannot_break_tables_or_inject_markup(
 
 def _cards_lines(hass: HomeAssistant, title: str) -> list[str]:
     return Template(_cards()[title], hass).async_render(parse_result=False).splitlines()
+
+
+@pytest.mark.parametrize("card", ["Overview status", "Nearest Incident", "Nearby Incidents"])
+@pytest.mark.parametrize("covers", [True, False])
+@pytest.mark.parametrize(
+    "headline",
+    ["**Urgent** | [link](https://test.invalid)\r\n# _Heading_ &amp;", " \t ", None],
+    ids=["hostile", "blank", "missing"],
+)
+async def test_dashboard_headlines_are_literal(
+    hass: HomeAssistant, card: str, covers: bool, headline: str | None
+) -> None:
+    """Keep the incident name on one line without granting it Markdown syntax (#487)."""
+    inside = {**_incident("inside", True, None), "headline": headline}
+    near = {**_incident("near", False, "Advice", 5.0), "headline": headline}
+    scene = _scene(covering=[inside], nearby=[near], nearest=inside if covers else near)
+    _flags(
+        scene,
+        {"active_alert": "on", "emergency_warning": "off", "watch_and_act": "off", "advice": "on"},
+    )
+    scene[f"sensor.{E}highest_hazard_severity"] = ("extreme", {})
+    _load(hass, scene)
+    if card == "Overview status":
+        dashboard = yaml.safe_load(DASHBOARD.read_text())
+        body = next(
+            nested["content"]
+            for view in dashboard["views"]
+            for outer in view["cards"]
+            for nested in outer.get("cards", [])
+            if nested["type"] == "markdown" and "**Nearest:**" in nested["content"]
+        )
+    else:
+        body = _cards()[card]
+    text = str(Template(body, hass).async_render(parse_result=False, strict=True))
+    assert "https://test.invalid" not in text
+    assert "**Urgent**" not in text
+    assert not re.search(r"^# _Heading_", text, re.M)
+    assert html.unescape(text).count(" ".join((headline or "").split()) or "Unnamed incident") == (
+        1 if card == "Overview status" else 2
+    )
+    if card == "Overview status":
+        assert "URGENT: EXTREME HAZARD" in text
+    else:
+        assert text.count(OFFICIAL) == 1
+        assert "No official level confirmed (hazard severity: extreme)" in text
 
 
 def _cells(row: str) -> int:

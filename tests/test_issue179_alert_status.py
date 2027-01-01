@@ -25,7 +25,8 @@ __all__ = ["feed", "hass_storage", "scenario"]
 ROOT = Path(__file__).parents[1]
 PREFIX = "abc_emergency_your_zone_"
 SOURCE = "**Check official warnings now.** [ABC Emergency](https://www.abc.net.au/emergency)"
-QUIET = "NOTHING LISTED IN THE LAST CHECK"
+QUIET = "NO INCIDENTS LISTED NEAR OR COVERING THIS LOCATION"
+STATE_QUIET = "NO INCIDENTS LISTED IN THIS STATE"
 UNKNOWN = "STATUS UNKNOWN"
 EXTREME = "URGENT: EXTREME HAZARD"
 UNCONFIRMED = " reported — current status unconfirmed"
@@ -414,7 +415,7 @@ async def test_state_current_and_quiet(
     """A real State entry needs neither GPS nor a containing list."""
     entry = _entry("state")
     await _setup(hass, entry)
-    for records in ([], [_record(TIERS[0], "extreme")]):
+    for records in ([], [_ordinary("distant")], [_record(TIERS[0], "extreme")]):
         feed.answers["nsw"] = _verified(*records) | {"stateName": "nsw"}
         await _refresh(hass, entry)
         assert _find(hass, entry, "data_check").state == "complete"
@@ -424,6 +425,68 @@ async def test_state_current_and_quiet(
                     continue
                 state = _find(hass, entry, key, domain)
                 hass.states.async_set(_alias(domain, suffix), state.state, state.attributes)
+        heading = (
+            TIERS[0].upper()
+            if records and records[0]["id"] == TIERS[0]
+            else "INCIDENT REPORTED"
+            if records
+            else STATE_QUIET
+        )
         text = _render(hass)
-        assert _heads(text) == ([TIERS[0].upper()] if records else [QUIET])
-        assert ("Take immediate action." in text) is bool(records)
+        assert _heads(text) == [heading]
+        assert ("Take immediate action." in text) is (heading == TIERS[0].upper())
+
+
+def _ordinary(place: str) -> dict[str, object]:
+    incident = _record("Information", "minor")
+    if place != "nearby":
+        point = {"type": "Point", "coordinates": [_FIX["longitude"], _FIX["latitude"] + 3.6]}
+        incident["geometry"] = (
+            point
+            if place == "distant"
+            else {
+                "type": "GeometryCollection",
+                "geometries": [
+                    point,
+                    cast(dict[str, list[object]], _distant_cover()["geometry"])["geometries"][1],
+                ],
+            }
+        )
+    return incident
+
+
+@pytest.mark.parametrize("scenario", ["zone", "person"], indirect=True)
+@pytest.mark.parametrize("place", ["distant", "nearby", "covering", "empty", "distant-warning"])
+async def test_local_distance_scope(scenario: _Scenario, place: str) -> None:
+    """State totals cannot stand in for either local projection."""
+    hass = scenario.hass
+    records = [] if place == "empty" else [_ordinary(place)]
+    if place == "distant-warning":
+        records[0]["geometry"] = _ordinary("distant")["geometry"]
+        records[0]["alertLevelInfoPrepared"] = {
+            "text": TIERS[0],
+            "level": "extreme",
+            "style": "extreme",
+        }
+    await _poll(scenario, *records)
+    _project(scenario)
+    assert scenario.state("sensor", "data_check") == "complete"
+    assert scenario.state("sensor", "incidents_total") == str(len(records))
+    assert scenario.state("sensor", "incidents_nearby") == ("1" if place == "nearby" else "0")
+    assert scenario.state("binary_sensor", "inside_polygon") == (
+        "on" if place == "covering" else "off"
+    )
+    text = _render(hass)
+    if place in ("nearby", "covering"):
+        assert _heads(text) == ["INCIDENT REPORTED"]
+    else:
+        assert _heads(text) == [QUIET]
+        assert "This does not confirm that you are safe." in text
+        total = _alias("sensor", "total_incidents")
+        snapshot = hass.states.get(total)
+        assert snapshot is not None
+        for missing in ("unknown", "unavailable", "-1", "not-a-count"):
+            hass.states.async_set(total, missing, snapshot.attributes)
+            assert _heads(_render(hass)) == [UNKNOWN]
+        hass.states.async_set(total, snapshot.state, {})
+        assert _heads(_render(hass)) == [UNKNOWN]

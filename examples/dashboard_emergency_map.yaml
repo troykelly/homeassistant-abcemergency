@@ -131,12 +131,12 @@ views:
                     and 'extreme' in [severity, state_attr(total, 'highest_hazard_severity')]) %}
               {%- set positive = reported or ns.untiered or extreme_uncertain or ns.rows or active == 'on'
                     or states(inside) == 'on' or states(ws) in ['nearby', 'inside']
-                    or states(total) | int(0) > 0 or state_attr(total, 'containing_count') | int(0) > 0
+                    or (statewide and states(total) | int(0) > 0) or state_attr(total, 'containing_count') | int(0) > 0
                     or state_attr(ws, 'inside_count') | int(0) > 0 or state_attr(ws, 'nearby_count') | int(0) > 0
                     or severity in ['severe', 'moderate', 'minor', 'unclassified'] %}
               {%- set quiet = complete and flags == ['off', 'off', 'off'] and active == 'off'
                     and expand([s ~ 'highest_hazard_severity', s ~ 'highest_official_warning_tier']) | count == 2
-                    and severity == 'unknown' and tier == 'unknown' and is_state(total, '0') and nearby == []
+                    and severity == 'unknown' and tier == 'unknown' and (not statewide or is_state(total, '0')) and nearby == []
                     and (statewide or (is_state(ws, 'none') and is_state(inside, 'off') and covering == []
                          and state_attr(ws, 'inside_count') == 0 and state_attr(ws, 'nearby_count') == 0)) %}
               {%- set expected = namespace(flags=[]) %}
@@ -204,7 +204,7 @@ views:
               ## INCIDENT{{ label if uncertain else ' REPORTED' }}
               {% endif %}
               {% elif quiet %}
-              ## NOTHING LISTED IN THE LAST CHECK
+              ## NO INCIDENTS LISTED {{ 'IN THIS STATE' if statewide else 'NEAR OR COVERING THIS LOCATION' }}
               This does not confirm that you are safe.
               {% else %}
               ## STATUS UNKNOWN

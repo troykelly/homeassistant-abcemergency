@@ -60,6 +60,9 @@ blueprint:
             - integration: abcemergency
               domain: binary_sensor
 
+trace:
+  stored_traces: 0
+
 mode: queued
 max: 10
 

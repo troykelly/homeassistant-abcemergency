@@ -255,7 +255,7 @@ The ABC Emergency API doesn't appear to have strict rate limits, but:
 
 2. **Trace the Automation**
    - Open the automation → Three dots → Traces
-   - See why it didn't trigger
+   - Check which conditions and actions ran. The current Family Safety and Tiered Notifications blueprints keep no new traces by default. Check the sensor states and notification service first. Before you enable traces, review the [privacy risks and overrides](recorder-history.md#automation-traces).
 
 3. **Verify Entity Names**
    - Entity IDs must match exactly

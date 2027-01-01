@@ -245,6 +245,12 @@ automation:
 
 ## Family Member Safety Alerts
 
+The **Family Safety** blueprint now stores no new automation traces by default.
+Traces can reveal a family member's distance from an incident. Re-import the
+blueprint and reload automations to get this default. An automation's own
+`trace` setting takes precedence. This change does not erase old traces.
+See [Automation traces](recorder-history.md#automation-traces) for details.
+
 **Do not use Dad Near Emergency or copies.** Check official warnings for the
 person's location. The message can name an unrelated incident because Nearest
 Incident selects by distance, not coverage. From v0.4.158 Person Active Alert

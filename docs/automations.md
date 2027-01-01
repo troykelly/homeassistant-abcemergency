@@ -187,6 +187,14 @@ automation:
 
 Increase urgency as an incident gets closer.
 
+The current **Distance Escalation** blueprint keeps no new automation traces
+by default. Numeric threshold traces can link a Person entry to the previous
+and current incident distances and directions. Re-import the blueprint and
+reload automations; an integration update does not replace imported copies.
+An automation's own `trace` setting takes precedence. The standalone YAML
+examples below do not inherit the blueprint setting. See
+[Automation traces](recorder-history.md#automation-traces) for overrides.
+
 ```yaml
 automation:
   # Warning when incident comes within 30km

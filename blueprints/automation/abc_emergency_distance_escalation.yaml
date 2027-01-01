@@ -52,6 +52,9 @@ blueprint:
           step: 1
           unit_of_measurement: km
 
+trace:
+  stored_traces: 0
+
 trigger:
   - platform: numeric_state
     entity_id: !input nearest_incident_sensor

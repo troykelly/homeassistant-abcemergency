@@ -731,10 +731,16 @@ Member Inside Zone** and reload automations. Check each automation's own `trace`
 setting, which overrides the blueprint. For a detached copy, apply the
 [zero-trace setting](recorder-history.md#automation-traces) manually.
 
-For temporary troubleshooting, `stored_traces: 1` on one automation can reveal
-the family member's sensor, incident IDs and headlines, even with Recorder
-exclusions. This can disclose the person's location. Restore zero afterwards.
-This does not erase previous traces, exports, backups or notifications.
+Standalone examples such as **Any Family Member Inside Zone** do not use the
+imported blueprint's setting. Home Assistant keeps traces for those examples
+by default, unless you configure the automation not to keep them.
+
+Check sensor states and the automation's last trigger time before you enable
+traces. Traces can reveal a person's sensor, incident IDs and headlines even
+with Recorder exclusions. If you need a trace, use `stored_traces: 1` only on
+the automation under test and treat any trace or export as private. Set the
+limit back to zero to stop keeping new traces. This does not erase previous
+traces, exports, backups or notifications.
 
 ---
 

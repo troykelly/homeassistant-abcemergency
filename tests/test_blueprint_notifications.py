@@ -1018,3 +1018,88 @@ async def test_family_inside_trace_default_and_override(
     assert retained["id"] == incident_id
     assert retained["headline"] == headline
     assert not await async_list_traces(hass, "automation", "automation.private")
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "index", "branch", "title", "message", "data"),
+    [
+        (31, 29, 0, "far", "Emergency Approaching", "Test fire is now 29km away", {}),
+        (
+            16,
+            14,
+            1,
+            "medium",
+            "EMERGENCY CLOSE BY",
+            "Test fire is now only 14km away!",
+            {"priority": "high"},
+        ),
+        (
+            6,
+            4,
+            2,
+            "close",
+            "IMMEDIATE DANGER",
+            "Test fire is only 4km away! Consider evacuating!",
+            {"priority": "critical", "channel": "alarm_stream"},
+        ),
+    ],
+)
+async def test_distance_trace_default_and_override(
+    hass: HomeAssistant,
+    person_entry: MockConfigEntry,
+    before: int,
+    after: int,
+    index: int,
+    branch: str,
+    title: str,
+    message: str,
+    data: dict[str, str],
+) -> None:
+    """Only the trace opt-in retains both Person distances across a threshold."""
+    hass.states.async_set("person.dad", "home", {"latitude": HOME_LAT, "longitude": HOME_LON})
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client:
+        await _start(hass, person_entry, client.return_value, _response())
+        nearest = _entity(hass, person_entry, "sensor", "nearest_incident")
+        hass.states.async_set(nearest, str(before), {"headline": "Test fire", "direction": "NE"})
+        name = "abc_emergency_distance_escalation.yaml"
+        path = f"synthetic/{name}"
+        destination = Path(hass.config.path("blueprints", "automation", path))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        blueprint = yaml_util.load_yaml_dict(BLUEPRINTS / name)
+        blueprint["action"] = _capture_device_notify(blueprint["action"])
+        destination.write_text(yaml_util.dump(blueprint), encoding="utf-8")
+        reference = {
+            "path": path,
+            "input": {"nearest_incident_sensor": nearest, "notify_device": "test-device"},
+        }
+        private = {"id": "private", "alias": "Private", "use_blueprint": reference}
+        debug = {
+            "id": "debug",
+            "alias": "Debug",
+            "use_blueprint": reference,
+            "trace": {"stored_traces": 1},
+        }
+        calls = async_mock_service(hass, "test", "notify")
+        assert await async_setup_component(hass, "automation", {"automation": [private, debug]})
+        await hass.async_block_till_done()
+        assert not calls
+        hass.states.async_set(nearest, str(after), {"headline": "Test fire", "direction": "E"})
+        await hass.async_block_till_done()
+
+    assert len(calls) == 2
+    assert {call.context.id for call in calls} == {
+        state.context.id for state in hass.states.async_all("automation")
+    }
+    assert calls[0].context.id != calls[1].context.id
+    expected = {"title": title, "message": message, **data}
+    assert calls[0].data == calls[1].data == expected
+    (trace,) = await async_list_traces(hass, "automation", "automation.debug")
+    record = await async_get_trace(hass, "automation.debug", trace["run_id"])
+    steps = json.loads(json.dumps(record["trace"], cls=ExtendedJSONEncoder))
+    trigger = steps[f"trigger/{index}"][0]["changed_variables"]["trigger"]
+    assert trigger["id"] == branch
+    for key, distance, direction in (("from_state", before, "NE"), ("to_state", after, "E")):
+        assert trigger[key]["entity_id"] == nearest
+        assert trigger[key]["state"] == str(distance)
+        assert trigger[key]["attributes"]["direction"] == direction
+    assert not await async_list_traces(hass, "automation", "automation.private")

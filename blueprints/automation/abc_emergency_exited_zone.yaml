@@ -30,6 +30,8 @@ blueprint:
 # Queue the warnings of a check; the default "single" mode runs only the first.
 # Not every warning is certain to run: Home Assistant refuses runs above max,
 # and waiting runs are lost at a restart. Check the warning entities too.
+trace:
+  stored_traces: 0
 mode: queued
 max: 100
 

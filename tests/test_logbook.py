@@ -12,6 +12,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Generator
 from datetime import datetime, timedelta
+from html import unescape
 from pathlib import Path
 from typing import NoReturn
 from unittest.mock import patch
@@ -795,8 +796,10 @@ async def test_dashboard_recipe_uses_the_created_entities(hass: HomeAssistant, f
     assert "No warning area covered Home" in render()
     feed.incidents = [_incident("A", ADVICE, "Lane [Cove] Road")]
     await _poll(hass, entry)
-    assert "Advice · Bushfire**: Lane (Cove) Road" in render()
-    assert "(https://www.abc.net.au/emergency" in render()
+    markdown = render()
+    assert "Advice · Bushfire**: Lane &#91;Cove&#93; Road" in markdown
+    assert "Advice · Bushfire**: Lane [Cove] Road" in unescape(markdown)
+    assert "(https://www.abc.net.au/emergency/warning/A)" in markdown
     hass.states.async_set(sensor, "unavailable")
     assert "Coverage of Home is unknown" in render()
 

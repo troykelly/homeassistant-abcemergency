@@ -54,6 +54,8 @@ blueprint:
 
 mode: queued
 max: 10
+trace:
+  stored_traces: 0
 
 # Use an unrestricted state trigger so a secondary notice can fire even when
 # the distance and selected record did not change. Filter notices by number.

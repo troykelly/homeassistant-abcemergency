@@ -68,6 +68,8 @@ Send different notification priorities based on the warning level.
 
 The current blueprint can announce a new nearby or covering warning even when another warning stays selected. Secondary warnings require a complete check. A repeat check does not repeat the warning, and no all-clear is ever sent. The selected record still gets a new `notice_id` for a new warning, a tier change, or when its area starts covering the location. Older integrations supply only the selected record; before v0.4.56, the blueprint uses changes to its tier. Each message describes the warning from the update that triggered it, so a queued message does not describe a later warning.
 
+The current blueprint keeps no new automation traces by default, because traces can expose warning details linked to a Person entry. Re-import to get this default. A per-automation YAML setting takes precedence. See [Automation traces](recorder-history.md#automation-traces) for overrides, old traces and troubleshooting limits.
+
 Limits of the current blueprint:
 
 - **Restart and reload.** Each automation records its own successful calls to the mobile app action. Home Assistant keeps up to 4,096 receipts in memory. A restart, integration reload, or receipt eviction can cause a repeat.

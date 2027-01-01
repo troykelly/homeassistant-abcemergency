@@ -847,7 +847,7 @@ async def test_trace_control_keeps_the_same_person_alert(
     hass: HomeAssistant,
     person_entry: MockConfigEntry,
 ) -> None:
-    """Two copies receive one trigger; only the default copy should keep the trace."""
+    """Compare the guide's zero setting with an explicit trace opt-in."""
     guide = Path(__file__).parents[1] / "docs/recorder-history.md"
     text = guide.read_text(encoding="utf-8")
     assert "## Automation traces" in text
@@ -872,7 +872,7 @@ async def test_trace_control_keeps_the_same_person_alert(
             },
             None,
         )
-        ordinary = {**config, "id": "ordinary", "alias": "Ordinary"}
+        ordinary = {**config, "id": "ordinary", "alias": "Ordinary", "trace": {"stored_traces": 1}}
         private = {**config, "id": "private", "alias": "Private", **fragment}
         assert await async_setup_component(hass, "automation", {"automation": [ordinary, private]})
         await hass.async_block_till_done()

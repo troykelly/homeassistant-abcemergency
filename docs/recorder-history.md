@@ -188,7 +188,11 @@ temporary files, traces, logs, Recorder or backups elsewhere.
 
 Recorder filters do not control automation traces. A trace can include the trigger's live attributes, such as the distance to an incident, and the rendered alert. Home Assistant can save these traces when it stops and restore them after a restart. Treat trace downloads and backups as private.
 
-For example, a synthetic Person alert in Tiered Notifications on Core 2026.10.4 saved the nearest sensor's full distance value, direction and incident ID in the trace even though Recorder excluded the sensor. The trace survived removal of the ABC Emergency entry and a clean restart. These details can help someone infer a person's location.
+For example, a synthetic Person alert in an older Tiered Notifications blueprint on Core 2026.10.4 saved the nearest sensor's full distance value, direction and incident ID in the trace even though Recorder excluded the sensor. The trace survived removal of the ABC Emergency entry and a clean restart. These details can help someone infer a person's location. Traces can also include details of other warnings supplied to the automation.
+
+The current Tiered Notifications blueprint sets `trace.stored_traces: 0` by default for all copies that use the updated blueprint, not just Person copies. Re-import the blueprint in Home Assistant and reload automations. An integration update does not replace the imported file. If you detached the automation from its blueprint, apply the YAML setting below to that automation yourself.
+
+A `trace` setting in your automation YAML overrides the blueprint default. Check existing overrides after re-import. Remove the override or set it to zero if you do not want new traces. A positive value keeps recent traces for troubleshooting, which can expose sensitive details. With zero, you cannot inspect past runs in the trace view. This default does not erase previously saved traces or copies in exports and backups.
 
 To stop keeping new traces for one automation, add this fragment to that automation's YAML at the same level as `id` or `use_blueprint`. If there is already a `trace` section, update it instead of adding a second one. Keep the existing triggers, conditions and actions. Do not put this under `recorder` or inside a blueprint's `input`.
 

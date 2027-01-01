@@ -7,14 +7,16 @@ call is not a delivered notification.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.components.trace.util import async_get_trace, async_list_traces
 from homeassistant.core import Context, CoreState, Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.json import ExtendedJSONEncoder
 from homeassistant.setup import async_setup_component
 from homeassistant.util import yaml as yaml_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
@@ -1049,12 +1051,8 @@ async def test_never_goes_silent_after_unusual_sequences(
     ], _messages(calls)
 
 
-async def test_existing_use_blueprint_automation_keeps_its_inputs(
-    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
-) -> None:
-    """An automation saved from the old blueprint loads the new file unchanged."""
-    await _start(hass, zone_entry, client, _response())
-    calls = async_mock_service(hass, "test", "notify")
+def _install_tiered(hass: HomeAssistant, entry: MockConfigEntry) -> dict[str, object]:
+    """Install the shipped file and return a saved automation's blueprint reference."""
     path = "synthetic/abc_emergency_tiered_notifications.yaml"
     destination = Path(hass.config.path("blueprints", "automation", path))
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -1062,21 +1060,72 @@ async def test_existing_use_blueprint_automation_keeps_its_inputs(
     # Route the device action to the captured service; the logic is untouched.
     blueprint["action"] = _capture_device_notify(blueprint["action"])
     destination.write_text(yaml_util.dump(blueprint))
-    automation: dict[str, Any] = {
+    return {
+        "path": path,
+        "input": {
+            "advice_sensor": _entity(hass, entry, "binary_sensor", "advice"),
+            "watch_and_act_sensor": _entity(hass, entry, "binary_sensor", "watch_and_act"),
+            "emergency_warning_sensor": _entity(hass, entry, "binary_sensor", "emergency_warning"),
+            "nearest_incident_sensor": _entity(hass, entry, "sensor", "nearest_incident"),
+            "notify_device": "test-device",
+        },
+    }
+
+
+async def test_tiered_trace_default_and_override(
+    hass: HomeAssistant, person_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    """Only the opted-in copy retains the unselected Person warning in its trace."""
+    hass.states.async_set("person.dad", "home", {"latitude": HOME_LAT, "longitude": HOME_LON})
+    await _start(hass, person_entry, client, _response())
+    calls = async_mock_service(hass, "test", "notify")
+    reference = _install_tiered(hass, person_entry)
+    private = {"id": "private", "alias": "Private", "use_blueprint": reference}
+    debug = {
+        "id": "debug",
+        "alias": "Debug",
+        "use_blueprint": reference,
+        "trace": {"stored_traces": 1},
+    }
+    assert await async_setup_component(hass, "automation", {"automation": [private, debug]})
+    await hass.async_block_till_done()
+    assert await _poll(hass, person_entry, A_COVERING, B_WATCH) == ("RED-A", 1)
+    deliveries: dict[str, list[ServiceCall]] = {"automation.private": [], "automation.debug": []}
+    for call in calls:
+        origin = call.context.origin_event
+        assert origin is not None
+        deliveries[origin.data["entity_id"]].append(call)
+    primary, secondary = deliveries["automation.private"]
+    assert _titles([primary, secondary]) == ["EMERGENCY WARNING", "WATCH AND ACT"]
+    assert "Fire A" in primary.data["message"] and "Fire B" in secondary.data["message"]
+    assert [call.data for call in deliveries["automation.debug"]] == [primary.data, secondary.data]
+    owner = hass.data[DOMAIN][person_entry.entry_id]
+    assert set(owner.handoffs.sent) == {(entity, n) for entity in deliveries for n in (1, 2)}
+    assert not await async_list_traces(hass, "automation", "automation.private")
+    (trace,) = await async_list_traces(hass, "automation", "automation.debug")
+    record = await async_get_trace(hass, "automation.debug", trace["run_id"])
+    steps = json.loads(json.dumps(record["trace"], cls=ExtendedJSONEncoder))
+    assert any(
+        incident["id"] == "RED-B" and incident["distance_km"] > 0
+        for step in steps.values()
+        for item in step
+        for incident in item.get("changed_variables", {}).get("receipt", {}).get("records", [])
+    )
+    assert await _poll(hass, person_entry, A_COVERING, B_WATCH) == ("RED-A", 1)
+    assert len(calls) == 4
+    assert set(owner.handoffs.sent) == {(entity, n) for entity in deliveries for n in (1, 2)}
+
+
+async def test_existing_use_blueprint_automation_keeps_its_inputs(
+    hass: HomeAssistant, zone_entry: MockConfigEntry, client: MagicMock
+) -> None:
+    """An automation saved from the old blueprint loads the new file unchanged."""
+    await _start(hass, zone_entry, client, _response())
+    calls = async_mock_service(hass, "test", "notify")
+    automation = {
         "id": "saved_tiered",
         "alias": "Saved tiered",
-        "use_blueprint": {
-            "path": path,
-            "input": {
-                "advice_sensor": _entity(hass, zone_entry, "binary_sensor", "advice"),
-                "watch_and_act_sensor": _entity(hass, zone_entry, "binary_sensor", "watch_and_act"),
-                "emergency_warning_sensor": _entity(
-                    hass, zone_entry, "binary_sensor", "emergency_warning"
-                ),
-                "nearest_incident_sensor": _entity(hass, zone_entry, "sensor", "nearest_incident"),
-                "notify_device": "test-device",
-            },
-        },
+        "use_blueprint": _install_tiered(hass, zone_entry),
     }
     assert await async_setup_component(hass, "automation", {"automation": [automation]})
     await hass.async_block_till_done()

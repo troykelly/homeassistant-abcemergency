@@ -276,32 +276,21 @@ Search your automations for `abc_emergency_dad_alert`, `Dad Near Emergency`
 or `Family Member Near Emergency`. Disable copies that use Person Active Alert
 to send Nearest Incident details. Updates do not change your automations.
 
-The separate example below listens for the Emergency Warning sensor turning
-on. It does not report untiered hazards or a second warning while the sensor
-stays on. Silence does not mean anyone is safe.
+**Disable copies of ABC Emergency - Family Member Emergency Warning**
+(trigger suffix `_emergency_warning`). This checks for a nearby warning or one
+that covers the tracked location. It does not prove the person is inside.
+[Family Member in Emergency Warning Zone](containment-safety.md#family-member-inside-emergency-warning)
+uses the same ID, `abc_emergency_family_emergency_warning`, but checks coverage
+with `_inside_emergency_warning`. Disable both copies, even if renamed.
 
-```yaml
-automation:
-  # Alert for any family member with Emergency Warning
-  - id: abc_emergency_family_emergency_warning
-    alias: "ABC Emergency - Family Member Emergency Warning"
-    trigger:
-      - platform: state
-        entity_id:
-          - binary_sensor.abc_emergency_mum_emergency_warning
-          - binary_sensor.abc_emergency_dad_emergency_warning
-          - binary_sensor.abc_emergency_child_emergency_warning
-        to: "on"
-    action:
-      - service: notify.family_group
-        data:
-          title: "EMERGENCY WARNING - Family Member"
-          message: >
-            {{ trigger.to_state.name }} has an Emergency Warning active!
-            Check on them immediately.
-          data:
-            priority: critical
-```
+**Check official warnings.** Keep independent warning channels active. A sensor
+can retain an earlier result. Recovery to `on` can trigger a message without a
+new entry. A second warning cannot trigger another change to `on` while the
+sensor stays on. Silence does not mean safety.
+
+Standalone copies can disclose a person's location through notifications and
+saved automation traces. Blueprint settings do not protect these copies.
+Disabling them does not erase earlier traces or messages.
 
 ---
 
@@ -837,25 +826,10 @@ automation:
 
 ### Family Member Inside Emergency Zone
 
-Monitor when a tracked family member enters an emergency zone:
-
-```yaml
-automation:
-  - id: abc_emergency_family_member_inside_zone
-    alias: "Family Member Inside Emergency Zone"
-    trigger:
-      - platform: state
-        entity_id: binary_sensor.abc_emergency_dad_inside_polygon
-        to: "on"
-    action:
-      - service: notify.family_group
-        data:
-          title: "Dad is inside an emergency zone!"
-          message: >
-            {% set incidents = state_attr('binary_sensor.abc_emergency_dad_inside_polygon', 'incidents') %}
-            {{ incidents[0].headline if incidents else 'Unknown incident' }}
-            Alert level: {{ state_attr('binary_sensor.abc_emergency_dad_inside_polygon', 'highest_alert_level') }}
-```
+**Disable copies of Family Member Inside Emergency Zone** (`_inside_polygon`,
+ID `abc_emergency_family_member_inside_zone`). It names Dad even if you changed
+only the trigger. The first headline need not match the highest alert level.
+See [why an alert does not prove entry](#family-member-safety-alerts).
 
 ### Periodic Reminder While Inside Zone
 

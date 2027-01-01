@@ -382,57 +382,24 @@ person or that the recipients have permission to see their location.
 
 ### Family Member Inside Emergency Warning
 
-Maximum alert when a family member is inside a red-level zone:
+**Disable copies of Family Member in Emergency Warning Zone**
+(`_inside_emergency_warning`, coverage only). The [nearby or covering example](automations.md#family-member-safety-alerts),
+**ABC Emergency - Family Member Emergency Warning** (`_emergency_warning`),
+shares its ID, `abc_emergency_family_emergency_warning`. Disable both.
+Updates do not change copies.
 
-```yaml
-automation:
-  - id: abc_emergency_family_emergency_warning
-    alias: "Family Member in Emergency Warning Zone"
-    trigger:
-      - platform: state
-        entity_id:
-          - binary_sensor.abc_emergency_mum_inside_emergency_warning
-          - binary_sensor.abc_emergency_dad_inside_emergency_warning
-          - binary_sensor.abc_emergency_child_inside_emergency_warning
-        to: "on"
-    action:
-      - service: notify.family_group
-        data:
-          title: "FAMILY MEMBER IN DANGER ZONE"
-          message: >
-            {{ trigger.to_state.name | replace('_inside_emergency_warning', '') }}
-            is inside an Emergency Warning zone!
-            Contact them immediately!
-          data:
-            priority: critical
-            channel: alarm_stream
-```
+**Check official warnings.** Keep independent warning channels active. A sensor
+can retain an earlier result or return to `on` after an outage without a new
+entry. A second warning while it stays on does not trigger another message.
+Notifications and traces can reveal a person's location. Disabling copies does
+not erase earlier traces or messages.
 
 ### Track Multiple Family Members
 
-Create a combined family safety dashboard:
-
-```yaml
-automation:
-  - id: abc_emergency_family_containment_any
-    alias: "Any Family Member Inside Zone"
-    trigger:
-      - platform: state
-        entity_id:
-          - binary_sensor.abc_emergency_mum_inside_polygon
-          - binary_sensor.abc_emergency_dad_inside_polygon
-          - binary_sensor.abc_emergency_child_inside_polygon
-        to: "on"
-    action:
-      - service: notify.mobile_app_your_phone
-        data:
-          title: "Family Member Alert"
-          message: >
-            {% set name = trigger.entity_id | replace('binary_sensor.abc_emergency_', '') | replace('_inside_polygon', '') | title %}
-            {{ name }} is now inside an emergency zone.
-            {% set incidents = state_attr(trigger.entity_id, 'incidents') %}
-            {{ incidents[0].headline if incidents else 'Unknown' }}
-```
+**Disable copies of Any Family Member Inside Zone** (`_inside_polygon`,
+ID `abc_emergency_family_containment_any`). It derives the name from an entity
+ID, which can identify the wrong person. The first headline need not describe
+the highest warning. Check official warnings even if no message arrives.
 
 ---
 
@@ -731,9 +698,9 @@ Member Inside Zone** and reload automations. Check each automation's own `trace`
 setting, which overrides the blueprint. For a detached copy, apply the
 [zero-trace setting](recorder-history.md#automation-traces) manually.
 
-Standalone examples such as **Any Family Member Inside Zone** do not use the
-imported blueprint's setting. Home Assistant keeps traces for those examples
-by default, unless you configure the automation not to keep them.
+Disable standalone copies of the withdrawn [family examples](#family-safety-automations).
+Home Assistant keeps automation traces by default for standalone copies.
+Blueprint settings do not apply to them.
 
 Check sensor states and the automation's last trigger time before you enable
 traces. Traces can reveal a person's sensor, incident IDs and headlines even

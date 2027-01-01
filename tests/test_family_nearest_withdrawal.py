@@ -24,7 +24,10 @@ def test_person_nearest_alert_withdrawn(path: str, heading: str, alias: str) -> 
     assert "polygon" in section and "unrelated" in section
     assert "official warnings" in section and "copies" in section
     if path == "docs/automations.md":
-        assert "- id: abc_emergency_family_emergency_warning" in section
+        assert "ABC Emergency - Family Member Emergency Warning" in section
+        assert "abc_emergency_family_emergency_warning" in section
+        assert "_emergency_warning" in section and "Disable" in section
+        assert "- id: abc_emergency_family_emergency_warning" not in page
 
 
 def test_person_nearest_upgrade_advisory() -> None:

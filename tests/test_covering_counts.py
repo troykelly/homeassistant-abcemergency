@@ -446,10 +446,12 @@ def test_docs_and_changelog_describe_the_change() -> None:
         block = guide.split(f"#### {key}", 1)[1].split("\n#### ", 1)[0]
         assert "covers the location" in block, key
         assert "complete check" in block, key
-    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8").split("## [Unreleased]", 1)[1]
-    advisory = changelog.split("### Safety advisory", 1)[1].split("\n- ", 2)[1]
+    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    unreleased = changelog.split("\n## [Unreleased]\n", 1)[1].split("\n## ", 1)[0]
+    safety = unreleased.split("\n### Safety advisory\n", 1)[1].split("\n### ", 1)[0]
+    (advisory,) = (bullet for bullet in safety.split("\n- ")[1:] if "#477" in bullet)
     assert "#477" in advisory and "above: 0" in advisory and "int(0)" in advisory
-    fixed = changelog.split("### Fixed", 1)[1].split("\n### ", 1)[0]
+    fixed = unreleased.split("\n### Fixed\n", 1)[1].split("\n### ", 1)[0]
     assert "#477" in fixed
 
 

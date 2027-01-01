@@ -980,36 +980,86 @@ QUEUE_WARNING = (
 )
 
 
+def _queued_block_identities(block: str) -> tuple[str, ...]:
+    """Identify each automation in a block by ID, falling back to its alias."""
+    parsed: object = yaml.load(block, Loader=_AnyTagLoader)
+    assert isinstance(parsed, dict)
+    automations = parsed["automation"]
+    assert isinstance(automations, list)
+    identities: list[str] = []
+    for automation in automations:
+        assert isinstance(automation, dict)
+        identity = automation.get("id", automation.get("alias"))
+        assert isinstance(identity, str)
+        identities.append(identity)
+    return tuple(sorted(identities))
+
+
 def test_each_queued_example_states_the_queue_limits() -> None:
     """A copied example or blueprint must not read as lossless."""
     root = Path(__file__).parents[1]
-    texts = [
-        (root / name).read_text()
-        for name in (
-            "README.md",
-            "docs/automations.md",
-            "docs/containment-safety.md",
-            "docs/entities.md",
-        )
-    ]
-    blocks = [block for text in texts for block in re.findall(r"```yaml\n(.*?)```", text, re.S)]
-    blocks += [path.read_text() for path in (root / "blueprints" / "automation").glob("*.yaml")]
-    queued = [
-        block
-        for block in blocks
-        if "event_type: abc_emergency_" in block and "mode: queued" in block
+    expected: dict[str, list[tuple[str, ...]]] = {
+        "README.md": [("New Emergency Incident",)],
+        "docs/automations.md": [
+            ("abc_emergency_entered_polygon", "abc_emergency_exited_polygon"),
+            ("abc_emergency_entered_watch_and_act",),
+            ("abc_emergency_severity_deescalation", "abc_emergency_severity_escalation"),
+            ("abc_emergency_containment_comprehensive",),
+            ("abc_emergency_new_incident",),
+            ("abc_emergency_new_bushfire", "abc_emergency_new_flood", "abc_emergency_new_storm"),
+            ("abc_emergency_new_incident_home_only",),
+            ("abc_emergency_new_incident_close",),
+            ("abc_emergency_serious_incident",),
+        ],
+        "docs/containment-safety.md": [
+            ("abc_emergency_entered_zone",),
+            ("abc_emergency_exited_zone",),
+            ("abc_emergency_severity_escalated",),
+            ("abc_emergency_severity_deescalated",),
+            ("abc_emergency_containment_handler",),
+            ("abc_emergency_hvac_shutdown",),
+        ],
+        "docs/entities.md": [("Emergency Escalated While Inside",)],
+    }
+    queued: dict[str, str] = {}
+    for name, identities in expected.items():
+        blocks = re.findall(r"```yaml\n(.*?)```", (root / name).read_text(), re.S)
+        actual: list[tuple[str, ...]] = []
+        for index, block in enumerate(blocks):
+            assert "abc_emergency_dad_entered_zone" not in block, name
+            # Reject withdrawn standalone reminders regardless of their queue mode.
+            assert not re.search(r"event_type:[ \t]*['\"]?abc_emergency_inside_polygon\b", block), (
+                name
+            )
+            if "event_type: abc_emergency_" in block and "mode: queued" in block:
+                actual.append(_queued_block_identities(block))
+                queued[f"{name}: YAML block {index + 1}"] = block
+        assert sorted(actual) == sorted(identities), name
+
+    blueprint_names: list[str] = []
+    for path in (root / "blueprints" / "automation").glob("*.yaml"):
+        block = path.read_text()
+        assert "abc_emergency_dad_entered_zone" not in block, path.name
+        if "event_type: abc_emergency_" in block and "mode: queued" in block:
+            blueprint_names.append(path.name)
+            queued[path.name] = block
+    assert sorted(blueprint_names) == [
+        "abc_emergency_entered_zone.yaml",
+        "abc_emergency_exited_zone.yaml",
+        "abc_emergency_periodic_zone_reminder.yaml",
+        "abc_emergency_severity_escalation.yaml",
     ]
 
     # Keep the same queue checks on the withdrawn #154 copy too.
-    historical = (root / "tests/fixtures/withdrawn_dad_entered.txt").read_text()
+    historical_path = root / "tests/fixtures/withdrawn_dad_entered.txt"
+    historical = historical_path.read_text()
+    assert "id: abc_emergency_dad_entered_zone" in historical
     assert "event_type: abc_emergency_entered_polygon" in historical
     assert "mode: queued" in historical
-    assert all("abc_emergency_dad_entered_zone" not in block for block in blocks)
-    queued.append(historical)
-    assert len(queued) >= 24
-    for block in queued:
+    queued[historical_path.name] = historical
+    for label, block in queued.items():
         lines = "\n".join(line.strip() for line in block.splitlines())
-        assert QUEUE_WARNING in lines, block[:300]
+        assert QUEUE_WARNING in lines, label
 
 
 def test_queue_guidance_makes_no_delivery_promise() -> None:

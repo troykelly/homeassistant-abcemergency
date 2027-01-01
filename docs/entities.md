@@ -998,7 +998,8 @@ Also disable the [copy with the same alias](containment-safety.md#severity-escal
 
 Neither copy checks `config_entry_id`. An event for entry B can tell the phone
 owner for entry A that they are inside B’s warning area. Messages can reveal
-private incident details. Copies with an ID can also leave saved traces.
+private incident details. On some Home Assistant versions, even copies
+without an ID can leave saved traces that reveal private details. Check saved traces.
 Disabling automations does not erase earlier messages or traces. Updates do
 not change copies. Keep independent warning channels active.
 

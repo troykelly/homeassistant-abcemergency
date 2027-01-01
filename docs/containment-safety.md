@@ -50,8 +50,8 @@ Disable automations that already use either blueprint. The selected device does
 not limit which entry can trigger a notification. Updates do not change or
 disable installed copies. See the [containment copy notice](#entered-emergency-zone-alert).
 Check older **ABC Emergency - Exited Zone Alert** automations too. Disable
-unfiltered copies. This notice does not apply if the exit trigger filters
-`config_entry_id` to the intended entry.
+unfiltered copies. If the exit trigger filters `config_entry_id` to the intended
+entry, this cross-entry warning does not apply. Still check saved traces.
 
 > **Inside Emergency Warning:** The button can open a link built from the incident ID if the feed link is missing or rejected. It can also open the ABC Emergency homepage. Do not assume the page matches the alert. Keep official warnings enabled and check your location directly with the issuing authority. This applies to existing imports too.
 
@@ -254,8 +254,8 @@ Keep independent warning channels active. Home Assistant refuses runs above `max
 - **Exited Emergency Zone** (`abc_emergency_exited_zone`)
 
 Check older **ABC Emergency - Exited Zone Alert** imports. Disable unfiltered
-copies. This notice does not apply if the exit trigger filters `config_entry_id`
-to the intended entry.
+copies. If the exit trigger filters `config_entry_id` to the intended entry,
+this cross-entry warning does not apply. Still check saved traces.
 
 An exit message does not prove that anyone moved or that the danger passed.
 
@@ -274,7 +274,7 @@ Keep independent warning channels active. Home Assistant refuses runs above `max
 
 Also disable the [copy with the same alias but no YAML ID](entities.md#abc_emergency_containment_severity_changed).
 
-A severity filter does not identify whose location triggered the event.
+A severity filter does not identify whose location triggered the event. This copy can also speak the warning aloud on the living room speaker.
 
 The withdrawn example does not check `config_entry_id`. An event for entry B
 can reach the device you chose for entry A. Notifications and traces can expose

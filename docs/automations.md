@@ -37,8 +37,8 @@ Disable automations that already use either blueprint. The selected device does
 not limit which entry can trigger a notification. Updates do not change or
 disable installed copies. See the [containment copy notice](#enteredexited-polygon-events).
 Check older **ABC Emergency - Exited Zone Alert** automations too. Disable
-unfiltered copies. This notice does not apply if the exit trigger filters
-`config_entry_id` to the intended entry.
+unfiltered copies. If the exit trigger filters `config_entry_id` to the intended
+entry, this cross-entry warning does not apply. Still check saved traces.
 
 > **Inside Emergency Warning:** Do not rely on its button to identify the warning. If the feed link is missing or rejected, this blueprint can build a link from the incident ID or open the ABC Emergency homepage. Check official warnings directly for your location. This also applies to existing imports, even if you renamed the automation.
 
@@ -718,8 +718,8 @@ automation:
 - **Exited Emergency Zone** (`abc_emergency_exited_polygon`)
 
 Check older **ABC Emergency - Exited Zone Alert** imports. Disable unfiltered
-copies. This notice does not apply if the exit trigger filters `config_entry_id`
-to the intended entry.
+copies. If the exit trigger filters `config_entry_id` to the intended entry,
+this cross-entry warning does not apply. Still check saved traces.
 
 An entry or exit message does not prove that anyone moved. The warning area may have changed. An exit is not an all-clear.
 

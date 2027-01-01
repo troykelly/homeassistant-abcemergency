@@ -1,5 +1,7 @@
 """Keep unscoped containment copies out of the guides (#276, #307)."""
 
+from __future__ import annotations
+
 import re
 from pathlib import Path
 
@@ -11,9 +13,13 @@ ZONE = "containment-safety.md"
 ENTITIES = "entities.md"
 EXIT = "ABC Emergency - Exited Zone Alert"
 CONTAINMENT_EVENTS = ("entered_polygon", "exited_polygon", "containment_severity_changed")
-YAML_FENCE = re.compile(
-    r"^[ \t]*(?:`{3,}|~{3,})[ \t]*ya?ml[^\n]*\n(.*?)^[ \t]*(?:`{3,}|~{3,})[ \t]*$",
-    re.M | re.S | re.I,
+FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\n]*)\n(.*?)^[ \t]*\1[ \t]*$", re.M | re.S)
+TRIGGER_KEY = re.compile(
+    r"(?m)(?:^|[,{])[ \t]*(?:-[ \t]*)?['\"]?(?:triggers?|wait_for_trigger)['\"]?[ \t]*:"
+)
+SCOPED_EXIT = (
+    "If the exit trigger filters `config_entry_id` to the intended entry, "
+    "this cross-entry warning does not apply. Still check saved traces."
 )
 NOTICE_CASES: tuple[tuple[str, str, tuple[tuple[str, str], ...], str], ...] = (
     (
@@ -62,7 +68,8 @@ NOTICE_CASES: tuple[tuple[str, str, tuple[tuple[str, str], ...], str], ...] = (
         ZONE,
         "### Severity Escalation Alert",
         (("Emergency Escalated While Inside", "severity_escalated"),),
-        "A severity filter does not identify whose location triggered the event.",
+        "A severity filter does not identify whose location triggered the event. "
+        "This copy can also speak the warning aloud on the living room speaker.",
     ),
     (
         ZONE,
@@ -100,6 +107,21 @@ def _normalized(text: str) -> str:
     return " ".join(text.split())
 
 
+def _yaml_blocks(text: str) -> list[str]:
+    """Read YAML and unlabelled fences without mistaking other fence closers for openers."""
+    return [
+        block
+        for _, info, block in FENCE.findall(text)
+        if info.strip().lower() in ("", "yaml", "yml")
+    ]
+
+
+def _has_containment_trigger(block: str) -> bool:
+    return bool(TRIGGER_KEY.search(block)) and any(
+        re.search(rf"\babc_emergency_{event}\b", block) for event in CONTAINMENT_EVENTS
+    )
+
+
 @pytest.mark.parametrize(("guide", "heading", "copies", "specific_warning"), NOTICE_CASES)
 def test_identifies_every_copy_and_explains_its_risks(
     guide: str, heading: str, copies: tuple[tuple[str, str], ...], specific_warning: str
@@ -108,7 +130,7 @@ def test_identifies_every_copy_and_explains_its_risks(
     raw = _section(_guide(guide), heading)
     section = _normalized(raw)
     assert section.startswith("**Check official warnings now. Disable these standalone copies:**")
-    assert not YAML_FENCE.search(raw)
+    assert not _yaml_blocks(raw)
     for alias, suffix in copies:
         assert f"- **{alias}** (`abc_emergency_{suffix}`)" in raw
     for warning in (
@@ -125,23 +147,31 @@ def test_identifies_every_copy_and_explains_its_risks(
         assert warning in section
     if heading in ("### Entered/Exited Polygon Events", "### Exited Emergency Zone"):
         assert (
-            f"Check older **{EXIT}** imports. Disable unfiltered copies. "
-            "This notice does not apply if the exit trigger filters `config_entry_id` to the intended entry."
+            f"Check older **{EXIT}** imports. Disable unfiltered copies. {SCOPED_EXIT}"
         ) in section
 
 
 @pytest.mark.parametrize("guide", (AUTO, ZONE, ENTITIES))
 def test_no_runnable_containment_event_copy_even_if_renamed(guide: str) -> None:
     """Match the trigger, not the alias, ID or mode; event payload samples are not triggers."""
-    for block in YAML_FENCE.findall(_guide(guide)):
-        if re.search(r"(?m)^\s*(?:-\s*)?[\"']?triggers?[\"']?\s*:", block):
-            for event in CONTAINMENT_EVENTS:
-                assert not re.search(rf"\babc_emergency_{event}\b", block), block
+    for block in _yaml_blocks(_guide(guide)):
+        assert not _has_containment_trigger(block), block
         for _, _, copies, _ in NOTICE_CASES:
             for _, suffix in copies:
                 assert not re.search(
                     rf"(?m)^\s*(?:-\s*)?id:\s*['\"]?abc_emergency_{suffix}\b", block
                 )
+
+
+@pytest.mark.parametrize("label", ("", "yaml"))
+@pytest.mark.parametrize("key", ("trigger", "triggers", "wait_for_trigger"))
+def test_guard_detects_id_less_event_subscribers(label: str, key: str) -> None:
+    """A new alias, absent ID or missing fence label cannot hide an event subscriber."""
+    snippet = (
+        f"```{label}\nalias: Renamed\n{key}:\n  - event_type: abc_emergency_exited_polygon\n```\n"
+    )
+    (block,) = _yaml_blocks(snippet)
+    assert _has_containment_trigger(block)
 
 
 @pytest.mark.parametrize(
@@ -168,22 +198,22 @@ def test_blueprint_import_warning_precedes_the_table(guide: str, heading: str, a
     assert "Updates do not change or disable installed copies" in notice
     assert f"[containment copy notice](#{anchor})" in notice
     assert (
-        f"Check older **{EXIT}** automations too. Disable unfiltered copies. "
-        "This notice does not apply if the exit trigger filters `config_entry_id` to the intended entry."
+        f"Check older **{EXIT}** automations too. Disable unfiltered copies. {SCOPED_EXIT}"
     ) in notice
 
 
 def test_distinguishes_same_alias_copies_and_trace_retention() -> None:
-    """Find the ID-less recipe by its title; only ID-bearing copies can leave traces."""
+    """Find the ID-less recipe by its title and warn that it can leave saved traces."""
     raw = _section(_guide(ENTITIES), "### abc_emergency_containment_severity_changed")
     section = _normalized(raw)
-    assert not YAML_FENCE.search(raw)
+    assert not _yaml_blocks(raw)
     for detail in (
         "**Check official warnings now. Disable copies of Emergency Escalated While Inside.**",
         "This withdrawn example had no YAML `id`. Look for the title **⚠️ EMERGENCY ESCALATED**.",
         "[copy with the same alias](containment-safety.md#severity-escalation-alert) (ID `abc_emergency_severity_escalated`)",
         "Neither copy checks `config_entry_id`",
-        "Messages can reveal private incident details. Copies with an ID can also leave saved traces.",
+        "Messages can reveal private incident details. On some Home Assistant versions, even copies "
+        "without an ID can leave saved traces that reveal private details. Check saved traces.",
         "Disabling automations does not erase earlier messages or traces. Updates do not change copies.",
         "Keep independent warning channels active",
         "Home Assistant refuses runs above `max` and drops queued runs on restart",
@@ -212,14 +242,14 @@ def test_unreleased_advisory_links_all_actions() -> None:
         assert f"](docs/{target})" in bullet
     for detail in (
         "Check official warnings now. Disable the withdrawn",
-        "Disable automations that use the imported **ABC Emergency - Entered Zone Alert** or **ABC Emergency - Severity Escalation Alert** blueprints",
+        "Do not import **ABC Emergency - Entered Zone Alert** or **ABC Emergency - Severity Escalation Alert**. "
+        "Disable automations that already use either blueprint.",
         "Another entry can turn off your HVAC",
         "This does not turn the equipment back on",
-        "Do not import either blueprint",
         "Updates do not change copies",
         "Keep independent warning channels active",
-        "Check older Exited Zone Alert imports. Disable unfiltered copies, not those whose exit trigger filters `config_entry_id` to the intended entry",
-        "(#276)",
+        f"Check older Exited Zone Alert imports. Disable unfiltered copies. {SCOPED_EXIT.removesuffix('.')}",
+        "(#276, #307)",
     ):
         assert detail in bullet
 
@@ -231,7 +261,7 @@ def test_synthetic_developer_tools_payloads_remain() -> None:
         ("### Developer Tools Events", "entered_polygon"),
         ("### Testing Severity Changes", "containment_severity_changed"),
     ):
-        (block,) = YAML_FENCE.findall(_section(page, heading))
+        (block,) = _yaml_blocks(_section(page, heading))
         assert block.startswith(f"Event type: abc_emergency_{event}\nEvent data:\n")
         assert 'incident_id: "TEST-123"' in block
-        assert "trigger:" not in block and "triggers:" not in block
+        assert not _has_containment_trigger(block)

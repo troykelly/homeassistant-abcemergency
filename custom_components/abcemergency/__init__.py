@@ -137,6 +137,10 @@ def _register_handoffs(hass: HomeAssistant) -> None:
             or entity.unique_id != f"{entity.config_entry_id}_nearest_incident"
         ):
             return {"identified": False, "sent": False}
+        # A prior same-run receipt can still reach this owner during unload.
+        # New offers require the owner to belong to a loaded, enabled entry.
+        if call.data.get("acknowledge") is False and not owner.handoff_owner_loaded:
+            return {"identified": False, "sent": False}
         return owner.handoffs.handle(automation, call, owner.data, owner.last_update_success)
 
     hass.services.async_register(

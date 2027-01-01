@@ -24,6 +24,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import (
     ATTR_LATITUDE,
     ATTR_LONGITUDE,
@@ -900,6 +901,16 @@ class ABCEmergencyCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """Return whether this coordinator still belongs to the loaded entry."""
         with self._geometry_generation_lock:
             return self._geometry_cache_valid
+
+    @property
+    def handoff_owner_loaded(self) -> bool:
+        """Whether this owner belongs to the current enabled, loaded entry."""
+        entry = self._entry
+        return (
+            entry.state is ConfigEntryState.LOADED
+            and entry.disabled_by is None
+            and self.hass.config_entries.async_get_entry(entry.entry_id) is entry
+        )
 
     @property
     def coverage_config_current(self) -> bool:

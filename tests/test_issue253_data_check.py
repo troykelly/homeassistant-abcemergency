@@ -520,7 +520,8 @@ async def test_state_entry_with_every_alert_on_still_reports_its_check(
         {"stateName": "nsw"},
         {"stateCount": 1},
         {"stateName": "nsw", "stateCount": True},
-        {"stateName": "nsw", "stateCount": 1, "incidentsNumber": 0},
+        {"stateName": "nsw", "stateCount": 1, "incidentsNumber": False},
+        {"stateName": "nsw", "stateCount": 1, "incidentsNumber": 2},
         {"stateName": "nsw", "stateCount": 1, "incidentsNumber": None},
     ],
 )
@@ -542,6 +543,42 @@ async def test_state_check_needs_matching_scope_and_count(
     alerts = ("active_alert", "emergency_warning", "watch_and_act", "advice")
     assert {_find(hass, entry, key, "binary_sensor").state for key in alerts} == {"on"}
     assert _find(hass, entry, "data_check").state == "incomplete"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_advisory_zero_search_count(hass: HomeAssistant, feed: Feed, kind: str) -> None:
+    """#500: valid cards beat an advisory zero, but not missing or malformed cards."""
+    _place(hass, SYDNEY)
+    entry = _entry(kind)
+    response = _response(_emergency(text="Emergency")) | {"incidentsNumber": 0}
+    feed.answers["nsw"] = response
+    await _setup(hass, entry)
+
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert _status(hass, entry) == ("complete", None)
+    assert not coordinator.data.feed_incomplete
+    checked = coordinator.data.last_successful_feed_check
+    assert checked is not None
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
+
+    for partial in (
+        response | {"stateCount": 2},
+        response | {"stateCount": 0},
+        response | {"emergencies": [MALFORMED, _emergency("SYN-2")]},
+        response | {"emergencies": []},
+    ):
+        feed.answers["nsw"] = partial
+        await _refresh(hass, entry)
+        assert _status(hass, entry) == ("incomplete", None)
+        assert coordinator.data.feed_incomplete
+        assert coordinator.data.last_successful_feed_check == checked
+        assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
+
+    feed.answers["nsw"] = _response()
+    await _refresh(hass, entry)
+    assert _status(hass, entry) == ("complete", None)
+    assert not coordinator.data.feed_incomplete
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "off"
 
 
 @pytest.mark.parametrize("kind", [INSTANCE_TYPE_ZONE, INSTANCE_TYPE_PERSON])
@@ -586,8 +623,8 @@ async def test_mixed_border_contracts(hass: HomeAssistant, feed: Feed, legacy_st
 async def test_state_count_excludes_border_cards(hass: HomeAssistant, feed: Feed) -> None:
     """A matching raw count does not prove how many cards belong to NSW."""
     entry = _entry(INSTANCE_TYPE_STATE)
-    response = _response(_emergency("NSW"), _emergency("VIC"))
-    response["features"] = [
+    response = _response(_emergency("NSW", text="Emergency"), _emergency("VIC"))
+    features = [
         {
             "type": "Feature",
             "id": key,
@@ -596,6 +633,7 @@ async def test_state_count_excludes_border_cards(hass: HomeAssistant, feed: Feed
         }
         for key in ("NSW", "VIC")
     ]
+    response["features"] = features
     feed.answers["nsw"] = response
     await _setup(hass, entry)
     assert _find(hass, entry, "incidents_total").state == "1"
@@ -603,6 +641,40 @@ async def test_state_count_excludes_border_cards(hass: HomeAssistant, feed: Feed
     feed.answers["nsw"] = response | {"stateCount": 1}
     await _refresh(hass, entry)
     assert _status(hass, entry) == ("complete", None)
+
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    checked = coordinator.data.last_successful_feed_check
+    assert checked is not None
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
+
+    border_only = response | {
+        "emergencies": [_emergency("VIC")],
+        "features": features[1:],
+        "incidentsNumber": 0,
+        "stateCount": 0,
+    }
+    for incomplete in (
+        border_only | {"features": []},
+        border_only | {"emergencies": [_emergency("VIC"), MALFORMED]},
+        border_only | {"stateCount": False},
+        border_only | {"stateCount": 1},
+        border_only | {"incidentsNumber": 2},
+        {key: value for key, value in border_only.items() if key != "stateCount"},
+    ):
+        feed.answers["nsw"] = incomplete
+        await _refresh(hass, entry)
+        assert _status(hass, entry) == ("incomplete", None)
+        assert coordinator.data.last_successful_feed_check == checked
+        assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "on"
+
+    feed.answers["nsw"] = border_only
+    await _refresh(hass, entry)
+    assert _status(hass, entry) == ("complete", None)
+    assert not coordinator.data.feed_incomplete
+    assert coordinator.data.last_successful_feed_check is not None
+    assert coordinator.data.last_successful_feed_check > checked
+    assert _find(hass, entry, "incidents_total").state == "0"
+    assert _find(hass, entry, "emergency_warning", "binary_sensor").state == "off"
 
 
 @pytest.mark.parametrize("kind", KINDS)

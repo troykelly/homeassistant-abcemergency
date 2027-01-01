@@ -1,4 +1,4 @@
-"""Exercise the six standalone Markdown examples with Home Assistant's renderer."""
+"""Exercise five standalone Markdown examples and guard the banner withdrawal."""
 
 from __future__ import annotations
 
@@ -38,7 +38,6 @@ def markdown_examples() -> dict[str, str]:
         (
             "docs/advanced.md",
             {
-                "banner": "**ACT IMMEDIATELY**",
                 "iterate": "## Active Incidents",
                 "contain": "# Incidents reported in your zone",
                 "filter": "## Emergency Warnings",
@@ -115,6 +114,19 @@ def _render(hass: HomeAssistant, body: str) -> str:
     return rendered
 
 
+def test_conditional_alert_banner_is_withdrawn() -> None:
+    """Do not publish a copyable banner that can label the wrong incident."""
+    advanced = (ROOT / "docs/advanced.md").read_text()
+    (section,) = re.findall(
+        r"^### Conditional Alert Banner\n(.*?)(?=^#{1,3} |\Z)", advanced, re.M | re.S
+    )
+    assert "**Do not use the Conditional Alert Banner.**" in section
+    assert "Check current warnings from your emergency authority." in " ".join(section.split())
+    assert "Remove any copies from your dashboards." in section
+    assert not re.search(r"^ {0,3}(?:`{3,}|~{3,})", section, re.M)
+    assert "type: conditional" not in section
+
+
 @pytest.mark.parametrize(
     ("name", "headline_line", "fallback", "safety_text"),
     [
@@ -123,12 +135,6 @@ def _render(hass: HomeAssistant, body: str) -> str:
             r"^\*\*Nearest:\*\* (.+) - 5\.0 km S$",
             "Unnamed incident",
             "Immediate action required!",
-        ),
-        (
-            "banner",
-            r"^\*\*(.+)\*\*\nis \*\*5\.0km\*\* away!$",
-            "Unnamed incident",
-            "ACT IMMEDIATELY",
         ),
         ("iterate", r"^### (.+)$", "Unknown", "**Distance:** 5.0km S"),
         (

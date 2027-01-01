@@ -57,38 +57,12 @@ Remove copies from your dashboards. Integration updates do not change them.
 
 ### Conditional Alert Banner
 
-```yaml
-type: conditional
-conditions:
-  - entity: binary_sensor.abc_emergency_home_emergency_warning
-    state: "on"
-card:
-  type: markdown
-  content: |
-    {#- Keep names on one line. Encode punctuation before Markdown parses it, including autolinks. #}
-    {%- macro literal(name) -%}
-    {%- set punctuation = {
-          '!': '&#33;', '"': '&#34;', '#': '&#35;', '$': '&#36;', '%': '&#37;', '&': '&#38;', "'": '&#39;',
-          '(': '&#40;', ')': '&#41;', '*': '&#42;', '+': '&#43;', ',': '&#44;', '-': '&#45;', '.': '&#46;', '/': '&#47;',
-          ':': '&#58;', ';': '&#59;', '<': '&#60;', '=': '&#61;', '>': '&#62;', '?': '&#63;', '@': '&#64;',
-          '[': '&#91;', '\\': '&#92;', ']': '&#93;', '^': '&#94;', '_': '&#95;', '`': '&#96;',
-          '{': '&#123;', '|': '&#124;', '}': '&#125;', '~': '&#126;'} -%}
-    {%- for ch in (name or '').split() | join(' ') or 'Unnamed incident' -%}
-    {{ punctuation.get(ch, ch) }}
-    {%- endfor -%}
-    {%- endmacro %}
-    # 🚨 EMERGENCY WARNING 🚨
+**Do not use the Conditional Alert Banner.** Check current warnings from your
+emergency authority. We withdrew the example because it can label the wrong
+incident as an Emergency Warning, such as an unrelated, nearer Advice incident.
 
-    **{{ literal((state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') or '') | trim or 'Unnamed incident') }}**
-    is **{{ states('sensor.abc_emergency_home_nearest_incident') }}km** away!
-
-    **ACT IMMEDIATELY**
-  style: |
-    ha-card {
-      background-color: #d31717;
-      color: white;
-    }
-```
+Remove any copies from your dashboards. Updating the integration does not remove
+them.
 
 ### Warning Level Gauge
 

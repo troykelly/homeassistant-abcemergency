@@ -41,18 +41,23 @@ cards:
       {%- set covering = state_attr(inside, 'incidents') %}
       {%- set ns = namespace(rows=[], malformed=false, old=false, tiered_ids=[], ids=[], levels=[], severities=[], extreme=false, untiered=false, ambiguous=false) %}
       {%- for rows in [nearby, covering] %}
+        {#- One ID may be both nearby and covering. Reject repeats within either projection. #}
+        {%- set projection = namespace(ids=[]) %}
         {%- if rows is sequence and rows is not string and rows is not mapping %}
           {%- for r in rows %}
             {%- if r is mapping %}
               {%- set ns.rows = ns.rows + [r] %}
               {%- set id = r.get('id') %}
               {%- set level = r.get('official_warning_tier') %}
-              {%- if id is not string or not id | trim or id in ns.ids
+              {%- if id is not string or not id | trim or id in projection.ids
+                    or (id in ns.ids and (level != ns.levels[ns.ids.index(id)]
+                        or r.get('hazard_severity') != ns.severities[ns.ids.index(id)]))
                     or 'official_warning_tier' not in r or (level is not none and level not in tiers)
                     or r.get('hazard_severity') not in ['extreme', 'severe', 'moderate', 'minor', 'unclassified'] %}
                 {%- set ns.malformed = true %}
               {%- endif %}
               {%- if r.get('warning_freshness') != 'current' %}{%- set ns.old = true %}{%- endif %}
+              {%- set projection.ids = projection.ids + [id] %}
               {%- set ns.ids = ns.ids + [id] %}
               {%- set ns.levels = ns.levels + [level] %}
               {%- set ns.severities = ns.severities + [r.get('hazard_severity')] %}

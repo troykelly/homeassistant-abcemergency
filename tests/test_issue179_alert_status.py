@@ -15,11 +15,12 @@ from homeassistant.helpers.template import Template
 from homeassistant.util import dt as dt_util
 
 from .test_diagnostics_coverage import MALFORMED
+from .test_issue253_data_check import Feed, _entry, _find, _refresh, _setup, feed
 from .test_light_and_all_clear_automations import _FIX, _PERSON, _Scenario, hass_storage, scenario
 from .test_notification_incident import _emergency, _response
 from .test_person_polygon_acceptance import _distant_cover
 
-__all__ = ["hass_storage", "scenario"]
+__all__ = ["feed", "hass_storage", "scenario"]
 
 ROOT = Path(__file__).parents[1]
 PREFIX = "abc_emergency_your_zone_"
@@ -80,6 +81,18 @@ def _render(hass: HomeAssistant) -> str:
     text = results[0]
     assert text.count(SOURCE) == 1
     assert not re.search(r"all[ -]clear|no active alerts|nearest:|\bNone\b", text, re.I)
+    if UNCONFIRMED in text:
+        assert text.startswith(SOURCE)
+        assert all(head.endswith(UNCONFIRMED) for head in _heads(text))
+        assert not any(
+            order in text
+            for order in (
+                "Take immediate action.",
+                "Take action now.",
+                "Stay informed.",
+                "Check the source instructions now.",
+            )
+        )
     return text
 
 
@@ -126,14 +139,12 @@ async def test_official_tier_and_distant_untiered_extreme(
 ) -> None:
     """A distant covering hazard does not erase a separate official tier or vice versa."""
     hass = scenario.hass
-    await scenario.poll(_response(_distant_cover(), _record(tier, severity)))
+    await _poll(scenario, _distant_cover(), _record(tier, severity))
     _project(scenario)
     check = _alias("sensor", "data_check")
     warning_state = hass.states.get(_alias("sensor", "warning_state"))
     assert warning_state is not None and warning_state.attributes["feed_complete"] is True
-    # The narrow poll fixture does not prove acquisition coverage. Simulate that
-    # separate complete signal without changing the actual incident projections.
-    hass.states.async_set(check, "complete")
+    assert hass.states.is_state(check, "complete")
     expected = [tier.upper(), EXTREME] if tier == TIERS[0] else [EXTREME, tier.upper()]
     current = _render(hass)
     assert _heads(current) == expected
@@ -149,16 +160,16 @@ async def test_official_tier_and_distant_untiered_extreme(
     assert _heads(stale) == [heading + UNCONFIRMED for heading in expected]
     assert "out of date" in stale and order not in stale
 
-    await scenario.poll(_response(MALFORMED))
+    await _poll(scenario, MALFORMED)
     _project(scenario)
     partial = _render(hass)
     assert partial.startswith(SOURCE)
     assert _heads(partial) == [heading + UNCONFIRMED for heading in expected]
     assert order not in partial
 
-    await scenario.poll(_response(_record(tier, severity)))
+    await _poll(scenario, _record(tier, severity))
     _project(scenario)
-    hass.states.async_set(check, "complete")
+    assert hass.states.is_state(check, "complete")
     tier_only = _render(hass)
     assert _heads(tier_only) == [tier.upper()]
     assert order in tier_only
@@ -168,16 +179,16 @@ async def test_official_tier_and_distant_untiered_extreme(
 async def test_person_empty_then_location_lost(scenario: _Scenario) -> None:
     """A verified empty check differs from missing GPS, even with a retained warning."""
     hass = scenario.hass
-    await scenario.poll(_response())
+    await _poll(scenario)
     _project(scenario)
-    hass.states.async_set(_alias("sensor", "data_check"), "complete")
+    assert hass.states.is_state(_alias("sensor", "data_check"), "complete")
     quiet = _render(hass)
     assert _heads(quiet) == [QUIET]
     assert "This does not confirm that you are safe." in quiet
 
-    await scenario.poll(_response(_record(TIERS[0], "extreme")))
+    await _poll(scenario, _record(TIERS[0], "extreme"))
     hass.states.async_set(_PERSON, "unavailable")
-    await scenario.poll(_response())
+    await _poll(scenario)
     _project(scenario)
     lost = _render(hass)
     assert lost.startswith(SOURCE)
@@ -249,3 +260,170 @@ async def test_incident_without_tier_or_extreme(hass: HomeAssistant) -> None:
     """A positive alert switch without details still reports an incident."""
     _set_binary(hass, {"active_alert": "on", "watch_and_act": "unavailable"})
     assert _heads(_render(hass)) == ["INCIDENT" + UNCONFIRMED]
+
+
+def _verified(*records: dict[str, object]) -> dict[str, object]:
+    """Supply acquisition metadata for the one state monitored by the synthetic fix."""
+    return _response(*records) | {"stateName": "vic", "stateCount": len(records)}
+
+
+async def _poll(scenario: _Scenario, *records: dict[str, object]) -> None:
+    def answer(state: str) -> dict[str, object]:
+        return _verified(*records) if state == "vic" else _verified() | {"stateName": state}
+
+    scenario.client.async_get_emergencies_by_state.side_effect = answer
+    await scenario.poll(_response())
+
+
+def _overlap() -> dict[str, object]:
+    record = _record(TIERS[0], "extreme")
+    record["geometry"] = {
+        "type": "GeometryCollection",
+        "geometries": [
+            record["geometry"],
+            cast(dict[str, list[object]], _distant_cover()["geometry"])["geometries"][1],
+        ],
+    }
+    return record
+
+
+@pytest.mark.parametrize("scenario", ["zone", "person"], indirect=True)
+async def test_overlap_projections(scenario: _Scenario) -> None:
+    """One warning can appear in both lists without being two distinct incidents."""
+    hass = scenario.hass
+    record = _overlap()
+    await _poll(scenario, record)
+    _project(scenario)
+    assert scenario.state("sensor", "data_check") == "complete"
+    total = hass.states.get(_alias("sensor", "total_incidents"))
+    inside = hass.states.get(_alias("binary_sensor", "inside_emergency_zone"))
+    assert total is not None and inside is not None
+    (near,) = total.attributes["incidents"]
+    (cover,) = inside.attributes["incidents"]
+    assert near["id"] == cover["id"] == record["id"]
+    assert near["official_warning_tier"] == cover["official_warning_tier"] == TIERS[0]
+    assert near["hazard_severity"] == cover["hazard_severity"] == "extreme"
+    assert near["warning_freshness"] == cover["warning_freshness"] == "current"
+    current = _render(hass)
+    assert _heads(current) == [TIERS[0].upper()]
+    assert "Take immediate action." in current
+
+    for entity in (total, inside):
+        for rows in (
+            [near, near],
+            [{**near, "warning_freshness": "stale"}],
+            [{**near, "hazard_severity": "severe"}],
+            [{**near, "official_warning_tier": None}],
+            [{**near, "official_warning_tier": "Advice"}],
+        ):
+            hass.states.async_set(
+                entity.entity_id, entity.state, {**entity.attributes, "incidents": rows}
+            )
+            if len(rows) == 2:
+                # Keep per-list counts consistent to isolate duplicate-ID rejection.
+                warning_id = _alias("sensor", "warning_state")
+                warning = hass.states.get(warning_id)
+                assert warning is not None
+                count = "nearby_count" if entity is total else "inside_count"
+                hass.states.async_set(warning_id, warning.state, {**warning.attributes, count: 2})
+                if entity is inside:
+                    for original in (inside.entity_id, total.entity_id):
+                        aliased = hass.states.get(original)
+                        assert aliased is not None
+                        hass.states.async_set(
+                            aliased.entity_id,
+                            aliased.state,
+                            {**aliased.attributes, "containing_count": 2},
+                        )
+            uncertain = _render(hass)
+            assert _heads(uncertain)[0] == TIERS[0].upper() + UNCONFIRMED
+            assert "for this hazard" not in uncertain
+            _project(scenario)
+
+    await _poll(scenario, MALFORMED)
+    _project(scenario)
+    assert scenario.state("sensor", "data_check") == "incomplete"
+    assert _heads(_render(hass)) == [TIERS[0].upper() + UNCONFIRMED]
+
+    await _poll(scenario)
+    conflict = dict(
+        record, alertLevelInfoPrepared={"text": "Advice", "level": "moderate", "style": "moderate"}
+    )
+    await _poll(scenario, record, conflict)
+    _project(scenario)
+    assert scenario.coordinator.data.conflicting_source_ids == {record["id"]}
+    assert scenario.state("sensor", "data_check") == "incomplete"
+    text = _render(hass)
+    assert _heads(text) == [TIERS[0].upper() + UNCONFIRMED]
+    assert "for this hazard" not in text
+
+
+@pytest.mark.parametrize("scenario", ["zone"], indirect=True)
+@pytest.mark.parametrize("bad", ["unknown", "unavailable"])
+@pytest.mark.parametrize("key", ["active_alert", *FLAGS, "highest_hazard_severity"])
+async def test_single_fault_on_verified_empty(scenario: _Scenario, key: str, bad: str) -> None:
+    """Even one unavailable switch or severity invalidates the empty projection."""
+    hass = scenario.hass
+    await _poll(scenario)
+    _project(scenario)
+    assert _heads(_render(hass)) == [QUIET]
+    alias = _alias("sensor" if key == "highest_hazard_severity" else "binary_sensor", key)
+    # HA unknown is the normal empty severity, unlike a missing entity.
+    if key == "highest_hazard_severity" and bad == "unknown":
+        hass.states.async_remove(alias)
+    else:
+        hass.states.async_set(alias, bad)
+    assert _heads(_render(hass)) == [UNKNOWN]
+
+
+@pytest.mark.parametrize("scenario", ["zone"], indirect=True)
+@pytest.mark.parametrize("check", ["stale", "failed"])
+async def test_bad_check_with_recent_timestamp(scenario: _Scenario, check: str) -> None:
+    """A recent success cannot override a failed or stale Data Check."""
+    hass = scenario.hass
+    for records in ([], [_record(TIERS[0], "extreme")]):
+        await _poll(scenario, *records)
+        _project(scenario)
+        assert _heads(_render(hass)) == ([TIERS[0].upper()] if records else [QUIET])
+        hass.states.async_set(_alias("sensor", "data_check"), check)
+        text = _render(hass)
+        assert text.startswith(SOURCE)
+        assert _heads(text) == ([TIERS[0].upper() + UNCONFIRMED] if records else [UNKNOWN])
+        assert ("out of date" if check == "stale" else "last check failed") in text
+
+
+@pytest.mark.parametrize("scenario", ["zone", "person"], indirect=True)
+@pytest.mark.parametrize("tier", ["Advice", "Watch and Act"])
+async def test_distant_tiered_cover(scenario: _Scenario, tier: str) -> None:
+    """A covering warning is not an untiered extreme even when no centre is nearby."""
+    record = _distant_cover()
+    record["alertLevelInfoPrepared"] = {"text": tier, "level": "extreme", "style": "extreme"}
+    await _poll(scenario, record)
+    _project(scenario)
+    assert scenario.state("sensor", "incidents_nearby") == "0"
+    assert scenario.state("binary_sensor", "inside_polygon") == "on"
+    assert scenario.state("sensor", "highest_hazard_severity") == "extreme"
+    text = _render(scenario.hass)
+    assert _heads(text) == [tier.upper()]
+    assert "for this hazard" not in text
+
+
+async def test_state_current_and_quiet(
+    hass: HomeAssistant, feed: Feed, enable_custom_integrations: None
+) -> None:
+    """A real State entry needs neither GPS nor a containing list."""
+    entry = _entry("state")
+    await _setup(hass, entry)
+    for records in ([], [_record(TIERS[0], "extreme")]):
+        feed.answers["nsw"] = _verified(*records) | {"stateName": "nsw"}
+        await _refresh(hass, entry)
+        assert _find(hass, entry, "data_check").state == "complete"
+        for domain, keys in KEYS.items():
+            for suffix, key in keys.items():
+                if key in ("warning_state", "inside_polygon", "nearest_incident"):
+                    continue
+                state = _find(hass, entry, key, domain)
+                hass.states.async_set(_alias(domain, suffix), state.state, state.attributes)
+        text = _render(hass)
+        assert _heads(text) == ([TIERS[0].upper()] if records else [QUIET])
+        assert ("Take immediate action." in text) is bool(records)

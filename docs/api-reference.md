@@ -96,6 +96,7 @@ Rules for integrations:
 - A card without `id` is skipped with a warning. It is never published as a shared entity.
 - A missing `features` key is not an error. State filtering then keeps all identified cards.
 - Zero `incidentsNumber` or `stateCount` with a non-empty `emergencies` list is not an all-clear.
+- For state searches, ABC Emergency for Home Assistant accepts an integer `incidentsNumber` of `0` as advisory when `stateName` matches the request and `stateCount` exactly matches the local card count. That count can be zero if all returned cards are cross-border. See [Data Check](entities.md#data_check).
 - Do not rely on geohash or national data for coverage until identity is verified for the source.
 - `geohashMetadata` returns a scalar version only. It is not a geohash list or a freshness guarantee.
 

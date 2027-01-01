@@ -123,6 +123,46 @@ async def test_cancelled_close_still_drains(
     assert not journal.available
 
 
+async def test_cancelled_close_keeps_late_error_private(
+    owner: AttemptOwner,
+    session: RefreshToken,
+    grant: Callable[[], FixedBinding],
+    loop_errors: list[dict[str, object]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unexpected failure reaches the closer, not the loop, after the drain."""
+    assert await owner.async_replace(grant(), lambda: None)
+    journal = owner.resolve(session.user.id, session.id)
+    assert journal is not None
+    started, release = asyncio.Event(), asyncio.Event()
+    failure = RuntimeError("synthetic-private-close")
+
+    async def fail() -> None:
+        started.set()
+        await release.wait()
+        raise failure
+
+    with patch.object(journal, "async_close", fail):
+        closing = asyncio.create_task(owner.async_close())
+        await asyncio.wait_for(started.wait(), 5)
+        try:
+            for _ in range(2):
+                closing.cancel()
+                await asyncio.sleep(0)
+                assert not closing.done() and owner._lock.locked()
+                assert owner.resolve(session.user.id, session.id) is None
+        finally:
+            release.set()
+        with pytest.raises(RuntimeError) as raised:
+            await closing
+        assert raised.value is failure
+    assert not owner._lock.locked()
+    assert not loop_errors
+    assert "synthetic-private-close" not in caplog.text
+    await owner.async_close()
+    assert not journal.available
+
+
 async def test_cancel_wins_over_failed_open(
     owner: AttemptOwner,
     session: RefreshToken,
@@ -152,8 +192,13 @@ async def test_cancel_wins_over_failed_open(
     await owner.async_close()
 
 
+@pytest.mark.parametrize("fails", [False, True])
 async def test_cancellation_during_stale_drain_surfaces_after_cleanup(
-    owner: AttemptOwner, session: RefreshToken, grant: Callable[[], FixedBinding]
+    owner: AttemptOwner,
+    session: RefreshToken,
+    grant: Callable[[], FixedBinding],
+    loop_errors: list[dict[str, object]],
+    fails: bool,
 ) -> None:
     pending = grant()
     original = pending.async_open
@@ -170,6 +215,8 @@ async def test_cancellation_during_stale_drain_surfaces_after_cleanup(
     async def close(journal: Attempts) -> None:
         draining.set()
         await release.wait()
+        if fails:
+            raise RuntimeError("synthetic-private-drain")
         await original_close(journal)
 
     with patch.object(pending, "async_open", stale), patch.object(Attempts, "async_close", close):
@@ -179,8 +226,9 @@ async def test_cancellation_during_stale_drain_surfaces_after_cleanup(
         await asyncio.sleep(0)
         assert not task.done() and owner.resolve(session.user.id, session.id) is None
         release.set()
-        with pytest.raises(asyncio.CancelledError):
+        with pytest.raises(RuntimeError if fails else asyncio.CancelledError):
             await task
+    assert not loop_errors
     assert await owner.async_replace(grant(), lambda: None)
     await owner.async_close()
 

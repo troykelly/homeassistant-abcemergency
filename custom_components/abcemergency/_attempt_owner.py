@@ -67,7 +67,9 @@ class AttemptOwner:
     async def _wait_for_cleanup(self, task: asyncio.Task[None]) -> None:
         """Delay cancellation until cleanup completes, without consuming it."""
         try:
-            await asyncio.shield(task)
+            # Avoid shield reporting a late cleanup failure to the loop on 3.14.
+            await asyncio.wait([task])
+            task.result()
         except asyncio.CancelledError:
             await self._finish(task)
             raise

@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 from stat import S_IMODE
+from threading import Event
 from time import monotonic
 from typing import cast
 
@@ -1247,6 +1248,75 @@ async def test_entry_hook_contains_private_journal_failure(
     assert "synthetic-private-token" not in caplog.text
     assert str(journal) not in caplog.text
     assert all(record.exc_info is None for record in caplog.records if record.levelname == "ERROR")
+
+    await abcemergency.async_remove_entry(hass, entry)
+    assert not journal.exists()
+    assert journal_path(hass, other).exists()
+    assert neighbor.available
+    with pytest.raises(attempts.AttemptsUnavailable):
+        await ctx.open(hass)
+
+
+@pytest.mark.parametrize("cancel_removal", [False, True])
+async def test_removal_retries_after_failed_pending_write(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    hass_storage: dict[str, object],
+    caplog: pytest.LogCaptureFixture,
+    cancel_removal: bool,
+) -> None:
+    """A real executor failure blocks the first unlink, not explicit retry."""
+    entry = hass.config_entries.async_get_entry(ENTRY)
+    assert entry is not None
+    ctx = Context()
+    owner = await ctx.open(hass)
+    other = "synthetic-other-entry"
+    neighbor = await ctx.open(hass, entry=other)
+    assert owner is not None and neighbor is not None
+    journal = journal_path(hass, ENTRY)
+    history = f"{STORAGE_KEY_PREFIX}_{ENTRY}"
+    hass_storage[history] = {"synthetic": "history"}
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = Event()
+
+    def fail_write(_disk: attempts._Disk, _state: attempts._State) -> None:
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        raise RuntimeError(f"synthetic-private-token {journal}")
+
+    monkeypatch.setattr(attempts._Disk, "write", fail_write)
+    ctx.set(NORTH)
+    refresh = asyncio.create_task(owner.async_refresh())
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        removal = asyncio.create_task(abcemergency.async_remove_entry(hass, entry))
+        await asyncio.sleep(0)
+        assert not owner.available
+        refresh.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await refresh
+        assert journal.exists()
+        assert not removal.done()
+        if cancel_removal:
+            removal.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await removal
+        with pytest.raises(attempts.AttemptsUnavailable):
+            await ctx.open(hass)
+    finally:
+        release.set()
+        await hass.async_block_till_done()
+
+    if not cancel_removal:
+        await removal
+    assert journal.exists()
+    assert history not in hass_storage
+    assert caplog.messages.count("Could not remove the private ABC Emergency attempts journal") == 1
+    assert "synthetic-private-token" not in caplog.text
+    assert not await owner.async_refresh()
+    with pytest.raises(attempts.AttemptsUnavailable):
+        await ctx.open(hass)
 
     await abcemergency.async_remove_entry(hass, entry)
     assert not journal.exists()

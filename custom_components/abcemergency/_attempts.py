@@ -565,10 +565,13 @@ class Attempts:
         return result
 
     async def _finish(self) -> None:
-        if self._pending is not None:
-            with suppress(OSError, ValueError, TypeError, RecursionError):
-                await asyncio.shield(self._pending)
+        if (pending := self._pending) is not None:
+            # Cancellation while waiting must leave the executor job fenced.
+            # Once complete, consume its result only once, even if it raises.
+            await asyncio.wait([pending])
             self._pending = None
+            with suppress(OSError, ValueError, TypeError, RecursionError):
+                pending.result()
 
     def _hold(self) -> None:
         self._active = None

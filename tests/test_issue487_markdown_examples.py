@@ -28,12 +28,10 @@ HOSTILE = (
 @pytest.fixture(scope="module")
 def markdown_examples() -> dict[str, str]:
     """Read YAML as published, including the wrappers in the Markdown fences."""
-    examples = {
-        "status": _find_body(
-            yaml.safe_load((ROOT / "examples/cards/alert_status_card.yaml").read_text()),
-            "**Nearest:**",
-        ),
-    }
+    (status,) = _markdown_bodies(
+        yaml.safe_load((ROOT / "examples/cards/alert_status_card.yaml").read_text()),
+    )
+    examples = {"status": status}
     for path, markers in (
         (
             "docs/advanced.md",
@@ -130,12 +128,6 @@ def test_conditional_alert_banner_is_withdrawn() -> None:
 @pytest.mark.parametrize(
     ("name", "headline_line", "fallback", "safety_text"),
     [
-        (
-            "status",
-            r"^\*\*Nearest:\*\* (.+) - 5\.0 km S$",
-            "Unnamed incident",
-            "Immediate action required!",
-        ),
         ("iterate", r"^### (.+)$", "Unknown", "**Distance:** 5.0km S"),
         (
             "contain",
@@ -180,6 +172,19 @@ async def test_headline_is_literal(
     assert links == {"contain": [OFFICIAL_LINK], "timeline": [OFFICIAL_LINK, GENERAL_LINK]}.get(
         name, []
     )
+
+
+@pytest.mark.parametrize("headline", ["Synthetic West Ridge", HOSTILE, None, " \t \n "])
+async def test_status_omits_nearest_details(
+    hass: HomeAssistant, markdown_examples: dict[str, str], headline: str | None
+) -> None:
+    """The status body never attaches a nearby headline or URL to a warning."""
+    _set_incident(hass, {"headline": headline}, OFFICIAL_URL)
+    rendered = _render(hass, markdown_examples["status"])
+    assert "## EMERGENCY WARNING reported — current status unconfirmed" in rendered
+    assert "Nearest:" not in rendered and "5.0 km" not in rendered
+    assert (" ".join((headline or "").split()) or "Unnamed incident") not in unescape(rendered)
+    assert re.findall(r"\[([^\]\n]+)\]\(([^)\s]+)\)", rendered) == [GENERAL_LINK]
 
 
 @pytest.mark.parametrize("name", ["contain", "timeline"])

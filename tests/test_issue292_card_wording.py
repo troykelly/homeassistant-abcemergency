@@ -761,7 +761,9 @@ async def test_dashboard_headlines_are_literal(
             for view in dashboard["views"]
             for outer in view["cards"]
             for nested in outer.get("cards", [])
-            if nested["type"] == "markdown" and "**Nearest:**" in nested["content"]
+            if view.get("path") == "overview"
+            and nested["type"] == "markdown"
+            and "EXTREME HAZARD" in nested["content"]
         )
     else:
         body = _cards()[card]
@@ -770,10 +772,11 @@ async def test_dashboard_headlines_are_literal(
     assert "**Urgent**" not in text
     assert not re.search(r"^# _Heading_", text, re.M)
     assert html.unescape(text).count(" ".join((headline or "").split()) or "Unnamed incident") == (
-        1 if card == "Overview status" else 2
+        0 if card == "Overview status" else 2
     )
     if card == "Overview status":
         assert "URGENT: EXTREME HAZARD" in text
+        assert "Nearest:" not in text
     else:
         assert text.count(OFFICIAL) == 1
         assert "No official level confirmed (hazard severity: extreme)" in text

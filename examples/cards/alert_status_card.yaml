@@ -1,11 +1,6 @@
 # Alert Status Card for ABC Emergency
 #
-# Displays the current alert level with color-coded tiles.
-# Shows emergency warning (red), watch and act (orange), or advice (yellow).
-# An extreme hazard with no official warning level (untiered extreme) is shown
-# as urgent with source instructions, ahead of Watch and Act and Advice. It is
-# never shown as an all-clear. Unavailable sensors show STATUS UNAVAILABLE,
-# never "no active alerts".
+# Shows reported warnings and extreme hazards without an all-clear.
 #
 # Replace "your_zone" with your zone name (lowercase, underscores for spaces)
 
@@ -14,100 +9,154 @@ title: Alert Status
 cards:
   - type: markdown
     content: |
-      {#- Keep names on one line. Encode punctuation before Markdown parses it, including autolinks. #}
-      {%- macro literal(name) -%}
-      {%- set punctuation = {
-            '!': '&#33;', '"': '&#34;', '#': '&#35;', '$': '&#36;', '%': '&#37;', '&': '&#38;', "'": '&#39;',
-            '(': '&#40;', ')': '&#41;', '*': '&#42;', '+': '&#43;', ',': '&#44;', '-': '&#45;', '.': '&#46;', '/': '&#47;',
-            ':': '&#58;', ';': '&#59;', '<': '&#60;', '=': '&#61;', '>': '&#62;', '?': '&#63;', '@': '&#64;',
-            '[': '&#91;', '\\': '&#92;', ']': '&#93;', '^': '&#94;', '_': '&#95;', '`': '&#96;',
-            '{': '&#123;', '|': '&#124;', '}': '&#125;', '~': '&#126;'} -%}
-      {%- for ch in (name or '').split() | join(' ') or 'Unnamed incident' -%}
-      {{ punctuation.get(ch, ch) }}
-      {%- endfor -%}
-      {%- endmacro %}
-      {% set sensor = 'sensor.abc_emergency_your_zone_nearest_incident' %}
-      {# Total Incidents exists in every mode; state mode has no Nearby Incidents sensor. #}
-      {% set incidents = state_attr('sensor.abc_emergency_your_zone_total_incidents', 'incidents') or [] %}
-      {# A warning area can cover the location while its centre is outside the radius. #}
-      {% set incidents = incidents + (state_attr('binary_sensor.abc_emergency_your_zone_inside_emergency_zone', 'incidents') or []) %}
-      {% set extreme = incidents | selectattr('hazard_severity', 'eq', 'extreme') | list %}
-      {% set untiered_extreme = extreme | rejectattr('official_warning_tier') | list | count > 0
-         or extreme | selectattr('official_warning_tier') | list | count == 0 %}
-      {% set ns = namespace(unavailable=false) %}
-      {% for entity in ['binary_sensor.abc_emergency_your_zone_active_alert',
-                        'binary_sensor.abc_emergency_your_zone_emergency_warning',
-                        'binary_sensor.abc_emergency_your_zone_watch_and_act',
-                        'binary_sensor.abc_emergency_your_zone_advice'] %}
-      {% if states(entity) in ['unavailable', 'unknown'] %}{% set ns.unavailable = true %}{% endif %}
-      {% endfor %}
-      {# The hazard sensor reads 'unknown' when there are no incidents; only 'unavailable' is a failure. #}
-      {% if is_state('sensor.abc_emergency_your_zone_highest_hazard_severity', 'unavailable') %}{% set ns.unavailable = true %}{% endif %}
-      {% set status_unavailable = ns.unavailable %}
-      {% if is_state('binary_sensor.abc_emergency_your_zone_emergency_warning', 'on') %}
-      ## EMERGENCY WARNING
-      **Immediate action required!**
-      {% elif is_state('binary_sensor.abc_emergency_your_zone_active_alert', 'on')
-         and is_state('sensor.abc_emergency_your_zone_highest_hazard_severity', 'extreme')
-         and untiered_extreme %}
-      {# Untiered extreme hazard (issue #174): extreme with no official tier proven,
-         including when no incidents list is available. Urgent, never an all-clear. #}
-      ## URGENT: EXTREME HAZARD
-      **An extreme hazard is active, but no official warning level has been confirmed.
-      Check the source instructions now. Follow official warnings and the issuing authority’s instructions.**
-      {% elif is_state('binary_sensor.abc_emergency_your_zone_watch_and_act', 'on') %}
-      ## WATCH AND ACT
-      **Conditions are changing. Take action now; follow the issuing authority’s instructions.**
-      {% elif is_state('binary_sensor.abc_emergency_your_zone_advice', 'on') %}
-      ## ADVICE
-      **An incident has started. Stay informed.**
-      {% elif is_state('binary_sensor.abc_emergency_your_zone_active_alert', 'on') %}
-      ## ACTIVE INCIDENT
-      **No official warning level has been confirmed. Check the source instructions.**
-      {% elif status_unavailable %}
-      {# Sensors unavailable (API failure, GPS loss): never shown as no active alerts. #}
-      ## STATUS UNAVAILABLE
-      **Alert status is unavailable. Check the source instructions and official sources now.**
-      {% else %}
-      ## NO ACTIVE ALERTS
-      No active alerts in your monitored area. Keep monitoring official sources.
-      {% endif %}
+      {%- set e = 'abc_emergency_your_zone_' %}
+      {%- set s = 'sensor.' ~ e %}
+      {%- set b = 'binary_sensor.' ~ e %}
+      {%- set total = s ~ 'total_incidents' %}
+      {%- set inside = b ~ 'inside_emergency_zone' %}
+      {%- set ws = s ~ 'warning_state' %}
+      {%- set tiers = ['Emergency Warning', 'Watch and Act', 'Advice'] %}
+      {%- set flags = [states(b ~ 'emergency_warning'), states(b ~ 'watch_and_act'), states(b ~ 'advice')] %}
+      {%- set active = states(b ~ 'active_alert') %}
+      {%- set tier = states(s ~ 'highest_official_warning_tier') %}
+      {%- set severity = states(s ~ 'highest_hazard_severity') %}
+      {%- set check = states(s ~ 'data_check') %}
+      {%- set checked_at = states(s ~ 'last_successful_feed_check') | as_timestamp(0) %}
+      {%- set age = now().timestamp() - checked_at %}
+      {%- set recent = checked_at > 0 and -120 <= age < 600 %}
+      {%- set local = expand([ws, inside]) | count > 0 %}
+      {%- set statewide = not local and expand(total) | count > 0
+            and 'containing_count' in states[total].attributes and state_attr(total, 'containing_count') is none
+            and 'inside_polygon' in states[total].attributes and state_attr(total, 'inside_polygon') is none %}
+      {%- set location_ok = state_attr(ws, 'location_available') is sameas true %}
+      {%- set feed_ok = state_attr(ws, 'feed_complete') is sameas true %}
+      {%- set complete = check == 'complete' and recent
+            and (statewide or (location_ok and feed_ok and states(ws) in ['none', 'nearby', 'inside'])) %}
+      {#- The warning switches are cumulative, not evidence of three separate tiers. #}
+      {%- set fallback = tiers[flags.index('on')] if 'on' in flags else none %}
+      {%- set reported = [tier, fallback, state_attr(ws, 'inside_official_warning_tier'),
+            state_attr(ws, 'nearby_official_warning_tier'), state_attr(inside, 'highest_official_warning_tier'),
+            state_attr(total, 'highest_containing_official_warning_tier')] | select('in', tiers) | list %}
+      {%- set nearby = state_attr(total, 'incidents') %}
+      {%- set covering = state_attr(inside, 'incidents') %}
+      {%- set ns = namespace(rows=[], malformed=false, old=false, tiered_ids=[], ids=[], levels=[], severities=[], extreme=false, untiered=false, ambiguous=false) %}
+      {%- for rows in [nearby, covering] %}
+        {%- if rows is sequence and rows is not string and rows is not mapping %}
+          {%- for r in rows %}
+            {%- if r is mapping %}
+              {%- set ns.rows = ns.rows + [r] %}
+              {%- set id = r.get('id') %}
+              {%- set level = r.get('official_warning_tier') %}
+              {%- if id is not string or not id | trim or id in ns.ids
+                    or 'official_warning_tier' not in r or (level is not none and level not in tiers)
+                    or r.get('hazard_severity') not in ['extreme', 'severe', 'moderate', 'minor', 'unclassified'] %}
+                {%- set ns.malformed = true %}
+              {%- endif %}
+              {%- if r.get('warning_freshness') != 'current' %}{%- set ns.old = true %}{%- endif %}
+              {%- set ns.ids = ns.ids + [id] %}
+              {%- set ns.levels = ns.levels + [level] %}
+              {%- set ns.severities = ns.severities + [r.get('hazard_severity')] %}
+            {%- else %}{%- set ns.malformed = true %}{%- endif %}
+          {%- endfor %}
+        {%- elif rows is not none %}{%- set ns.malformed = true %}{%- endif %}
+      {%- endfor %}
+      {#- Do not claim an untiered hazard is separate if its ID has tiered evidence. #}
+      {%- for r in ns.rows if r.get('official_warning_tier') in tiers %}
+        {%- if r.get('id') %}{%- set ns.tiered_ids = ns.tiered_ids + [r.get('id')] %}{%- endif %}
+      {%- endfor %}
+      {%- set reported = reported + (ns.rows | selectattr('official_warning_tier', 'defined')
+            | map(attribute='official_warning_tier') | select('in', tiers) | list) %}
+      {%- for r in ns.rows if r.get('hazard_severity') == 'extreme' %}
+        {%- set ns.extreme = true %}
+        {%- if r.get('official_warning_tier') not in tiers %}
+          {%- if r.get('id') is string and r.get('id') | trim and r.get('id') not in ns.tiered_ids
+                and r.get('official_warning_tier') is none %}
+            {%- set ns.untiered = true %}
+          {%- else %}{%- set ns.ambiguous = true %}{%- endif %}
+        {%- endif %}
+      {%- endfor %}
+      {%- set extreme_uncertain = ns.ambiguous or (not ns.extreme
+            and 'extreme' in [severity, state_attr(total, 'highest_hazard_severity')]) %}
+      {%- set positive = reported or ns.untiered or extreme_uncertain or ns.rows or active == 'on'
+            or states(inside) == 'on' or states(ws) in ['nearby', 'inside']
+            or states(total) | int(0) > 0 or state_attr(total, 'containing_count') | int(0) > 0
+            or state_attr(ws, 'inside_count') | int(0) > 0 or state_attr(ws, 'nearby_count') | int(0) > 0
+            or severity in ['severe', 'moderate', 'minor', 'unclassified'] %}
+      {%- set quiet = complete and flags == ['off', 'off', 'off'] and active == 'off'
+            and expand([s ~ 'highest_hazard_severity', s ~ 'highest_official_warning_tier']) | count == 2
+            and severity == 'unknown' and tier == 'unknown' and is_state(total, '0') and nearby == []
+            and (statewide or (is_state(ws, 'none') and is_state(inside, 'off') and covering == []
+                 and state_attr(ws, 'inside_count') == 0 and state_attr(ws, 'nearby_count') == 0)) %}
+      {%- set expected = namespace(flags=[]) %}
+      {%- for k in tiers %}
+        {%- set expected.flags = expected.flags + ['on' if tiers[:loop.index] | select('in', reported) | list else 'off'] %}
+      {%- endfor %}
+      {%- set highest = (tiers | select('in', reported) | list | first) | default('unknown') %}
+      {%- set highest_severity = (['extreme','severe','moderate','minor','unclassified']
+            | select('in', ns.severities) | list | first) | default('unknown') %}
+      {%- set consistent = not ns.malformed and not extreme_uncertain and nearby is not none
+            and (is_state(total, ns.rows | count | string) if statewide else states(total) | int(-1) >= ns.ids | unique | list | count)
+            and (statewide or (covering is not none and state_attr(ws, 'inside_count') == covering | count
+                and state_attr(total, 'containing_count') == covering | count
+                and state_attr(inside, 'containing_count') == covering | count
+                and state_attr(total, 'inside_polygon') is sameas (covering | count > 0)
+                and (state_attr(total, 'highest_hazard_severity') or 'unknown') == severity
+                and state_attr(ws, 'nearby_count') == nearby | count
+                and is_state(inside, 'on' if covering else 'off')
+                and is_state(ws, 'inside' if covering else 'nearby' if nearby else 'none')))
+            and flags == expected.flags and active == ('on' if ns.rows else 'off')
+            and tier == highest and severity == highest_severity
+            and reported | reject('in', ns.levels) | list == [] %}
+      {%- set lost = check == 'location_not_checked' or state_attr(ws, 'location_available') is sameas false %}
+      {%- set old = check == 'stale' or (checked_at > 0 and not recent) or ns.old %}
+      {%- set quiet = quiet and consistent and not old %}
+      {%- set uncertain = not complete or not consistent or old %}
+      {%- set label = ' reported — current status unconfirmed' if uncertain else '' %}
+      {%- set source = '[ABC Emergency](https://www.abc.net.au/emergency)' %}
+      {% if (positive and uncertain) or (not positive and not quiet) %}
+      **Check official warnings now.** {{ source }}
 
-      {% if states(sensor) != 'unknown' and states(sensor) != 'unavailable' %}
-      **Nearest:** {{ literal((state_attr(sensor, 'headline') or '') | trim or 'Unnamed incident') }} - {{ states(sensor) }} km {{ state_attr(sensor, 'direction') }}
+      {% if lost %}Home Assistant could not check the monitored location.
+      {% elif old %}The last report may be out of date.
+      {% elif check == 'incomplete' or (local and not feed_ok) %}The check was incomplete.
+      {% elif check == 'failed' %}The last check failed.
+      {% else %}This card cannot confirm current conditions.
       {% endif %}
-  - type: conditional
-    conditions:
-      - condition: state
-        entity: binary_sensor.abc_emergency_your_zone_active_alert
-        state: "off"
-      - condition: state
-        entity: binary_sensor.abc_emergency_your_zone_emergency_warning
-        state: "off"
-      - condition: state
-        entity: binary_sensor.abc_emergency_your_zone_watch_and_act
-        state: "off"
-      - condition: state
-        entity: binary_sensor.abc_emergency_your_zone_advice
-        state: "off"
-      - condition: state
-        entity: sensor.abc_emergency_your_zone_highest_hazard_severity
-        state_not: unavailable
-    card:
-      type: horizontal-stack
-      cards:
-        - type: tile
-          entity: binary_sensor.abc_emergency_your_zone_emergency_warning
-          name: Emergency
-          icon: mdi:alert-octagon
-          color: red
-        - type: tile
-          entity: binary_sensor.abc_emergency_your_zone_watch_and_act
-          name: Watch & Act
-          icon: mdi:alert
-          color: orange
-        - type: tile
-          entity: binary_sensor.abc_emergency_your_zone_advice
-          name: Advice
-          icon: mdi:information
-          color: amber
+      {% if positive %}Follow the issuing authority’s current instructions.
+      {% endif %}
+      {% endif %}
+      {% if 'Emergency Warning' in reported %}
+      ## EMERGENCY WARNING{{ label }}
+      {% if not uncertain %}Take immediate action. Follow the issuing authority’s instructions.
+      {% endif %}
+      {% endif %}
+      {% if ns.untiered or extreme_uncertain %}
+      ## URGENT: EXTREME HAZARD{{ label }}
+      {% if ns.untiered %}No official warning level confirmed for this hazard.
+      {% else %}The details of this hazard or its link to a warning are uncertain.
+      {% endif %}{% if not uncertain %}Check the source instructions now.
+      {% endif %}
+      {% endif %}
+      {% if 'Watch and Act' in reported %}
+      ## WATCH AND ACT{{ label }}
+      {% if not uncertain %}Take action now. Follow the issuing authority’s instructions.
+      {% endif %}
+      {% endif %}
+      {% if 'Advice' in reported %}
+      ## ADVICE{{ label }}
+      {% if not uncertain %}Stay informed. Follow the issuing authority’s instructions.
+      {% endif %}
+      {% endif %}
+      {% if positive %}
+      {% if not (reported or ns.untiered or extreme_uncertain) %}
+      ## INCIDENT{{ label if uncertain else ' REPORTED' }}
+      {% endif %}
+      {% elif quiet %}
+      ## NOTHING LISTED IN THE LAST CHECK
+      This does not confirm that you are safe.
+      {% else %}
+      ## STATUS UNKNOWN
+      {% endif %}
+      {% if quiet or (positive and not uncertain) %}
+      **Check official warnings now.** {{ source }}
+      {% endif %}

@@ -377,8 +377,9 @@ async def async_remove_entry_journal(hass: HomeAssistant, entry: ConfigEntry) ->
                 if owner is not None:
                     await owner.async_close()
                 await hass.async_add_executor_job(_disk(hass, key).remove)
-            except OSError:
-                # Do not include a filename, config entry, or private payload in the log.
+            except Exception:
+                # Even unexpected close or executor errors can contain private data.
+                # Contain them here, before any waiter or detached task sees them.
                 _LOGGER.error("Could not remove the private ABC Emergency attempts journal")
             finally:
                 del removals[key]

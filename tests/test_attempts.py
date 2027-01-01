@@ -1171,6 +1171,91 @@ async def test_ha_deletion_logs_sanitized_unlink_failure_and_blocks_reopen(
         await ctx.open(hass)
 
 
+@pytest.mark.parametrize("boundary", ["close", "remove"])
+@pytest.mark.parametrize("caller", ["waiting", "concurrent", "cancelled"])
+async def test_entry_hook_contains_private_journal_failure(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    hass_storage: dict[str, object],
+    caplog: pytest.LogCaptureFixture,
+    boundary: str,
+    caller: str,
+) -> None:
+    """One failed removal stays private and fenced, but history and retry still work."""
+    entry = hass.config_entries.async_get_entry(ENTRY)
+    assert entry is not None
+    ctx = Context()
+    owner = await ctx.open(hass)
+    assert owner is not None
+    other = "synthetic-other-entry"
+    neighbor = await ctx.open(hass, entry=other)
+    assert neighbor is not None
+    journal = journal_path(hass, ENTRY)
+    history = f"{STORAGE_KEY_PREFIX}_{ENTRY}"
+    hass_storage[history] = {"synthetic": "history"}
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    closes = 0
+    unlinks: list[Path] = []
+    secret = f"synthetic-private-token {journal} {ENTRY}"
+
+    async def close() -> None:
+        nonlocal closes
+        closes += 1
+        entered.set()
+        await release.wait()
+        if boundary == "close":
+            raise RuntimeError(secret)
+        await original_close()
+
+    def remove(disk: attempts._Disk) -> None:
+        unlinks.append(disk.path)
+        raise RuntimeError(secret)
+
+    original_close = owner.async_close
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, "async_close", close)
+        patch.setattr(attempts._Disk, "remove", remove)
+        first = asyncio.create_task(abcemergency.async_remove_entry(hass, entry))
+        callers = [first]
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            if caller == "concurrent":
+                second = asyncio.create_task(abcemergency.async_remove_entry(hass, entry))
+                callers.append(second)
+                await asyncio.sleep(0)
+                assert not second.done()
+            elif caller == "cancelled":
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+        finally:
+            release.set()
+            results = await asyncio.gather(*callers, return_exceptions=True)
+            await hass.async_block_till_done()
+
+    if caller != "cancelled":
+        assert results == [None] * len(callers)
+    assert closes == 1
+    assert unlinks == ([] if boundary == "close" else [journal])
+    assert journal.exists()
+    assert history not in hass_storage
+    assert not owner.available
+    with pytest.raises(attempts.AttemptsUnavailable):
+        await ctx.open(hass)
+    assert caplog.messages.count("Could not remove the private ABC Emergency attempts journal") == 1
+    assert "synthetic-private-token" not in caplog.text
+    assert str(journal) not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records if record.levelname == "ERROR")
+
+    await abcemergency.async_remove_entry(hass, entry)
+    assert not journal.exists()
+    assert journal_path(hass, other).exists()
+    assert neighbor.available
+    with pytest.raises(attempts.AttemptsUnavailable):
+        await ctx.open(hass)
+
+
 async def test_cancelled_removal_hook_keeps_single_unlink_and_retirement(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:

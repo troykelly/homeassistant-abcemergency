@@ -96,7 +96,9 @@ class AttemptOwner:
             async with self._lock:
                 task = self._hass.async_create_task(self._transition(grant, current))
                 try:
-                    await asyncio.shield(task)
+                    # Leave late exceptions to _finish, not shield's loop handler.
+                    await asyncio.wait([task])
+                    task.result()
                 except asyncio.CancelledError:
                     grant.revoke()
                     # A concurrent storage refusal cannot supersede cancellation.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
@@ -994,6 +994,59 @@ async def test_removal_error_remains_closed(
         assert not await store.async_refresh()
     await store.async_remove()
     await store.async_remove()
+
+
+@pytest.fixture
+async def loop_errors() -> AsyncIterator[list[dict[str, object]]]:
+    """Capture even retrieved failures reported by shield (CPython issue 156321)."""
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    errors: list[dict[str, object]] = []
+
+    def capture(_: asyncio.AbstractEventLoop, context: dict[str, object]) -> None:
+        errors.append(context)
+
+    loop.set_exception_handler(capture)
+    try:
+        yield errors
+    finally:
+        loop.set_exception_handler(previous)
+
+
+async def test_cancel_open_drains_late_private_failure(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    loop_errors: list[dict[str, object]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed executor read must not expose its path or release ownership early."""
+    ctx = Context()
+    pending: asyncio.Future[attempts._State] = asyncio.get_running_loop().create_future()
+    submitted = asyncio.Event()
+
+    def submit(func: Callable[[], attempts._State]) -> asyncio.Future[attempts._State]:
+        assert not submitted.is_set()
+        submitted.set()
+        return pending
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hass, "async_add_executor_job", submit)
+        opening = asyncio.create_task(ctx.open(hass))
+        await asyncio.wait_for(submitted.wait(), 3)
+        opening.cancel()
+        await asyncio.sleep(0)
+        assert not opening.done() and not pending.done()
+        with pytest.raises(attempts.AttemptsUnavailable):
+            await asyncio.wait_for(ctx.open(hass), 3)
+        pending.set_exception(OSError("synthetic-private-journal-path"))
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+    assert not loop_errors
+    assert "synthetic-private-journal-path" not in caplog.text
+    assert not files(hass)
+    retry = await ctx.open(hass)
+    assert retry is not None
+    await retry.async_close()
 
 
 @pytest.mark.parametrize("cancellations", [1, 3])

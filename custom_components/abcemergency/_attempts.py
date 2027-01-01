@@ -559,8 +559,10 @@ class Attempts:
             self._hass.async_add_executor_job(partial(func, *args, **kwargs))
         )
         self._pending = cast(asyncio.Future[object], task)
-        # Cancellation cannot cancel the executor. Keep the owner until it finishes.
-        result = await asyncio.shield(task)
+        # Keep the executor fenced for _finish on cancellation. Unlike shield on
+        # CPython 3.14.0-8, wait won't report late private errors to the loop.
+        await asyncio.wait([task])
+        result = task.result()
         self._pending = None
         return result
 

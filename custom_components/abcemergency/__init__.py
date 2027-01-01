@@ -229,7 +229,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     # together so cancellation while draining the journal cannot strand history.
     cleanup = hass.async_create_task(remove_storage())
     try:
-        await asyncio.shield(cleanup)
+        # Only report_failure should see a late error after cancellation.
+        await asyncio.wait([cleanup])
+        cleanup.result()
     except asyncio.CancelledError:
 
         def report_failure(done: asyncio.Task[None]) -> None:

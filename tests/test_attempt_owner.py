@@ -23,6 +23,7 @@ from custom_components.abcemergency._attempts import (
 from .test_attempt_binding import CHANNEL, LEGACY, NORTH, qualified
 from .test_attempt_binding import session as session
 from .test_attempt_binding import zone as zone
+from .test_attempts import loop_errors as loop_errors
 
 pytestmark = pytest.mark.skipif(LEGACY, reason="This Core does not support private grants")
 
@@ -123,7 +124,10 @@ async def test_cancelled_close_still_drains(
 
 
 async def test_cancel_wins_over_failed_open(
-    owner: AttemptOwner, session: RefreshToken, grant: Callable[[], FixedBinding]
+    owner: AttemptOwner,
+    session: RefreshToken,
+    grant: Callable[[], FixedBinding],
+    loop_errors: list[dict[str, object]],
 ) -> None:
     pending = grant()
     started, release = asyncio.Event(), asyncio.Event()
@@ -131,7 +135,7 @@ async def test_cancel_wins_over_failed_open(
     async def fail(current: Callable[[], Snapshot | None]) -> Attempts | None:
         started.set()
         await release.wait()
-        raise AttemptsUnavailable
+        raise AttemptsUnavailable("synthetic-private-grant")
 
     with patch.object(pending, "async_open", fail):
         task = asyncio.create_task(owner.async_replace(pending, lambda: None))
@@ -143,6 +147,7 @@ async def test_cancel_wins_over_failed_open(
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await task
+    assert not loop_errors
     assert await owner.async_replace(grant(), lambda: None)
     await owner.async_close()
 

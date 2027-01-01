@@ -7,10 +7,12 @@ its status is not known fails here.
 
 from __future__ import annotations
 
+import html
 import re
 from collections.abc import Mapping
 from datetime import timedelta
 from pathlib import Path
+from string import punctuation
 from typing import cast
 
 import pytest
@@ -229,9 +231,21 @@ def _assert_never_reassuring(rendered: Mapping[str, str]) -> None:
 
 async def test_guard_is_identical_in_every_card_with_one_line_to_edit() -> None:
     """The repeated guard is the same text in every card, with one line to edit."""
-    bodies = list(_cards().values())
-    assert len(bodies) == 3
-    guards = [body.split("{%- set sensor", 1)[0] for body in bodies]
+    cards = _cards()
+    assert len(cards) == 3
+    guards = []
+    for title, body in cards.items():
+        guard = body.split("{%- set sensor", 1)[0]
+        if title == "Active Bushfires":
+            # This card-only presentation helper does not change the shared guard.
+            guard = re.sub(
+                r"\{#- Keep names[^\n]*\n\{%- macro literal\(name\).*?\{%- endmacro %\}\n",
+                "",
+                guard,
+                flags=re.S,
+            )
+            guard = guard.replace("literal(i.headline)", "i.headline or 'Unnamed incident'")
+        guards.append(guard)
     assert guards[0] == guards[1] == guards[2]
     assert guards[0].count(EDIT_LINE) == 1
     assert guards[0].count("abc_emergency_your_zone") == 1
@@ -401,7 +415,7 @@ async def test_hazard_severity_never_reads_as_a_level(hass: HomeAssistant) -> No
         "(no official level confirmed; hazard severity: extreme)." in rendered["Nearest Incident"]
     )
     assert (
-        "| Nearby untiered | No official level confirmed (hazard severity: extreme) |"
+        "### Nearby untiered - **Level:** No official level confirmed (hazard severity: extreme)"
         in (rendered["Active Bushfires"])
     )
     assert (
@@ -518,7 +532,7 @@ async def test_state_all_alerts_on_uses_data_check(
             _assert_never_reassuring(rendered)
         if item is fire:
             assert (
-                "| Synthetic STATE FIRE | Emergency Warning | Not shown |"
+                "### Synthetic STATE FIRE - **Level:** Emergency Warning - **Distance:** Not shown"
                 in rendered["Active Bushfires"]
             )
             assert ("This list may be incomplete" not in rendered["Active Bushfires"]) is healthy
@@ -545,7 +559,8 @@ async def test_state_missing_timestamp_retains_warning(hass: HomeAssistant, time
     rendered = _render_cards(hass)
     _assert_never_reassuring(rendered)
     assert (
-        "| Synthetic STATE FIRE | Emergency Warning | Not shown |" in rendered["Active Bushfires"]
+        "### Synthetic STATE FIRE - **Level:** Emergency Warning - **Distance:** Not shown"
+        in rendered["Active Bushfires"]
     )
     assert "This list may be incomplete" in rendered["Active Bushfires"]
     for title in ("Nearest Incident", "Nearby Incidents"):
@@ -704,16 +719,18 @@ async def test_wrong_prefix_names_the_line_to_edit(hass: HomeAssistant) -> None:
 async def test_headlines_cannot_break_tables_or_inject_markup(
     hass: HomeAssistant, headline: str
 ) -> None:
-    """Hostile headline text is shown as data; the table keeps three cells per row."""
+    """Bushfire headlines stay literal; the nearest table keeps two cells per row."""
     near = _incident("H", False, "Advice", 4.2, headline=headline)
     rendered = _render_all(hass, _scene(nearby=[near]))
     assert "{{" not in rendered["Active Bushfires"] or "{{" in headline
-    rows = [
-        line
-        for line in _cards_lines(hass, "Active Bushfires")
-        if line.startswith("| ") and "Advice" in line
-    ]
-    assert rows and all(_cells(row) == 3 for row in rows), rows
+    lines = _cards_lines(hass, "Active Bushfires")
+    headings = [i for i, line in enumerate(lines) if line.startswith("### ")]
+    assert len(headings) == 1, lines
+    start = headings[0]
+    encoded = lines[start].removeprefix("### ")
+    assert not set(punctuation).intersection(re.sub(r"&#\d+;", "", encoded))
+    assert html.unescape(encoded) == " ".join(headline.split())
+    assert lines[start + 1 : start + 3] == ["- **Level:** Advice", "- **Distance:** 4.2 km S"]
     nearest_rows = [
         line for line in _cards_lines(hass, "Nearest Incident") if line.startswith("| ")
     ]
@@ -839,12 +856,15 @@ def test_docs_examples_name_every_line_to_edit() -> None:
 
 
 async def test_state_distance_reads_not_shown(hass: HomeAssistant) -> None:
-    """State tables say 'Not shown', never 'Not known', for distance."""
+    """State details say 'Not shown', never 'Not known', for distance."""
     fire = {**_incident("S1", False, "Advice", None), "contains_point": None}
     for complete in (True, False):
         _load(hass, _scene(state_entry=True, nearby=[fire], complete=complete))
         bushfires = _render_cards(hass)["Active Bushfires"]
-        assert "| Synthetic S1 | Advice | Not shown |" in bushfires, bushfires
+        assert "### Synthetic S1 - **Level:** Advice - **Distance:** Not shown" in bushfires
         assert "Not known" not in bushfires
     _load(hass, _scene(nearby=[fire], nearest=_incident("N", False, "Advice", 3.0)))
-    assert "| Synthetic S1 | Advice | Not known |" in _render_cards(hass)["Active Bushfires"]
+    assert (
+        "### Synthetic S1 - **Level:** Advice - **Distance:** Not known"
+        in _render_cards(hass)["Active Bushfires"]
+    )

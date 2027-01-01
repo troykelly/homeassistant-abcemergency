@@ -6,13 +6,11 @@ Playwright 1.65.3 and Chromium on PATH (or Playwright's Chromium). No HA
 server, user profile or external resources required. The panel loader is
 private to this frontend version; check it again when updating the wheel.
 
-Set ABC_TEST_ADVERSARIAL=1 to check unusual names against the published YAML.
-This diagnostic returns nonzero on affected revisions, including a269f89.
+Checks include unusual names against the published YAML.
 """
 
 from __future__ import annotations
 
-import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from shutil import which
@@ -68,7 +66,7 @@ async def native_markdown() -> AsyncIterator[Callable[[str, str], Awaitable[Loca
         await page.add_script_tag(type="module", url=origin + "frontend_latest/" + app.name)
         await page.evaluate("""async () => {
             const panel = document.createElement('partial-panel-resolver');
-            await panel._getRoutes({lovelace:{component_name:'lovelace',url_path:'lovelace'}}).routes.lovelace.load();
+            await (panel._getRoutes || panel.getRoutes).call(panel,{lovelace:{component_name:'lovelace',url_path:'lovelace'}}).routes.lovelace.load();
             window.helpers = await window.loadCardHelpers();
         }""")
 
@@ -112,33 +110,42 @@ ADVERSARIAL = (
     "Café 😁 https://test.invalid",
     "Synthetic alpha@example.invalid",
     "Synthetic https://test.invalid/asset?a=b&c=d www.test.invalid",
+    "Synthetic" + "Ridgeline0123456789" * 8 + "END",
 )
 
 
 async def test_native_markdown(hass: HomeAssistant) -> None:
-    """Require literal, accessible text and the original three safety columns."""
-    names: list[str | None] = ["Synthetic West", None]
-    if os.getenv("ABC_TEST_ADVERSARIAL") == "1":
-        names.extend(ADVERSARIAL)
+    """Require a literal heading and native safety detail lists."""
+    names = ("Synthetic West", None, *ADVERSARIAL)
     template = _cards()["Active Bushfires"]
     failures = []
     async with native_markdown() as render:
         for headline in names:
             incident = _incident("test", False, "Advice", 5.0)
             incident["headline"] = headline
-            _load(hass, _scene(nearby=[incident]))
+            covering = {**_incident("inside", True), "headline": headline}
+            _load(hass, _scene(covering=[covering], nearby=[incident]))
             result = Template(template, hass).async_render(parse_result=False, strict=True)
             card = await render(template, result)
-            await card.locator("td").first.wait_for()
             expected = " ".join((headline or "").split()) or "Unnamed incident"
-            cells = await card.locator("td").all_inner_texts()
+            details = await card.locator("h3 + ul > li").all_inner_texts()
             tree = await card.aria_snapshot()
             if (
-                cells != [expected, "Advice", "5.0 km S"]
-                or await card.locator("td *").count()
-                or await card.get_by_role("cell", name=expected, exact=True).count() != 1
+                details
+                != [
+                    "Level: Emergency Warning",
+                    "Distance: Inside this incident's area",
+                    "Level: Advice",
+                    "Distance: 5.0 km S",
+                ]
+                or await card.locator("h3 *, table, img, iframe").count()
+                or await card.locator("h3").all_inner_texts() != [expected, expected]
+                or await card.get_by_role("heading", level=3, name=expected, exact=True).count()
+                != 2
+                or await card.locator("a").evaluate_all("as => as.map(a => a.getAttribute('href'))")
+                != ["https://www.abc.net.au/emergency"]
             ):
-                failures.append((headline, cells, tree))
+                failures.append((headline, details, tree))
     assert not failures, "\n".join(
-        f"{name!r} -> {cells!r}\n{tree}" for name, cells, tree in failures
+        f"{name!r} -> {details!r}\n{tree}" for name, details, tree in failures
     )

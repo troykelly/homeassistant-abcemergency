@@ -274,6 +274,18 @@ views:
         content: |
           {#- Edit the next line only: the part of your ABC Emergency entity IDs after "sensor.", up to and including the last "_" before the sensor name. #}
           {%- set e = 'abc_emergency_your_zone_' %}
+          {#- Keep names on one line. Encode punctuation before Markdown parses it, including autolinks. #}
+          {%- macro literal(name) -%}
+          {%- set punctuation = {
+                '!': '&#33;', '"': '&#34;', '#': '&#35;', '$': '&#36;', '%': '&#37;', '&': '&#38;', "'": '&#39;',
+                '(': '&#40;', ')': '&#41;', '*': '&#42;', '+': '&#43;', ',': '&#44;', '-': '&#45;', '.': '&#46;', '/': '&#47;',
+                ':': '&#58;', ';': '&#59;', '<': '&#60;', '=': '&#61;', '>': '&#62;', '?': '&#63;', '@': '&#64;',
+                '[': '&#91;', '\\': '&#92;', ']': '&#93;', '^': '&#94;', '_': '&#95;', '`': '&#96;',
+                '{': '&#123;', '|': '&#124;', '}': '&#125;', '~': '&#126;'} -%}
+          {%- for ch in (name or '').split() | join(' ') or 'Unnamed incident' -%}
+          {{ punctuation.get(ch, ch) }}
+          {%- endfor -%}
+          {%- endmacro %}
           {%- set ws = 'sensor.' ~ e ~ 'warning_state' %}
           {%- set lc = 'sensor.' ~ e ~ 'last_successful_feed_check' %}
           {%- set inside = 'binary_sensor.' ~ e ~ 'inside_emergency_zone' %}
@@ -312,7 +324,7 @@ views:
           {%- for k in tiers + sev + [''] %}{% for i in ns.c if rank(i) == k %}{% set ns.s = ns.s + [i] %}{% endfor %}{% endfor %}
           {%- set since = hm(as_timestamp(states[inside].last_changed)) if is_state(inside, 'on') else '' %}
           {%- set cover %}{% if ns.s %}**{{ 'The location checked at ' ~ when ~ ' is inside ' ~ ('an incident area' if ns.s | count == 1 else ns.s | count ~ ' incident areas') if complete else 'Since ' ~ since ~ ', the checked location has been reported inside an incident area' }}:**
-          {% for i in ns.s[:3] %}- **{{ level(i) }}:** {{ i.headline or 'Unnamed incident' }}
+          {% for i in ns.s[:3] %}- **{{ level(i) }}:** {{ literal(i.headline) }}
           {% endfor %}{% if ns.s | count > 3 %}- and {{ ns.s | count - 3 }} more that also cover it
           {% endif %}
           {{ '' if complete else 'Treat this as current until an official update says that it has ended. ' }}{{ official }}{% elif reported %}**The checked location is reported inside an incident area, but the details could not be read.** Treat this as current until an official update says that it has ended. {{ official }}{% endif %}{% endset %}
@@ -329,12 +341,12 @@ views:
           {% if not complete %}
           **This list may be incomplete.** {{ why }} {{ '' if cover | trim else official }}
           {% endif %}
-          | Location | Level | Distance |
-          |----------|-------|----------|
-          {%- for i in ns.l[:15] %}
-          | {{ (i.headline or 'Unnamed incident') | replace('|', '\\|') | replace('\n', ' ') }} | {{ level(i) }} | {{ where(i, i.distance_km) }} |
-          {%- endfor %}
+          {% for i in ns.l[:15] %}
+          ### {{ literal(i.headline) }}
+          - **Level:** {{ level(i) }}
+          - **Distance:** {{ where(i, i.distance_km) }}
 
+          {% endfor %}
           {% if incidents | count > 15 %}*{{ incidents | count - 15 }} more not shown.*{% endif %}
           {% elif ns.lost %}
           {# The missing-entity notice above replaces any empty result. #}

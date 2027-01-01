@@ -952,3 +952,69 @@ async def test_family_trace_default_and_override(
     state = steps["trigger/0"][0]["changed_variables"]["trigger"]["to_state"]
     assert state["attributes"]["notification_incident"]["distance_km"] > 0
     assert not await async_list_traces(hass, "automation", "automation.private")
+
+
+async def test_family_inside_trace_default_and_override(
+    hass: HomeAssistant, person_entry: MockConfigEntry
+) -> None:
+    """Both copies notify on containment; only the override retains incident data."""
+    incident_id = "AUREMER-276"
+    headline = "Synthetic flood containment warning"
+    incident = _emergency(
+        incident_id, headline, "Flood", "moderate", "Advice", HOME_LAT, polygon_half_size=0.01
+    )
+    hass.states.async_set("person.dad", "home", {"latitude": HOME_LAT, "longitude": HOME_LON})
+    calls = async_mock_service(hass, "test", "notify")
+    with patch("custom_components.abcemergency.ABCEmergencyClient") as client:
+        feed = await _start(hass, person_entry, client.return_value, _response())
+        entity_id = _entity(hass, person_entry, "binary_sensor", "inside_polygon")
+        initial = hass.states.get(entity_id)
+        assert initial is not None and initial.state == "off"
+
+        name = "abc_emergency_family_inside_zone.yaml"
+        path = f"synthetic/{name}"
+        destination = Path(hass.config.path("blueprints", "automation", path))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        blueprint = yaml_util.load_yaml_dict(BLUEPRINTS / name)
+        blueprint["action"] = _capture_device_notify(blueprint["action"])
+        destination.write_text(yaml_util.dump(blueprint), encoding="utf-8")
+        reference = {
+            "path": path,
+            "input": {"family_member_sensor": entity_id, "notify_device": "test-device"},
+        }
+        private = {"id": "private", "alias": "Private", "use_blueprint": reference}
+        debug = {
+            "id": "debug",
+            "alias": "Debug",
+            "use_blueprint": reference,
+            "trace": {"stored_traces": 1},
+        }
+        assert await async_setup_component(hass, "automation", {"automation": [private, debug]})
+        await hass.async_block_till_done()
+        assert not calls
+        await feed.poll(_response(incident))
+
+    current = hass.states.get(entity_id)
+    assert current is not None and current.state == "on"
+    assert len(calls) == 2
+    assert {call.context.id for call in calls} == {
+        state.context.id for state in hass.states.async_all("automation")
+    }
+    assert calls[0].context.id != calls[1].context.id
+    assert calls[0].data == calls[1].data
+    title, message = _messages(calls)[0]
+    member = "Dad Inside Emergency Zone"
+    assert title.strip() == f"Family Member in Emergency Zone: {member}"
+    assert message == f"{member} has entered an emergency zone. {headline} (Advice)"
+    assert calls[0].data["priority"] == "normal"
+
+    (trace,) = await async_list_traces(hass, "automation", "automation.debug")
+    record = await async_get_trace(hass, "automation.debug", trace["run_id"])
+    steps = json.loads(json.dumps(record["trace"], cls=ExtendedJSONEncoder))
+    trigger = steps["trigger/0"][0]["changed_variables"]["trigger"]
+    assert trigger["from_state"]["state"] == "off"
+    assert trigger["to_state"]["state"] == "on"
+    (retained,) = trigger["to_state"]["attributes"]["incidents"]
+    assert retained["id"] == incident_id
+    assert retained["headline"] == headline
+    assert not await async_list_traces(hass, "automation", "automation.private")

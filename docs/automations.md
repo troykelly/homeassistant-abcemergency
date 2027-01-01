@@ -251,6 +251,13 @@ blueprint and reload automations to get this default. An automation's own
 `trace` setting takes precedence. This change does not erase old traces.
 See [Automation traces](recorder-history.md#automation-traces) for details.
 
+**Family Member Inside Zone** also keeps no new traces by default. A trace can
+link a person to a warning area through the Inside Emergency Zone sensor's
+incident IDs and headlines. Re-import `abc_emergency_family_inside_zone.yaml`
+and reload automations. Check each automation for a `trace` override. The new
+default does not delete old traces or hide the message on a recipient's device.
+See [containment troubleshooting](containment-safety.md#automations-not-triggering).
+
 **Do not use Dad Near Emergency or copies.** Check official warnings for the
 person's location. The message can name an unrelated incident because Nearest
 Incident selects by distance, not coverage. From v0.4.158 Person Active Alert

@@ -26,6 +26,9 @@ blueprint:
           filter:
             - integration: mobile_app
 
+trace:
+  stored_traces: 0
+
 trigger:
   - platform: state
     entity_id: !input family_member_sensor

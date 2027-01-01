@@ -719,7 +719,22 @@ Event data:
 
 1. **Test with Developer Tools** - Fire manual events to verify automation logic
 2. **Check entity IDs** - Ensure sensor names match your configuration
-3. **View automation traces** - Check why the automation didn't trigger
+3. **Check the sensor transition** - Family Member Inside Zone listens for a change to `on`. An attribute update while it stays `on` does not trigger another alert.
+
+The updated **Family Member Inside Zone** blueprint sets `trace.stored_traces: 0`.
+An empty trace list does not mean the automation failed or that a phone received
+the notification. Check the automation's last trigger time and the recipient's
+device separately.
+
+An integration update does not replace imported blueprints. Re-import **Family
+Member Inside Zone** and reload automations. Check each automation's own `trace`
+setting, which overrides the blueprint. For a detached copy, apply the
+[zero-trace setting](recorder-history.md#automation-traces) manually.
+
+For temporary troubleshooting, `stored_traces: 1` on one automation can reveal
+the family member's sensor, incident IDs and headlines, even with Recorder
+exclusions. This can disclose the person's location. Restore zero afterwards.
+This does not erase previous traces, exports, backups or notifications.
 
 ---
 

@@ -214,6 +214,18 @@ type: vertical-stack
 cards:
 - type: markdown
   content: |-
+    {#- Keep names on one line. Encode punctuation before Markdown parses it, including autolinks. #}
+    {%- macro literal(name) -%}
+    {%- set punctuation = {
+          '!': '&#33;', '"': '&#34;', '#': '&#35;', '$': '&#36;', '%': '&#37;', '&': '&#38;', "'": '&#39;',
+          '(': '&#40;', ')': '&#41;', '*': '&#42;', '+': '&#43;', ',': '&#44;', '-': '&#45;', '.': '&#46;', '/': '&#47;',
+          ':': '&#58;', ';': '&#59;', '<': '&#60;', '=': '&#61;', '>': '&#62;', '?': '&#63;', '@': '&#64;',
+          '[': '&#91;', '\\': '&#92;', ']': '&#93;', '^': '&#94;', '_': '&#95;', '`': '&#96;',
+          '{': '&#123;', '|': '&#124;', '}': '&#125;', '~': '&#126;'} -%}
+    {%- for ch in (name or '').split() | join(' ') or 'Unnamed incident' -%}
+    {{ punctuation.get(ch, ch) }}
+    {%- endfor -%}
+    {%- endmacro %}
     ## Home: warnings covering now
     {% set e = 'binary_sensor.abc_emergency_home_inside_emergency_zone' %}
     {% set partial = state_attr('sensor.abc_emergency_home_warning_state', 'feed_complete') is not true %}
@@ -222,7 +234,7 @@ cards:
     **Feed incomplete.** A warning below can be a kept, older one, and this list may miss others.
     {% endif %}
     {% for i in state_attr(e, 'incidents') %}
-    - **{{ i.alert_text or 'Information' }} · {{ i.event_type }}**: {{ i.headline | replace('[', '(') | replace(']', ')') }} ({{ 'current validity unknown' if partial else i.warning_status }}){% if i.warning_url %}<br>[Open official ABC warning]({{ i.warning_url }}){% endif %}
+    - **{{ i.alert_text or 'Information' }} · {{ i.event_type }}**: {{ literal((i.headline | default('') or '') | trim or 'Unnamed incident') }} ({{ 'current validity unknown' if partial else i.warning_status }}){% if i.warning_url %}<br>[Open official ABC warning]({{ i.warning_url }}){% endif %}
     {% endfor %}
     {% elif is_state(e, 'off') %}
     No warning area covered Home at the last check. This is not an all-clear.

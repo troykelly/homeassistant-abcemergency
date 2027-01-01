@@ -65,9 +65,21 @@ conditions:
 card:
   type: markdown
   content: |
+    {#- Keep names on one line. Encode punctuation before Markdown parses it, including autolinks. #}
+    {%- macro literal(name) -%}
+    {%- set punctuation = {
+          '!': '&#33;', '"': '&#34;', '#': '&#35;', '$': '&#36;', '%': '&#37;', '&': '&#38;', "'": '&#39;',
+          '(': '&#40;', ')': '&#41;', '*': '&#42;', '+': '&#43;', ',': '&#44;', '-': '&#45;', '.': '&#46;', '/': '&#47;',
+          ':': '&#58;', ';': '&#59;', '<': '&#60;', '=': '&#61;', '>': '&#62;', '?': '&#63;', '@': '&#64;',
+          '[': '&#91;', '\\': '&#92;', ']': '&#93;', '^': '&#94;', '_': '&#95;', '`': '&#96;',
+          '{': '&#123;', '|': '&#124;', '}': '&#125;', '~': '&#126;'} -%}
+    {%- for ch in (name or '').split() | join(' ') or 'Unnamed incident' -%}
+    {{ punctuation.get(ch, ch) }}
+    {%- endfor -%}
+    {%- endmacro %}
     # 🚨 EMERGENCY WARNING 🚨
 
-    **{{ state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') }}**
+    **{{ literal((state_attr('sensor.abc_emergency_home_nearest_incident', 'headline') or '') | trim or 'Unnamed incident') }}**
     is **{{ states('sensor.abc_emergency_home_nearest_incident') }}km** away!
 
     **ACT IMMEDIATELY**
@@ -616,12 +628,24 @@ Access each geo_location entity programmatically:
 # Markdown card showing all incidents with details
 type: markdown
 content: |
+  {#- Keep names on one line. Encode punctuation before Markdown parses it, including autolinks. #}
+  {%- macro literal(name) -%}
+  {%- set punctuation = {
+        '!': '&#33;', '"': '&#34;', '#': '&#35;', '$': '&#36;', '%': '&#37;', '&': '&#38;', "'": '&#39;',
+        '(': '&#40;', ')': '&#41;', '*': '&#42;', '+': '&#43;', ',': '&#44;', '-': '&#45;', '.': '&#46;', '/': '&#47;',
+        ':': '&#58;', ';': '&#59;', '<': '&#60;', '=': '&#61;', '>': '&#62;', '?': '&#63;', '@': '&#64;',
+        '[': '&#91;', '\\': '&#92;', ']': '&#93;', '^': '&#94;', '_': '&#95;', '`': '&#96;',
+        '{': '&#123;', '|': '&#124;', '}': '&#125;', '~': '&#126;'} -%}
+  {%- for ch in (name or '').split() | join(' ') or 'Unnamed incident' -%}
+  {{ punctuation.get(ch, ch) }}
+  {%- endfor -%}
+  {%- endmacro %}
   ## Active Incidents
 
   {% set entity_ids = state_attr('sensor.abc_emergency_home_incidents_total', 'entity_ids') or [] %}
   {% for entity_id in entity_ids %}
   {% set incident = states[entity_id.split('.')[0]][entity_id.split('.')[1]] %}
-  ### {{ incident.attributes.get('headline', 'Unknown') }}
+  ### {{ literal((incident.attributes.get('headline', 'Unknown') or '') | trim or 'Unknown') }}
   - **Type:** {{ incident.attributes.get('event_type', 'Unknown') }}
   - **Alert Level:** {{ incident.attributes.get('alert_text', 'Unknown') }}
   - **Distance:** {{ incident.state }}km {{ incident.attributes.get('direction', '') }}
@@ -643,6 +667,18 @@ cards:
     card:
       type: markdown
       content: |
+        {#- Keep names on one line. Encode punctuation before Markdown parses it, including autolinks. #}
+        {%- macro literal(name) -%}
+        {%- set punctuation = {
+              '!': '&#33;', '"': '&#34;', '#': '&#35;', '$': '&#36;', '%': '&#37;', '&': '&#38;', "'": '&#39;',
+              '(': '&#40;', ')': '&#41;', '*': '&#42;', '+': '&#43;', ',': '&#44;', '-': '&#45;', '.': '&#46;', '/': '&#47;',
+              ':': '&#58;', ';': '&#59;', '<': '&#60;', '=': '&#61;', '>': '&#62;', '?': '&#63;', '@': '&#64;',
+              '[': '&#91;', '\\': '&#92;', ']': '&#93;', '^': '&#94;', '_': '&#95;', '`': '&#96;',
+              '{': '&#123;', '|': '&#124;', '}': '&#125;', '~': '&#126;'} -%}
+        {%- for ch in (name or '').split() | join(' ') or 'Unnamed incident' -%}
+        {{ punctuation.get(ch, ch) }}
+        {%- endfor -%}
+        {%- endmacro %}
         # Incidents reported in your zone
 
         Check the official ABC Emergency source for current details.
@@ -650,13 +686,13 @@ cards:
         {% set entity_ids = state_attr('binary_sensor.abc_emergency_home_inside_polygon', 'containing_entity_ids') or [] %}
         {% for entity_id in entity_ids %}
         {% set incident = states[entity_id.split('.')[0]][entity_id.split('.')[1]] %}
-        ## {{ incident.attributes.get('headline') or 'No incident name reported' }}
+        ## {{ literal((incident.attributes.get('headline') or 'No incident name reported' or '') | trim or 'No incident name reported') }}
         **Issued by:** {{ incident.attributes.get('agency') or 'Issuing authority not reported' }}
         **Official tier:** {{ incident.attributes.get('alert_text') or 'Not stated by source' }}
         **Source updated:** {{ incident.attributes.get('warning_age_text') or 'Source age unavailable' }}
         **Data status:** {{ incident.attributes.get('warning_status') or 'Not reported' }}
         {% set url = incident.attributes.get('warning_url') %}
-        {% if url %}**Official warning:** [ABC warning: {{ incident.attributes.get('headline', 'incident') }}]({{ url }}){% else %}**Official warning:** No official link available{% endif %}
+        {% if url %}**Official warning:** [Open official ABC warning]({{ url }}){% else %}**Official warning:** No official link available{% endif %}
 
         ---
         {% endfor %}
@@ -682,13 +718,25 @@ Show only high-severity incidents:
 # Only Emergency Warning incidents
 type: markdown
 content: |
+  {#- Keep names on one line. Encode punctuation before Markdown parses it, including autolinks. #}
+  {%- macro literal(name) -%}
+  {%- set punctuation = {
+        '!': '&#33;', '"': '&#34;', '#': '&#35;', '$': '&#36;', '%': '&#37;', '&': '&#38;', "'": '&#39;',
+        '(': '&#40;', ')': '&#41;', '*': '&#42;', '+': '&#43;', ',': '&#44;', '-': '&#45;', '.': '&#46;', '/': '&#47;',
+        ':': '&#58;', ';': '&#59;', '<': '&#60;', '=': '&#61;', '>': '&#62;', '?': '&#63;', '@': '&#64;',
+        '[': '&#91;', '\\': '&#92;', ']': '&#93;', '^': '&#94;', '_': '&#95;', '`': '&#96;',
+        '{': '&#123;', '|': '&#124;', '}': '&#125;', '~': '&#126;'} -%}
+  {%- for ch in (name or '').split() | join(' ') or 'Unnamed incident' -%}
+  {{ punctuation.get(ch, ch) }}
+  {%- endfor -%}
+  {%- endmacro %}
   ## Emergency Warnings
 
   {% set entity_ids = state_attr('sensor.abc_emergency_home_emergency_warnings', 'entity_ids') or [] %}
   {% if entity_ids | length > 0 %}
   {% for entity_id in entity_ids %}
   {% set incident = states[entity_id.split('.')[0]][entity_id.split('.')[1]] %}
-  - **{{ incident.attributes.get('headline', 'Unknown') }}** ({{ incident.state }}km)
+  - **{{ literal((incident.attributes.get('headline', 'Unknown') or '') | trim or 'Unknown') }}** ({{ incident.state }}km)
   {% endfor %}
   {% else %}
   No Emergency Warning level incidents.

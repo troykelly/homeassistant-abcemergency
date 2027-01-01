@@ -14,6 +14,18 @@ title: Alert Status
 cards:
   - type: markdown
     content: |
+      {#- Keep names on one line. Encode punctuation before Markdown parses it, including autolinks. #}
+      {%- macro literal(name) -%}
+      {%- set punctuation = {
+            '!': '&#33;', '"': '&#34;', '#': '&#35;', '$': '&#36;', '%': '&#37;', '&': '&#38;', "'": '&#39;',
+            '(': '&#40;', ')': '&#41;', '*': '&#42;', '+': '&#43;', ',': '&#44;', '-': '&#45;', '.': '&#46;', '/': '&#47;',
+            ':': '&#58;', ';': '&#59;', '<': '&#60;', '=': '&#61;', '>': '&#62;', '?': '&#63;', '@': '&#64;',
+            '[': '&#91;', '\\': '&#92;', ']': '&#93;', '^': '&#94;', '_': '&#95;', '`': '&#96;',
+            '{': '&#123;', '|': '&#124;', '}': '&#125;', '~': '&#126;'} -%}
+      {%- for ch in (name or '').split() | join(' ') or 'Unnamed incident' -%}
+      {{ punctuation.get(ch, ch) }}
+      {%- endfor -%}
+      {%- endmacro %}
       {% set sensor = 'sensor.abc_emergency_your_zone_nearest_incident' %}
       {# Total Incidents exists in every mode; state mode has no Nearby Incidents sensor. #}
       {% set incidents = state_attr('sensor.abc_emergency_your_zone_total_incidents', 'incidents') or [] %}
@@ -62,7 +74,7 @@ cards:
       {% endif %}
 
       {% if states(sensor) != 'unknown' and states(sensor) != 'unavailable' %}
-      **Nearest:** {{ state_attr(sensor, 'headline') }} - {{ states(sensor) }} km {{ state_attr(sensor, 'direction') }}
+      **Nearest:** {{ literal((state_attr(sensor, 'headline') or '') | trim or 'Unnamed incident') }} - {{ states(sensor) }} km {{ state_attr(sensor, 'direction') }}
       {% endif %}
   - type: conditional
     conditions:
